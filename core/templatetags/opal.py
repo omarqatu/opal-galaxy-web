@@ -169,13 +169,20 @@ def spec_parts(line):
 
 
 @register.simple_tag
-def photo(image, widths="320 480 720"):
+def photo(image, widths="320 480 720", ratio=""):
     """Responsive WebP renditions of a photo: {% photo g.image "320 480 720" as im %}.
+
+    With a ratio ({% photo g.image "320 480 720" "3:4" as im %}) every size is cropped to that
+    shape around the image's focal point, so a wall of photos lines up whatever was uploaded.
 
     Wagtail never enlarges an image, so widths above the original collapse to the original size and
     are listed once. WebP renditions carry no EXIF data (camera, date, GPS position).
     """
-    specs = [f"width-{w}|format-webp" for w in str(widths).split()]
+    if ratio:
+        rw, rh = (int(n) for n in ratio.split(":"))
+        specs = [f"fill-{w}x{round(int(w) * rh / rw)}|format-webp" for w in str(widths).split()]
+    else:
+        specs = [f"width-{w}|format-webp" for w in str(widths).split()]
     by_width = {}
     for rendition in image.get_renditions(*specs).values():
         by_width.setdefault(rendition.width, rendition)

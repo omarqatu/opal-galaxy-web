@@ -18,18 +18,24 @@
   }
 
   // Dropdown menus are native <details>: they open with click, touch, Enter and Space, and work
-  // without JavaScript. Here: one open at a time, Escape and outside clicks close, and on a device
-  // with a mouse they also open on hover.
+  // without JavaScript. Here: one open at a time (on every screen size), Escape and outside clicks
+  // close, a menu closes when keyboard focus leaves it, and on a device with a mouse they also open
+  // on hover, with a short grace period so a slow or slightly-off pointer path does not close them.
   var desktop = window.matchMedia('(min-width: 1181px)');
   var canHover = window.matchMedia('(hover: hover) and (pointer: fine)');
   Array.prototype.forEach.call(drops, function (d) {
-    d.addEventListener('toggle', function () { if (d.open && desktop.matches) closeDrops(d); });
-    var hovering = false;
+    d.addEventListener('toggle', function () { if (d.open) closeDrops(d); });
+    var hovering = false, leaving = 0;
     d.parentNode.addEventListener('mouseenter', function () {
+      clearTimeout(leaving);
       if (desktop.matches && canHover.matches) { hovering = true; closeDrops(d); d.setAttribute('open', ''); }
     });
     d.parentNode.addEventListener('mouseleave', function () {
-      if (hovering) { hovering = false; d.removeAttribute('open'); }
+      if (!hovering) return;
+      leaving = setTimeout(function () { hovering = false; d.removeAttribute('open'); }, 150);
+    });
+    d.addEventListener('focusout', function (e) {
+      if (desktop.matches && e.relatedTarget && !d.contains(e.relatedTarget)) d.removeAttribute('open');
     });
     // A mouse click on a menu that hover has already opened keeps it open instead of closing it.
     d.querySelector('summary').addEventListener('click', function (e) {
