@@ -37,12 +37,12 @@
       <li class="has-sub"><details class="nav-drop"><summary>{{ t|tr:"nav_products" }}{% include "includes/icons/chevron.svg" %}</summary>
         <ul class="submenu">
           <li class="submenu__all"><a href="{{ home_url }}#products">{% translate "All categories" %}</a></li>
-          {% for c in nav_categories %}<li><a href="{{ c.get_url }}">{{ c|tr:"name" }}</a></li>{% endfor %}
+          {% for c in nav_categories %}{% with u=c.get_url %}<li><a href="{{ u }}"{% if request.path == u %} aria-current="page"{% endif %}>{{ c|tr:"name" }}</a></li>{% endwith %}{% endfor %}
         </ul></details></li>
       <li class="has-sub"><details class="nav-drop"><summary>{{ t|tr:"nav_brands" }}{% include "includes/icons/chevron.svg" %}</summary>
         <ul class="submenu submenu--brands">
           <li class="submenu__all"><a href="{{ home_url }}#brands">{% translate "All brands" %}</a></li>
-          {% for b in nav_brands %}<li><a href="{{ b.get_url }}">{{ b.name }}</a></li>{% endfor %}
+          {% for b in nav_brands %}{% with u=b.get_url %}<li><a href="{{ u }}"{% if request.path == u %} aria-current="page"{% endif %}>{{ b.name }}</a></li>{% endwith %}{% endfor %}
         </ul></details></li>
       <li class="has-sub"><details class="nav-drop"><summary>{{ t|tr:"nav_services" }}{% include "includes/icons/chevron.svg" %}</summary>
         <ul class="submenu">

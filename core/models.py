@@ -545,6 +545,12 @@ class ContentPage(Page):
             ctx.update(self.gallery_context(request.GET.get("category", ""), request.GET.get("page", 1)))
         return ctx
 
+    def text_sections(self):
+        """Sections that have something to show. A section left blank in the editor draws nothing,
+        so a page without text (the gallery, for one) gets no empty band under its heading."""
+        return [s for s in self.sections.all()
+                if any((getattr(s, f) or "").strip() for f in ("heading_en", "heading_ar", "body_en", "body_ar"))]
+
     GALLERY_LEADS = 2
     GALLERY_PAGE_SIZE = 24
 

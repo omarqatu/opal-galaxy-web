@@ -526,6 +526,9 @@ footer .logo img{inline-size:88px;block-size:60px}
 .has-sub:hover>.submenu,.has-sub:focus-within>.submenu{opacity:1}
 .submenu__all{border-block-end:1px solid var(--line);margin-block-end:.25rem;padding-block-end:.25rem}
 .submenu--brands .submenu__all{grid-column:1/-1}
+/* The panel sits .5rem under its heading; this strip keeps the pointer inside the menu on the way down. */
+.nav-drop>.submenu::before{content:"";position:absolute;inset-inline:0;inset-block-end:100%;block-size:.5rem}
+.site-header .submenu a[aria-current]{color:var(--cyan-ink);font-weight:600;background:var(--off-white)}
 .site-header .submenu__all a{font-weight:600;color:var(--cyan-ink)}
 @media (prefers-reduced-motion:no-preference){.nav-drop[open]>.submenu{animation:drop-in var(--t-fast) var(--ease)}
   @keyframes drop-in{from{opacity:0;transform:translateY(-4px)}to{opacity:1;transform:none}}}
@@ -538,9 +541,11 @@ footer .logo img{inline-size:88px;block-size:60px}
   .nav-drop>summary{display:flex;justify-content:space-between;padding:.875rem var(--gutter);font-size:var(--fs-body);border:0}
   .nav-drop>summary svg{display:block;inline-size:1.125rem;block-size:1.125rem}
   .nav-drop>.submenu,.submenu--brands{display:grid;grid-template-columns:1fr;position:static;background:rgba(255,255,255,.04);box-shadow:none;border-radius:0;padding:.25rem 0 .5rem;min-inline-size:0;inset:auto}
-  .submenu--brands{grid-template-columns:1fr 1fr}
+  .nav-drop>.submenu--brands{grid-template-columns:1fr 1fr}
   .site-header .submenu a,.site-header .submenu__all a{color:var(--on-dark-muted);padding:.625rem var(--gutter);padding-inline-start:calc(var(--gutter) + .75rem);font-size:var(--fs-ui);white-space:normal}
   .site-header .submenu a:hover{background:transparent;color:var(--sky)}
+  .site-header .submenu a[aria-current]{background:transparent;color:var(--sky)}
+  .nav-drop>.submenu::before{content:none}
   .submenu__all{border-color:var(--line-dark)}
   .menu__foot{display:grid;gap:.75rem;padding:1.25rem var(--gutter) 0;border:0!important}
   .menu__foot .btn{inline-size:100%;color:var(--navy)}
@@ -991,9 +996,12 @@ html[dir=ltr] p.tech__foot{max-width:none}
 .gallery-wall>li{grid-column:span 2;min-inline-size:0}
 .gallery-wall>li.is-lead{grid-column:span 3}
 .shot{margin:0}
-.shot .frame{display:block;border-radius:var(--radius)}
+.shot .frame{display:block;border-radius:var(--radius);overflow:hidden}
 .shot .frame:focus-visible{outline-offset:3px}
 .shot img{inline-size:100%;block-size:auto}
+/* Ordinary photos share one frame so rows line up; the viewer shows each photo whole. */
+.gallery-wall>li:not(.is-lead) .frame{aspect-ratio:3/4}
+.gallery-wall>li:not(.is-lead) .frame img{block-size:100%;object-fit:cover}
 .shot figcaption{padding-block-start:var(--s-3);font-size:var(--fs-small);line-height:1.45;color:var(--muted)}
 .shot figcaption b{display:block;color:var(--navy);font-weight:600}
 .shot figcaption span{display:block}

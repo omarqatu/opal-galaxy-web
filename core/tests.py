@@ -2805,3 +2805,68 @@ class CategoryHeroPhotoTests(TestCase):
         self.assertIn(".page-hero__art--photo img{display:block;inline-size:100%;block-size:100%;object-fit:cover}", css)
         self.assertIn("@media (max-width:860px){.page-hero__art--photo{display:block;order:-1}}", css)
 
+
+
+class MenuUsabilityTests(TestCase):
+    """Products and Brands menus: the current page is marked, and the behaviour the script and the
+    style sheet promise (pointer bridge, one group open at a time, close on focus leaving) is present."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_site", verbosity=0)
+
+    def header(self, path):
+        return self.client.get(path).content.decode().split('<header id="site-header"')[1].split("</header>")[0]
+
+    def test_current_category_and_brand_are_marked_in_their_menu(self):
+        for path, link in (("/products/wall/", '<a href="/products/wall/" aria-current="page">'),
+                           ("/ar/products/wall/", '<a href="/ar/products/wall/" aria-current="page">'),
+                           ("/brands/carrier/", '<a href="/brands/carrier/" aria-current="page">'),
+                           ("/ar/brands/carrier/", '<a href="/ar/brands/carrier/" aria-current="page">')):
+            header = self.header(path)
+            self.assertIn(link, header)
+            self.assertEqual(header.count('aria-current="page"'), 1, path)
+        for path in ("/", "/ar/", "/maintenance/"):
+            self.assertNotIn("aria-current", self.header(path))
+
+    def test_menu_script_and_styles_cover_pointer_touch_and_keyboard(self):
+        from pathlib import Path
+        from django.conf import settings
+        js = (Path(settings.BASE_DIR) / "static/js/site.js").read_text()
+        css = (Path(settings.BASE_DIR) / "static/css/components.css").read_text()
+        self.assertIn("d.addEventListener('toggle', function () { if (d.open) closeDrops(d); });", js)   # every width
+        self.assertIn("setTimeout(function () { hovering = false; d.removeAttribute('open'); }, 150)", js)
+        self.assertIn("d.addEventListener('focusout'", js)
+        self.assertIn('.nav-drop>.submenu::before{content:"";position:absolute;inset-inline:0;inset-block-end:100%;block-size:.5rem}', css)
+        self.assertIn(".site-header .submenu a[aria-current]", css)
+        self.assertIn(".nav-drop>.submenu--brands{grid-template-columns:1fr 1fr}", css)   # two columns on phones too
+        self.assertIn(".gallery-wall>li:not(.is-lead) .frame{aspect-ratio:3/4}", css)
+
+
+class GalleryLayoutTests(FieldGalleryPageTests):
+    """The wall lines up: ordinary photos share one 3:4 frame, and a page without text has no empty band."""
+
+    def test_ordinary_photos_share_one_frame_shape_and_keep_the_full_image_in_the_viewer(self):
+        approve_gallery()
+        self.make_page()
+        wall = self.wall()
+        self.assertIn(".fill-", wall)
+        import re
+        shapes = {(int(w), int(h)) for w, h in re.findall(r'<li><figure class="shot">.*?width="(\d+)" height="(\d+)"', wall, re.S)}
+        self.assertTrue(shapes)
+        for w, h in shapes:
+            self.assertAlmostEqual(w / h, 3 / 4, delta=0.01)
+        self.assertIn(".max-1600x1600.", wall)                      # the viewer still opens the uncropped photo
+
+    def test_blank_section_draws_no_empty_band(self):
+        from core.models import ContentSection
+        approve_gallery()
+        page = self.make_page()
+        ContentSection.objects.create(page=page, sort_order=0)
+        html = self.client.get("/gallery/").content.decode()
+        self.assertNotIn('class="prose', html)
+        section = ContentSection.objects.get(page=page)
+        section.body_en, section.body_ar = "Photos taken on our sites.", "صور من مواقعنا."
+        section.save()
+        self.assertIn("Photos taken on our sites.", self.client.get("/gallery/").content.decode())
+        self.assertIn('class="prose', self.client.get("/about/").content.decode() + self.client.get("/privacy/").content.decode())
