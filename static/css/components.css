@@ -869,6 +869,10 @@ a.service-row:hover .service-row__go svg,.cat-card:hover .cat-card__go svg{trans
 .page-hero__art--brand img{max-inline-size:min(18rem,80%);max-block-size:7rem;inline-size:auto;block-size:auto;object-fit:contain}
 .page-hero__photo{display:grid;place-items:center;inline-size:min(14rem,70%);aspect-ratio:1;background:var(--white);border-radius:var(--radius)}
 .page-hero__photo img{max-inline-size:80%;max-block-size:80%;inline-size:auto;block-size:auto;object-fit:contain;mix-blend-mode:multiply}
+/* category hero photo: fills the panel edge to edge, 4:3; shown first on phones */
+.page-hero__art--photo{display:block;padding:0;min-block-size:0;aspect-ratio:4/3;overflow:hidden}
+.page-hero__art--photo img{display:block;inline-size:100%;block-size:100%;object-fit:cover}
+@media (max-width:860px){.page-hero__art--photo{display:block;order:-1}}
 .page-hero__meta .tech__label{color:var(--on-dark-muted)}
 
 /* index of categories on a brand page */
