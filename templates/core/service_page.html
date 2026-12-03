@@ -5,7 +5,7 @@
 {% include "includes/crumbs.html" with current_label=page|tr:"title" %}
 {% if page.slug == "maintenance" %}{# Task 17-C: Maintenance and spare parts. Other service pages keep the composition below until reviewed. #}
 {% translate "Hello, I would like to ask about maintenance and spare parts." as wa_message %}
-{% include "includes/page_hero.html" with title=page|tr:"title" lead=page|tr:"lead" primary_label=page|tr:"cta" art_icon=page.icon wa_text=wa_message %}
+{% include "includes/page_hero.html" with title=page|tr:"title" lead=page|tr:"lead" primary_label=page|tr:"cta" art_icon=page.icon art_image=page.hero_image wa_text=wa_message %}
 {% if page.items.all %}<section class="section section--white"><div class="container">
   <div class="section-head"><div><h2>{{ page|tr:"list_title" }}</h2></div></div>
   <ul class="svc-list">{% for i in page.items.all %}
@@ -16,7 +16,7 @@
 {% include "core/includes/other_services.html" %}
 {% elif page.slug == "duct-cleaning" %}{# Task 17-D: AC duct cleaning. The items are details the customer prepares, shown as one sheet. #}
 {% translate "Hello, I would like to ask about AC duct cleaning." as wa_intro %}{% inquiry_message wa_intro page.items.all as wa_message %}
-{% include "includes/page_hero.html" with title=page|tr:"title" lead=page|tr:"lead" primary_label=page|tr:"cta" art_icon=page.icon wa_text=wa_message %}
+{% include "includes/page_hero.html" with title=page|tr:"title" lead=page|tr:"lead" primary_label=page|tr:"cta" art_icon=page.icon art_image=page.hero_image wa_text=wa_message %}
 {% if page.items.all %}<section class="section"><div class="container">
   <div class="prep">
     {% if page.list_title_en %}<h2 class="prep__title">{{ page|tr:"list_title" }}</h2>{% endif %}
@@ -27,7 +27,7 @@
 </div></section>{% endif %}
 {% include "core/includes/other_services.html" %}
 {% else %}
-{% include "includes/page_hero.html" with title=page|tr:"title" lead=page|tr:"lead" primary_label=page|tr:"cta" art_icon=page.icon %}
+{% include "includes/page_hero.html" with title=page|tr:"title" lead=page|tr:"lead" primary_label=page|tr:"cta" art_icon=page.icon art_image=page.hero_image %}
 {% if page.items.all %}<section class="section"><div class="container">
   <div class="section-head"><div><h2>{{ page|tr:"list_title" }}</h2></div></div>
   <div class="grid grid--2">{% for i in page.items.all %}<div class="card" data-reveal><h3>{{ i|tr:"title" }}</h3><p>{{ i|tr:"text" }}</p></div>{% endfor %}</div>

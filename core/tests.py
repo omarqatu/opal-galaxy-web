@@ -1736,6 +1736,7 @@ class FieldPhotoTests(TestCase):
                   list(Image.objects.order_by("pk").values_list("pk", "file")))
         files = [p.image.file.name for p in photos]
         executor = MigrationExecutor(connection)
+        connection.cursor().execute("SET CONSTRAINTS ALL IMMEDIATE")   # rows seeded in this transaction; later migrations alter their tables
         executor.migrate([("core", "0011_field_photos_switch")])
         old = executor.loader.project_state([("core", "0011_field_photos_switch")]).apps
         Item, Home = old.get_model("core", "GalleryItem"), old.get_model("core", "HomePage")
@@ -1769,6 +1770,7 @@ class FieldPhotoTests(TestCase):
         from django.test import override_settings
         photos = field_photos()
         executor = MigrationExecutor(connection)
+        connection.cursor().execute("SET CONSTRAINTS ALL IMMEDIATE")   # rows seeded in this transaction; later migrations alter their tables
         executor.migrate([("core", "0011_field_photos_switch")])
         old = executor.loader.project_state([("core", "0011_field_photos_switch")]).apps
         old.get_model("core", "GalleryItem").objects.create(page=old.get_model("core", "HomePage").objects.get(),
@@ -2870,3 +2872,68 @@ class GalleryLayoutTests(FieldGalleryPageTests):
         section.save()
         self.assertIn("Photos taken on our sites.", self.client.get("/gallery/").content.decode())
         self.assertIn('class="prose', self.client.get("/about/").content.decode() + self.client.get("/privacy/").content.decode())
+
+
+class ServiceHeroPhotoTests(TestCase):
+    """Service pages: an optional heading photo fills the panel at 4:3; without one the icon stays."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_site", verbosity=0)
+
+    photo = CategoryHeroPhotoTests.photo
+
+    def hero(self, path):
+        return self.client.get(path).content.decode().split('<section class="page-hero">')[1].split("</section>")[0]
+
+    def set_image(self, slug, image):
+        from core.models import ServicePage
+        page = ServicePage.objects.get(slug=slug)
+        page.hero_image = image
+        page.save_revision().publish()
+
+    def test_without_a_photo_the_icon_panel_is_unchanged(self):
+        for path in ("/maintenance/", "/duct-cleaning/", "/ar/duct-cleaning/"):
+            hero = self.hero(path)
+            self.assertIn('<div class="page-hero__art" aria-hidden="true">', hero)
+            self.assertIn("<svg", hero.split('page-hero__art"')[1])
+            self.assertNotIn("page-hero__art--photo", hero)
+
+    def test_large_photo_fills_the_panel_in_both_languages(self):
+        import re
+        image = self.photo((1600, 1200))
+        self.set_image("duct-cleaning", image)
+        for path in ("/duct-cleaning/", "/ar/duct-cleaning/"):
+            hero = self.hero(path)
+            self.assertEqual(hero.count("page-hero__art"), 2, path)                   # the photo panel only, no icon panel
+            tag = re.search(r"<img[^>]+>", hero.split("page-hero__art--photo")[1]).group(0)
+            self.assertIn('width="640" height="480"', tag)
+            self.assertRegex(tag, r'srcset="[^"]*fill-640x480[^"]* 640w, [^"]*fill-1040x780[^"]* 1040w"')
+            self.assertIn('alt=""', tag)
+            self.assertIn('class="btn btn-wa"', hero)                                 # the heading actions are untouched
+        self.assertNotIn("page-hero__art--photo", self.hero("/maintenance/"))         # each page has its own photo
+
+    def test_small_photo_is_not_used_and_the_icon_stays(self):
+        self.set_image("maintenance", self.photo((500, 400)))
+        hero = self.hero("/maintenance/")
+        self.assertNotIn("page-hero__art--photo", hero)
+        self.assertIn("<svg", hero.split('page-hero__art"')[1])
+
+    def test_deleting_the_image_keeps_the_page(self):
+        from core.models import ServicePage
+        from wagtail.images.models import Image
+        image = self.photo((1600, 1200))
+        self.set_image("duct-cleaning", image)
+        Image.objects.get(pk=image.pk).delete()            # as the admin does: a fresh instance, files included
+        self.assertIsNone(ServicePage.objects.get(slug="duct-cleaning").hero_image)
+        self.assertNotIn("page-hero__art--photo", self.hero("/duct-cleaning/"))
+
+    def test_editor_offers_the_photo_field(self):
+        from django.contrib.auth import get_user_model
+        from core.models import ServicePage
+        get_user_model().objects.create_superuser("hero-admin", "hero@example.com", "pw")
+        self.client.login(username="hero-admin", password="pw")
+        page = ServicePage.objects.get(slug="duct-cleaning")
+        html = self.client.get(f"/admin/pages/{page.pk}/edit/").content.decode()
+        self.assertIn('name="hero_image"', html)
+        self.assertIn("Heading photo", html)

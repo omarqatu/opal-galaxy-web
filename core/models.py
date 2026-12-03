@@ -486,11 +486,18 @@ class ServicePage(Page):
                                   help_text="Value pre-selected in the quote form on this page")
     form_label_en = models.CharField(max_length=80, blank=True, help_text="Name of this service in the quote form")
     form_label_ar = models.CharField(max_length=80, blank=True)
-    icon = models.CharField(max_length=20, choices=SERVICE_ICONS, default="parts")
+    icon = models.CharField(max_length=20, choices=SERVICE_ICONS, default="parts",
+                            help_text="Shown in the heading panel when there is no photo")
+    hero_image = models.ForeignKey(
+        "wagtailimages.Image", null=True, blank=True, on_delete=models.SET_NULL, related_name="+",
+        verbose_name="Heading photo",
+        help_text="Optional. Fills the panel beside the page heading at 4:3, cropped around the image's "
+                  "focal point. At least 640×480 px (1600×1200 recommended); a smaller image is not "
+                  "used and the icon stays.")
 
     content_panels = Page.content_panels + [
         bi("title"), bi("lead"), bi("cta"), bi("list_title"), FieldPanel("form_value"), bi("form_label"),
-        FieldPanel("icon"),
+        FieldRowPanel([FieldPanel("hero_image"), FieldPanel("icon")]),
         InlinePanel("items", heading="What is covered", label="Item"),
     ]
 
