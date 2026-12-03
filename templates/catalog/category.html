@@ -17,7 +17,9 @@
     </div>
     {% if category|card_range %}<p class="page-hero__meta"><span class="tech__label">{% translate "Capacity" %}</span> <span class="ltr">{{ category|card_range }}</span></p>{% endif %}
   </div>
-  <div class="page-hero__art" aria-hidden="true">{% if category.image %}{% image category.image max-360x360 format-webp as ci %}<span class="page-hero__photo"><img src="{{ ci.url }}" alt="" width="{{ ci.width }}" height="{{ ci.height }}"></span>{% else %}{% cat_icon category.slug %}{% endif %}</div>
+  {% if category.image and category.image.width >= 640 and category.image.height >= 480 %}{# a photo large enough to fill the panel: 4:3, cropped around the image's focal point, never enlarged #}
+  {% image category.image fill-640x480 format-webp as hero_s %}{% image category.image fill-1040x780 format-webp as hero_l %}<div class="page-hero__art page-hero__art--photo" aria-hidden="true"><img src="{{ hero_s.url }}" srcset="{{ hero_s.url }} {{ hero_s.width }}w{% if hero_l.width > hero_s.width %}, {{ hero_l.url }} {{ hero_l.width }}w{% endif %}" sizes="(max-width:860px) 92vw, 33rem" alt="" width="{{ hero_s.width }}" height="{{ hero_s.height }}" fetchpriority="high" decoding="async"></div>
+  {% else %}<div class="page-hero__art" aria-hidden="true">{% if category.image %}{% image category.image max-360x360 format-webp as ci %}<span class="page-hero__photo"><img src="{{ ci.url }}" alt="" width="{{ ci.width }}" height="{{ ci.height }}"></span>{% else %}{% cat_icon category.slug %}{% endif %}</div>{% endif %}
 </div></section>
 
 {# 2 — brands offering this category: an index into the page #}

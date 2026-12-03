@@ -2702,3 +2702,106 @@ class HeadingOrderTests(TestCase):
         self.assertIn(".tech__heading{", css)
         self.assertNotRegex(css, r"\.tech[^{]*\bh[34]\b")          # styled by class, so the tag can change without a visual change
 
+
+class CategoryHeroPhotoTests(TestCase):
+    """Category hero: a large photo fills the panel at 4:3; small product images and icons keep the old panel."""
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_site", verbosity=0)
+
+    def photo(self, size, name="hero-test.jpg", focal=None):
+        import io
+        from django.core.files.base import ContentFile
+        from PIL import Image as PILImage
+        from wagtail.images.models import Image
+        data = io.BytesIO()
+        picture = PILImage.new("RGB", size, (200, 214, 226))
+        picture.paste((250, 250, 250), (int(size[0] * .7), int(size[1] * .2), int(size[0] * .9), int(size[1] * .4)))
+        picture.save(data, "JPEG")
+        image = Image(title="Hero test", file=ContentFile(data.getvalue(), name))
+        if focal:
+            image.focal_point_x, image.focal_point_y, image.focal_point_width, image.focal_point_height = focal
+        image.save()
+        self.addCleanup(lambda: [r.file.delete(False) for r in image.renditions.all()] and None)
+        self.addCleanup(lambda: image.file.delete(False))
+        return image
+
+    def hero(self, path):
+        return self.client.get(path).content.decode().split('<section class="page-hero">')[1].split("</section>")[0]
+
+    def set_image(self, slug, image):
+        from catalog.models import ProductCategory
+        ProductCategory.objects.filter(slug=slug).update(image=image)
+
+    def test_large_photo_fills_the_panel_at_four_by_three(self):
+        import re
+        image = self.photo((1600, 800))
+        self.set_image("wall", image)
+        hero = self.hero("/products/wall/")
+        self.assertIn('<div class="page-hero__art page-hero__art--photo" aria-hidden="true"><img', hero)
+        self.assertNotIn("page-hero__photo", hero)                                  # no inner white box
+        tag = re.search(r"<img[^>]+>", hero.split("page-hero__art--photo")[1]).group(0)
+        self.assertIn('width="640" height="480"', tag)                              # 4:3, explicit dimensions
+        self.assertRegex(tag, r'srcset="[^"]*fill-640x480[^"]* 640w, [^"]*fill-1040x780[^"]* 1040w"')
+        self.assertIn('sizes="(max-width:860px) 92vw, 33rem"', tag)
+        self.assertIn('alt=""', tag)                                                # decorative: the page title names the category
+        for rendition in image.renditions.all():
+            self.assertAlmostEqual(rendition.width / rendition.height, 4 / 3, places=2)
+            self.assertTrue(rendition.file.name.endswith(".webp"))
+        self.assertIn("page-hero__art--photo", self.hero("/ar/products/wall/"))
+
+    def test_the_crop_follows_the_focal_point(self):
+        from PIL import Image as PILImage
+        def light_column(image):
+            rendition = image.get_rendition("fill-640x480|format-webp")
+            picture = PILImage.open(rendition.file.path).convert("RGB")
+            columns = [x for x in range(picture.width) if min(picture.getpixel((x, int(picture.height * .3)))) > 240]
+            return sum(columns) / len(columns) if columns else None
+        centred = light_column(self.photo((1600, 800), "focal-none.jpg"))
+        focused = light_column(self.photo((1600, 800), "focal-set.jpg", focal=(1280, 240, 320, 160)))
+        self.assertIsNotNone(focused)
+        self.assertNotEqual(centred, focused)                                       # the focal point moves the crop
+
+    def test_a_photo_is_never_enlarged(self):
+        import re
+        image = self.photo((800, 620), "hero-medium.jpg")
+        self.set_image("ducted", image)
+        tag = re.search(r"<img[^>]+>", self.hero("/products/ducted/").split("page-hero__art--photo")[1]).group(0)
+        widths = [int(w) for w in re.findall(r" (\d+)w", tag)]
+        self.assertTrue(widths)
+        self.assertLessEqual(max(widths), 800)
+        self.assertEqual(len(widths), len(set(widths)))
+        for rendition in image.renditions.all():
+            self.assertLessEqual(rendition.width, 800)
+
+    def test_small_product_images_and_icons_keep_the_previous_panel(self):
+        from catalog.models import ProductCategory
+        small = self.hero("/products/vrf/")                                         # the seeded 360 px product image
+        self.assertIn('<span class="page-hero__photo"><img', small)
+        self.assertNotIn("page-hero__art--photo", small)
+        ProductCategory.objects.filter(slug="vrf").update(image=None)
+        icon = self.hero("/products/vrf/")
+        self.assertIn('<div class="page-hero__art" aria-hidden="true">', icon)
+        self.assertNotIn("<img", icon.split("page-hero__art")[1])
+        self.set_image("vrf", self.photo((600, 600), "hero-square-small.jpg"))      # below the size needed to fill the panel
+        self.assertNotIn("page-hero__art--photo", self.hero("/products/vrf/"))
+
+    def test_texts_and_other_pages_are_untouched(self):
+        from catalog.models import ProductCategory
+        before = self.hero("/products/wall/").split('class="page-hero__copy"')[1].split("</div>\n  ")[0]
+        self.set_image("wall", self.photo((1600, 800), "hero-again.jpg"))
+        after = self.hero("/products/wall/").split('class="page-hero__copy"')[1].split("</div>\n  ")[0]
+        self.assertEqual(before, after)
+        category = ProductCategory.objects.get(slug="wall")
+        self.assertIn(f"<h1>{category.name_en}</h1>", self.hero("/products/wall/"))
+        for path in ("/brands/carrier/", "/maintenance/", "/about/"):
+            self.assertNotIn("page-hero__art--photo", self.client.get(path).content.decode())
+
+    def test_phone_layout_puts_the_photo_first(self):
+        from django.conf import settings
+        css = (settings.BASE_DIR / "static/css/components.css").read_text()
+        self.assertIn(".page-hero__art--photo{display:block;padding:0;min-block-size:0;aspect-ratio:4/3;overflow:hidden}", css)
+        self.assertIn(".page-hero__art--photo img{display:block;inline-size:100%;block-size:100%;object-fit:cover}", css)
+        self.assertIn("@media (max-width:860px){.page-hero__art--photo{display:block;order:-1}}", css)
+
