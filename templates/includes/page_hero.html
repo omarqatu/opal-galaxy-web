@@ -1,4 +1,4 @@
-{% load i18n opal %}{# Shared hero of internal pages. Pass: title, lead, and optionally art_icon / art_cat / art_text, primary_label, wa_text #}
+{% load i18n opal wagtailimages_tags %}{# Shared hero of internal pages. Pass: title, lead, and optionally art_image / art_icon / art_cat / art_text, primary_label, wa_text #}
 <section class="page-hero"><div class="container split split--wide-start">
   <div class="page-hero__copy">
     <h1>{{ title }}</h1>
@@ -9,7 +9,9 @@
     </div>{% endif %}
     {% if meta %}<p class="page-hero__meta"><span class="ltr">{{ meta }}</span></p>{% endif %}
   </div>
-  {% if art_cat or art_icon or art_text %}<div class="page-hero__art" aria-hidden="true">
+  {% if art_image and art_image.width >= 640 and art_image.height >= 480 %}{# a photo large enough to fill the panel: 4:3, cropped around the focal point, never enlarged #}
+  {% image art_image fill-640x480 format-webp as hero_s %}{% image art_image fill-1040x780 format-webp as hero_l %}<div class="page-hero__art page-hero__art--photo" aria-hidden="true"><img src="{{ hero_s.url }}" srcset="{{ hero_s.url }} {{ hero_s.width }}w{% if hero_l.width > hero_s.width %}, {{ hero_l.url }} {{ hero_l.width }}w{% endif %}" sizes="(max-width:860px) 92vw, 33rem" alt="" width="{{ hero_s.width }}" height="{{ hero_s.height }}" fetchpriority="high" decoding="async"></div>
+  {% elif art_cat or art_icon or art_text %}<div class="page-hero__art" aria-hidden="true">
     {% if art_cat %}{% cat_icon art_cat %}{% elif art_icon %}{% icon art_icon %}{% else %}<span class="page-hero__wordmark">{{ art_text }}</span>{% endif %}
   </div>{% endif %}
 </div></section>
