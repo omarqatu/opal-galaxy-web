@@ -14,7 +14,7 @@
     {% if demo.intro %}<p class="lead is-draft">{{ demo.intro }}</p>{% elif brand.about_en %}<p class="lead">{{ brand|tr:"about" }}</p>{% endif %}
     <div class="page-hero__cta">
       <a class="btn btn-accent" href="#contact">{{ t|tr:"brand_cta"|fmt:brand.name }}</a>
-      <a class="btn btn-wa" href="https://wa.me/{{ s.whatsapp }}?text={% if lang == 'ar' %}{{ "مرحباً، أريد عرض سعر لمنتجات "|add:brand.name|urlencode }}{% else %}{{ "Hello, I would like a quote for "|add:brand.name|urlencode }}{% endif %}" target="_blank" rel="noopener">{% include "includes/wa.svg" %}<span>{% translate "WhatsApp" %}</span></a>
+      {% if contact.whatsapp_on %}<a class="btn btn-wa" {% wa_attrs %}>{% include "includes/wa.svg" %}<span>{% translate "WhatsApp" %}</span></a>{% endif %}
     </div>
   </div>
   <div class="page-hero__art page-hero__art--brand">
@@ -62,7 +62,7 @@
     </div>
     <div class="cta-band__actions">
       <a class="btn btn-accent" href="#contact">{{ t|tr:"brand_cta"|fmt:brand.name }}</a>
-      <a class="btn btn-outline on-dark" href="https://wa.me/{{ s.whatsapp }}" target="_blank" rel="noopener">{% include "includes/wa.svg" %}<span>{{ t|tr:"quote_whatsapp" }}</span></a>
+      {% if contact.whatsapp_on %}<a class="btn btn-outline on-dark" {% wa_attrs %}>{% include "includes/wa.svg" %}<span>{{ t|tr:"quote_whatsapp" }}</span></a>{% endif %}
     </div>
   </div>
 </div></section>

@@ -1,4 +1,5 @@
 """Opal Galaxy site settings. Everything environment-specific comes from env vars."""
+import ipaddress
 import os
 import sys
 from pathlib import Path
@@ -26,6 +27,15 @@ CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get("CSRF_TRUSTED_ORIGINS"
 SITE_NOINDEX = env_bool("SITE_NOINDEX", True)
 SITE_BASE_URL = os.environ.get("SITE_BASE_URL", "").rstrip("/")
 N8N_QUOTE_WEBHOOK = os.environ.get("N8N_QUOTE_WEBHOOK", "")
+
+# Click log (WhatsApp and call buttons): how many clicks one IP may log per hour. Beyond it they are dropped.
+CLICK_LOG_MAX_PER_IP_HOUR = int(os.environ.get("CLICK_LOG_MAX_PER_IP_HOUR", "30"))
+# Our own reverse proxies (Coolify's Traefik reaches gunicorn over a private Docker network).
+# Only a request from one of these may name the address it received the connection from; see core/clientip.py.
+TRUSTED_PROXY_NETS = tuple(
+    ipaddress.ip_network(n.strip()) for n in os.environ.get(
+        "TRUSTED_PROXY_IPS", "127.0.0.0/8,::1/128,10.0.0.0/8,172.16.0.0/12,192.168.0.0/16,fc00::/7").split(",")
+    if n.strip())
 
 INSTALLED_APPS = [
     "core",

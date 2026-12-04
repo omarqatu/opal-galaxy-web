@@ -3,7 +3,7 @@ from django.template import TemplateDoesNotExist
 from django.template.loader import get_template
 import re
 
-from django.utils.html import conditional_escape
+from django.utils.html import conditional_escape, format_html
 from django.utils.safestring import mark_safe
 
 from core import i18n
@@ -206,3 +206,46 @@ def paragraphs(text):
     Returns plain strings, so the template escapes them as usual; empty chunks are dropped."""
     return [chunk.strip() for chunk in re.split(r"\n\s*\n", (text or "").replace("\r\n", "\n")) if chunk.strip()]
 
+
+
+# ---------------------------------------------------------------- WhatsApp and call buttons
+# Every WhatsApp and call link on the site gets its attributes here, so the numbers have one source
+# (Settings → أرقام التواصل) and every click is logged the same way (static/js/site.js).
+WA_MESSAGES = {
+    "en": {"category": "Hello, I would like a quote for: {name}", "brand": "Hello, I would like a quote for {name}",
+           "service": "Hello, I would like to ask about: {name}", "general": "Hello, I would like a quote"},
+    "ar": {"category": "مرحباً، أريد عرض سعر: {name}", "brand": "مرحباً، أريد عرض سعر لمنتجات {name}",
+           "service": "مرحباً، أودّ الاستفسار عن: {name}", "general": "مرحباً، أريد عرض سعر"},
+}
+
+
+def wa_default_message(context):
+    """The prefilled message of a WhatsApp button that has no text of its own: it names the product
+    or the brand of the page the visitor is on, in the page language."""
+    lang = i18n.current_lang()
+    messages = WA_MESSAGES[lang]
+    category, brand, page = context.get("category"), context.get("brand"), context.get("page")
+    if category is not None and hasattr(category, "name_en"):
+        return messages["category"].format(name=i18n.tr(category, "name", lang))
+    if brand is not None and getattr(brand, "name", ""):
+        return messages["brand"].format(name=brand.name)
+    if context.get("page_kind") == "service" and page is not None:
+        return messages["service"].format(name=i18n.tr(page, "title", lang))
+    return messages["general"]
+
+
+@register.simple_tag(takes_context=True)
+def wa_attrs(context, text=""):
+    """Attributes of a WhatsApp link: <a class="…" {% wa_attrs %}>. Wrap the link in {% if contact.whatsapp_on %}.
+
+    The number is not written here or anywhere in the page text: it sits once in a data attribute on
+    <body>, and the script builds the wa.me address at the moment of the click, adding the page's
+    reference code to the message. Without JavaScript the link leads to the quote form."""
+    return format_html('href="#contact" data-wa data-wa-text="{}" rel="noopener"', text or wa_default_message(context))
+
+
+@register.simple_tag(takes_context=True)
+def call_attrs(context):
+    """Attributes of a call link: <a class="…" {% call_attrs %}>. Wrap the link in {% if contact.call_tel %}."""
+    contact = context.get("contact")
+    return format_html('href="tel:{}" data-call', getattr(contact, "call_tel", ""))

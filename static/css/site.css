@@ -89,6 +89,7 @@ footer .logo small{color:var(--on-dark-muted)}
   .mbar .call{border:1.5px solid var(--navy);color:var(--navy)}
   .mbar .wa{background:var(--wa);color:var(--navy)}
   .mbar .quote{background:var(--navy);color:var(--white)}
+  .mbar--fit{grid-template-columns:none;grid-auto-flow:column;grid-auto-columns:1fr}
   .mbar.hide{transform:translateY(110%)}
 }
 

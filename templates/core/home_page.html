@@ -90,7 +90,7 @@
     </div>
     <div class="projects-panel__cta">
       {% if page.contractors_cta_en %}<a class="btn btn-accent btn-lg" href="#contact">{% include "includes/icons/doc.svg" %}<span>{{ page|tr:"contractors_cta" }}</span></a>{% endif %}
-      <a class="btn btn-outline on-dark" href="https://wa.me/{{ s.whatsapp }}?text={% if lang == 'ar' %}%D9%85%D8%B1%D8%AD%D8%A8%D8%A7%D8%8C%20%D8%A3%D8%B1%D9%8A%D8%AF%20%D8%B9%D8%B1%D8%B6%20%D8%B3%D8%B9%D8%B1{% else %}Hello%2C%20I%20would%20like%20a%20quote{% endif %}" target="_blank" rel="noopener">{% include "includes/wa.svg" %}<span>{{ t|tr:"quote_whatsapp" }}</span></a>
+      {% if contact.whatsapp_on %}<a class="btn btn-outline on-dark" {% wa_attrs %}>{% include "includes/wa.svg" %}<span>{{ t|tr:"quote_whatsapp" }}</span></a>{% endif %}
     </div>
   </div>
   <ul class="cap-grid">{% for p in page.contractor_points.all %}
@@ -119,7 +119,7 @@
   <dl class="kv">
     <dt>{% translate "Address" %}</dt><dd><span class="ltr">{{ s.address }}</span></dd>
     <dt>{% translate "Business hours" %}</dt><dd>{{ s|tr:"hours_full" }}</dd>
-    <dt>{% translate "Phone / WhatsApp" %}</dt><dd><a class="ltr" href="tel:{{ s.phone }}">{{ s.phone_display|default:s.phone }}</a></dd>
+    {% if contact.call_tel %}<dt>{% if contact.same_number %}{% translate "Phone / WhatsApp" %}{% else %}{% translate "Telephone" %}{% endif %}</dt><dd><a class="ltr" {% call_attrs %}>{{ contact.call_display }}</a></dd>{% endif %}
     {% if s.email %}<dt>{% translate "Email" %}</dt><dd><a class="ltr" href="mailto:{{ s.email }}">{{ s.email }}</a></dd>{% endif %}
     {% if s.licence_en %}<dt>{% translate "Licence" %}</dt><dd>{{ s|tr:"licence" }}</dd>{% endif %}
   </dl>

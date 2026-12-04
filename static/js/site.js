@@ -173,6 +173,67 @@
     box.addEventListener('close', function () { img.removeAttribute('src'); if (opener) opener.focus(); });
   }
 
+  // Where the visitor came from, kept for the browser session and never overwritten (first touch):
+  // the landing page, the referrer and the campaign parameters. Sent with every logged click.
+  var store = null, mem = {};
+  try { store = window.sessionStorage; store.setItem('og_t', '1'); store.removeItem('og_t'); } catch (e) { store = null; }
+  var keep = function (key, make) {
+    var v = (store && store.getItem(key)) || mem[key];
+    if (!v) { v = make(); mem[key] = v; if (store) { try { store.setItem(key, v); } catch (e) {} } }
+    return v;
+  };
+  var rand = function (alphabet, n) {
+    var out = '', bytes = null, i;
+    if (window.crypto && crypto.getRandomValues) { bytes = new Uint8Array(n); crypto.getRandomValues(bytes); }
+    for (i = 0; i < n; i++) out += alphabet.charAt((bytes ? bytes[i] : Math.floor(Math.random() * 256)) % alphabet.length);
+    return out;
+  };
+  var CAMPAIGN = ['utm_source', 'utm_medium', 'utm_campaign', 'utm_term', 'utm_content', 'gclid'];
+  var firstTouch = function () {
+    try {
+      return JSON.parse(keep('og_touch', function () {
+        var t = { landing_url: location.href, referrer: document.referrer || '' }, q = null;
+        try { q = new URLSearchParams(location.search); } catch (e) {}
+        CAMPAIGN.forEach(function (k) { t[k] = (q && q.get(k)) || ''; });
+        return JSON.stringify(t);
+      }));
+    } catch (e) { return {}; }
+  };
+  firstTouch();
+  // Correlation only, not secrets: one id per browser session, one short code per page view. The code
+  // has no 0/O or 1/I and ends the WhatsApp message, so a conversation can be matched to its click.
+  var sessionId = keep('og_sid', function () { return rand('abcdefghijklmnopqrstuvwxyz0123456789', 20); });
+  var refCode = rand('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', 4);
+
+  // WhatsApp and call buttons. The click is logged with a beacon and never waited for: if logging
+  // fails, or is blocked, the visitor still reaches WhatsApp or the dialler exactly as fast.
+  var logClick = function (channel) {
+    try {
+      var data = new URLSearchParams(), touch = firstTouch();
+      Object.keys(touch).forEach(function (k) { data.append(k, touch[k]); });
+      data.append('channel', channel); data.append('ref_code', refCode);
+      data.append('session_id', sessionId); data.append('page_url', location.href);
+      if (!(navigator.sendBeacon && navigator.sendBeacon('/api/click-log/', data)) && window.fetch) {
+        fetch('/api/click-log/', { method: 'POST', body: data, keepalive: true, credentials: 'omit' }).catch(function () {});
+      }
+    } catch (e) {}
+  };
+  // The WhatsApp number is not in any link: the address is built here, at the moment of the click,
+  // from the number on <body> and the button's message, and the browser then follows it as usual.
+  var onContact = function (e) {
+    var a = e.target.closest ? e.target.closest('a[data-wa], a[data-call]') : null;
+    if (!a || (e.type === 'auxclick' && e.button !== 1)) return;
+    var wa = a.hasAttribute('data-wa');
+    if (wa) {
+      var number = document.body.getAttribute('data-wa-number');
+      if (!number) return;
+      a.href = 'https://wa.me/' + number + '?text=' + encodeURIComponent((a.getAttribute('data-wa-text') || '') + '\n#' + refCode);
+      a.target = '_blank';
+    }
+    if (e.type !== 'contextmenu') logClick(wa ? 'whatsapp' : 'call');
+  };
+  ['click', 'auxclick', 'contextmenu'].forEach(function (type) { document.addEventListener(type, onContact, true); });
+
   // Remove ?sent= from the address bar once the notice is shown.
   if (/[?&]sent=/.test(location.search) && history.replaceState) {
     history.replaceState(null, '', location.pathname + location.hash);

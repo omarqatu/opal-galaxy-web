@@ -1,15 +1,21 @@
+import django_filters
 from wagtail.snippets.models import register_snippet
 from django import forms
 from django.db.models import F
 from django.shortcuts import redirect
+from django.template.loader import render_to_string
 from django.urls import path, reverse
 from wagtail import hooks
+from wagtail.admin.filters import DateRangePickerWidget, WagtailFilterSet
 from wagtail.admin.menu import MenuItem
+from wagtail.admin.ui.components import Component
+from wagtail.admin.viewsets.model import ModelViewSet
+from wagtail.permission_policies import ModelPermissionPolicy
 from wagtail.images.permissions import permission_policy as image_permissions
 from wagtail.snippets.bulk_actions.snippet_bulk_action import SnippetBulkAction
 from wagtail.snippets.views.snippets import SnippetViewSet, SnippetViewSetGroup
 
-from .models import FieldPhoto, GalleryCategory, QuoteRequest, field_gallery_collection
+from .models import ClickLog, ContactNumbers, FieldPhoto, GalleryCategory, QuoteRequest, field_gallery_collection
 
 
 class QuoteRequestViewSet(SnippetViewSet):
@@ -181,3 +187,75 @@ class SetCategoryBulkAction(FieldPhotoBulkAction):
 
 for _action in (ApproveBulkAction, WithdrawBulkAction, ShowOnHomeBulkAction, HideFromHomeBulkAction, SetCategoryBulkAction):
     hooks.register("register_bulk_action", _action)
+
+
+# ---------------------------------------------------------------- contact numbers on the dashboard
+class ContactNumbersPanel(Component):
+    """The WhatsApp and call numbers the public site uses right now, with a link straight to their settings."""
+    name = "contact_numbers"
+    order = 50
+
+    def __init__(self, request):
+        self.request = request
+
+    def render_html(self, parent_context=None):
+        numbers = ContactNumbers.current(self.request)
+        edit_url = ""
+        if numbers.site_id and self.request.user.has_perm("core.change_contactnumbers"):
+            edit_url = reverse("wagtailsettings:edit", args=["core", "contactnumbers", numbers.site_id])
+        return render_to_string("core/admin/contact_numbers_panel.html", {"numbers": numbers, "edit_url": edit_url})
+
+
+@hooks.register("construct_homepage_panels")
+def contact_numbers_panel(request, panels):
+    panels.append(ContactNumbersPanel(request))
+
+
+# ---------------------------------------------------------------- read-only listings
+class ReadOnlyPolicy(ModelPermissionPolicy):
+    """Records made by visitors: they can be listed, inspected and exported, never added, edited or
+    deleted in the admin, by anyone (superusers included)."""
+
+    def user_has_permission(self, user, action):
+        return action == "view" and super().user_has_permission(user, action)
+
+    def user_has_any_permission(self, user, actions):
+        return any(self.user_has_permission(user, action) for action in actions)
+
+
+class ClickLogFilterSet(WagtailFilterSet):
+    created_at = django_filters.DateFromToRangeFilter(label="Date", widget=DateRangePickerWidget)
+    utm_source = django_filters.CharFilter(label="Source (utm_source)", lookup_expr="icontains")
+    utm_medium = django_filters.CharFilter(label="Medium (utm_medium)", lookup_expr="icontains")
+    utm_campaign = django_filters.CharFilter(label="Campaign (utm_campaign)", lookup_expr="icontains")
+
+    class Meta:
+        model = ClickLog
+        fields = ["created_at", "channel", "utm_source", "utm_medium", "utm_campaign"]
+
+
+class ClickLogViewSet(ModelViewSet):
+    model = ClickLog
+    icon = "link-external"
+    menu_label = "Click log"
+    menu_order = 155
+    add_to_admin_menu = True
+    inspect_view_enabled = True
+    copy_view_enabled = False
+    form_fields = []          # there is no add or edit form: the policy below refuses both
+    filterset_class = ClickLogFilterSet
+    list_display = ["created_at", "channel", "ref_code", "page_url", "utm_source", "utm_medium", "utm_campaign", "ip"]
+    list_export = ["created_at", "channel", "ref_code", "session_id", *ClickLog.ATTRIBUTION_FIELDS, "ip", "user_agent"]
+    export_filename = "opal-click-log"
+    search_fields = ["ref_code", "page_url", "utm_campaign"]
+    search_backend_name = None   # plain database search; the table is not in the search index
+    list_per_page = 50
+
+    @property
+    def permission_policy(self):
+        return ReadOnlyPolicy(self.model)
+
+
+@hooks.register("register_admin_viewset")
+def click_log_viewset():
+    return ClickLogViewSet("click_log")

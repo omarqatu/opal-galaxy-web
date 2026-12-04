@@ -1,10 +1,13 @@
+import re
+
+from django.core.validators import RegexValidator
 from django.db import models
 from django.utils import timezone
 from django.shortcuts import get_object_or_404
 from modelcluster.fields import ParentalKey
 from wagtail.admin.panels import FieldPanel, FieldRowPanel, InlinePanel, MultiFieldPanel
 from wagtail.contrib.routable_page.models import RoutablePageMixin, path
-from wagtail.contrib.settings.models import BaseGenericSetting, register_setting
+from wagtail.contrib.settings.models import BaseGenericSetting, BaseSiteSetting, register_setting
 from wagtail.models import Orderable, Page
 
 from django.conf import settings
@@ -17,6 +20,8 @@ from .i18n import current_lang, tr
 # ---------------------------------------------------------------- settings
 @register_setting(icon="site")
 class CompanySettings(BaseGenericSetting):
+    # `phone`, `phone_display` and `whatsapp` below are legacy columns: kept in the database, no longer
+    # edited or read. The public numbers live in ContactNumbers («أرقام التواصل»), the single source.
     legal_name = models.CharField(max_length=120, default="Opal Galaxy Air Condition Trading L.L.C")
     short_name = models.CharField(max_length=60, default="OPAL GALAXY")
     tagline_en = models.CharField(max_length=80, blank=True)
@@ -45,8 +50,8 @@ class CompanySettings(BaseGenericSetting):
     panels = [
         MultiFieldPanel([FieldPanel("legal_name"), FieldPanel("short_name"), bi("tagline"),
                          FieldPanel("domain_label")], heading="Company"),
-        MultiFieldPanel([FieldPanel("phone"), FieldPanel("phone_display"), FieldPanel("whatsapp"),
-                         FieldPanel("email"), FieldPanel("address")], heading="Contact"),
+        MultiFieldPanel([FieldPanel("email"), FieldPanel("address")], heading="Contact",
+                        help_text="The WhatsApp and call numbers are under Settings → أرقام التواصل."),
         MultiFieldPanel([bi("hours_short"), bi("hours_full"), bi("licence"), bi("footer_about"),
                          bi("quote_reply")], heading="Texts"),
         MultiFieldPanel([FieldPanel("facebook_url"), FieldPanel("instagram_url"), FieldPanel("linkedin_url"),
@@ -61,6 +66,62 @@ class CompanySettings(BaseGenericSetting):
 
 
 # ---------------------------------------------------------------- site copy
+# ---------------------------------------------------------------- contact numbers
+UAE_MOBILE = r"^9715\d{8}$"
+uae_mobile = RegexValidator(
+    UAE_MOBILE,
+    "اكتب الرقم بالصيغة الدولية دون + ودون مسافات: 9715 ثم ثمانية أرقام، مثل 971541981593. "
+    "(Digits only: 9715 followed by eight digits, e.g. 971541981593.)")
+
+
+@register_setting(icon="mobile-alt")
+class ContactNumbers(BaseSiteSetting):
+    """The only source of the public WhatsApp and call numbers: every button and link reads them here."""
+    whatsapp_number = models.CharField("رقم الواتساب", max_length=12, blank=True, validators=[uae_mobile],
+                                       help_text="مثال: 971541981593")
+    call_number = models.CharField("رقم الاتصال", max_length=12, blank=True, validators=[uae_mobile],
+                                   help_text="مثال: 971541981593")
+    whatsapp_enabled = models.BooleanField("تفعيل زر الواتساب", default=True,
+                                           help_text="عند الإيقاف يختفي زر الواتساب من الموقع كله.")
+
+    panels = [FieldPanel("whatsapp_number"), FieldPanel("call_number"), FieldPanel("whatsapp_enabled")]
+
+    class Meta:
+        verbose_name = "أرقام التواصل"
+        verbose_name_plural = "أرقام التواصل"
+
+    @classmethod
+    def current(cls, request=None):
+        """The numbers of the request's site (or the default site). Never raises: a site with no
+        record yet, or no site at all, gets empty numbers and so shows no buttons."""
+        from wagtail.models import Site
+        try:
+            site = Site.find_for_request(request) if request is not None else None
+            site = site or Site.objects.filter(is_default_site=True).first() or Site.objects.first()
+            return cls.for_site(site) if site else cls()
+        except Exception:  # noqa: BLE001 — contact buttons must never take a page down
+            return cls()
+
+    @property
+    def whatsapp_on(self):
+        return bool(self.whatsapp_enabled and re.match(UAE_MOBILE, self.whatsapp_number or ""))
+
+    @property
+    def call_tel(self):
+        """+9715XXXXXXXX for tel: links, or "" until a valid number is saved."""
+        return f"+{self.call_number}" if re.match(UAE_MOBILE, self.call_number or "") else ""
+
+    @property
+    def call_display(self):
+        """+971 5X XXX XXXX, derived from the stored number so the shown text can never disagree with the link."""
+        n = self.call_number
+        return f"+{n[:3]} {n[3:5]} {n[5:8]} {n[8:]}" if self.call_tel else ""
+
+    @property
+    def same_number(self):
+        return self.whatsapp_on and self.whatsapp_number == self.call_number
+
+
 # Short texts shared by every page: menu, buttons, quote section, footer headings.
 # (group, field, English default, Arabic default). Defaults fill the texts on first use;
 # from then on they are edited in the admin under Settings → Site texts.
@@ -644,6 +705,51 @@ class QuoteRequest(models.Model):
 
     def __str__(self):
         return f"{self.created:%Y-%m-%d %H:%M} · {self.name or self.phone} · {self.product or '-'}"
+
+
+# ---------------------------------------------------------------- attribution and click log
+class Attribution(models.Model):
+    """Where a visitor came from. First touch of the browser session (landing page, referrer, campaign
+    parameters) plus the page they were on. Sent by the browser, so it is cleaned and never trusted."""
+    page_url = models.CharField(max_length=500, blank=True)
+    landing_url = models.CharField(max_length=500, blank=True)
+    referrer = models.CharField(max_length=500, blank=True)
+    utm_source = models.CharField(max_length=150, blank=True)
+    utm_medium = models.CharField(max_length=150, blank=True)
+    utm_campaign = models.CharField(max_length=150, blank=True)
+    utm_term = models.CharField(max_length=150, blank=True)
+    utm_content = models.CharField(max_length=150, blank=True)
+    gclid = models.CharField(max_length=200, blank=True)
+
+    ATTRIBUTION_FIELDS = ("page_url", "landing_url", "referrer", "utm_source", "utm_medium", "utm_campaign",
+                          "utm_term", "utm_content", "gclid")
+
+    class Meta:
+        abstract = True
+
+
+class ClickLog(Attribution):
+    """One click on a WhatsApp or call button. The conversation itself never passes through the site."""
+    CHANNELS = [("whatsapp", "WhatsApp"), ("call", "Call")]
+    channel = models.CharField(max_length=10, choices=CHANNELS)
+    # ref_code and session_id only tie a click to a WhatsApp message or a later request.
+    # They are made in the browser: not secrets, not proof of anything, and not guaranteed unique.
+    ref_code = models.CharField(max_length=5)
+    session_id = models.CharField(max_length=36)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=300, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        verbose_name = "click"
+        verbose_name_plural = "click log"
+        indexes = [models.Index(fields=["session_id", "ref_code", "channel", "created_at"], name="clicklog_dedupe"),
+                   models.Index(fields=["ip", "created_at"], name="clicklog_ip_cap"),
+                   models.Index(fields=["created_at"], name="clicklog_created")]
+
+    def __str__(self):
+        return f"{self.created_at:%Y-%m-%d %H:%M} · {self.channel} · #{self.ref_code}"
 
 
 # ---------------------------------------------------------------- field gallery uploads

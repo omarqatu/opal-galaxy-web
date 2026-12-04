@@ -11,6 +11,7 @@ urlpatterns = [
     path("admin/", include(wagtailadmin_urls)),
     path("documents/", include(wagtaildocs_urls)),
     path("quote/", views.quote_submit, name="quote_submit"),
+    path("api/click-log/", views.click_log, name="click_log"),
     path("robots.txt", views.robots_txt),
     path("sitemap.xml", views.sitemap_xml),
     path("health", views.health),

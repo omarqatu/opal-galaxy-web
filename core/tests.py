@@ -397,7 +397,7 @@ class HomeRedesignTests(TestCase):
             html = self.client.get(path).content.decode()
             self.assertEqual(html.count("<h1"), 1)
             for url in re.findall(r'(?:src|href)="(https?://[^"]+)"', html):
-                self.assertTrue(url.startswith(("https://wa.me/", "http://testserver")), url)
+                self.assertTrue(url.startswith("http://testserver"), url)
 
 
 class HomeContentMigrationTests(TestCase):
@@ -547,7 +547,7 @@ class InternalPagesTests(TestCase):
 
     def test_contact_page_shows_company_details_and_the_form(self):
         html = self.client.get("/contact/").content.decode()
-        for text in ("tel:+971541981593", "mailto:info@opalgalaxy.ae", "Port Saeed", 'id="quote"', "wa.me/971541981593"):
+        for text in ("tel:+971541981593", "mailto:info@opalgalaxy.ae", "Port Saeed", 'id="quote"', 'data-wa-number="971541981593"'):
             self.assertIn(text, html)
 
     def test_about_page_repeats_the_existing_company_text_only(self):
@@ -678,8 +678,9 @@ class PremiumHomeTests(TestCase):
         html = self.client.get("/ar/").content.decode()
         header = html.split('<header id="site-header"')[1].split("</header>")[0]
         self.assertIn("img/opal-galaxy-logo-v1-reversed.svg", header)
-        self.assertIn('href="tel:+971541981593"', header)
-        self.assertIn("https://wa.me/971541981593", header)
+        self.assertIn('href="tel:+971541981593" data-call', header)
+        self.assertIn('class="tool-btn tool-btn--wa" href="#contact" data-wa', header)
+        self.assertNotIn("971541981593", header.replace("tel:+971541981593", ""))   # the WhatsApp number is in no link
         self.assertIn('hreflang="en"', header)
         self.assertIn('class="submenu"', header)
         self.assertEqual(header.count('/ar/products/'), ProductCategory.objects.live().count())
@@ -815,7 +816,7 @@ class RefinementTests(TestCase):
         self.assertIn('class="btn btn-accent btn-sm nav-quote" href="#contact"', header)
         self.assertIn('aria-controls="menu"', header)
         for href in ('"/#products"', '"/#brands"', '"/#install"', '"/#contractors"', '"/maintenance/"',
-                     '"/duct-cleaning/"', '"/contact/"', 'href="tel:', "https://wa.me/", 'hreflang="ar"'):
+                     '"/duct-cleaning/"', '"/contact/"', 'href="tel:', "data-wa ", 'hreflang="ar"'):
             self.assertIn(href, header)
 
     def test_every_internal_link_on_the_home_page_resolves(self):
@@ -869,7 +870,7 @@ class RefinementTests(TestCase):
         html = self.client.get("/").content.decode()
         panel = html.split('id="contractors"')[1].split("</section>")[0]
         self.assertIn('href="#contact"', panel)
-        self.assertIn("https://wa.me/971541981593?text=", panel)
+        self.assertIn('data-wa data-wa-text="Hello, I would like a quote"', panel)
         self.assertIn("Send your BOQ", panel)
         self.assertEqual(panel.count("<h3>"), 7)
         self.assertLess(panel.index("Project quotations"), panel.index("Warranty documentation"))
@@ -967,9 +968,9 @@ class FooterAndMotionTests(TestCase):
         return self.client.get(path).content.decode().split("<footer")[1].split("</footer>")[0]
 
     def test_footer_contact_details_come_from_company_settings(self):
-        from core.models import CompanySettings
+        from core.models import CompanySettings, ContactNumbers
         footer = self.footer()
-        for text in ('href="tel:+971541981593"', "+971 54 198 1593", "https://wa.me/971541981593",
+        for text in ('href="tel:+971541981593"', "+971 54 198 1593", "data-wa ",
                      "mailto:info@opalgalaxy.ae", "Port Saeed", "Saturday – Thursday 8:00 – 18:00",
                      "img/opal-galaxy-logo-v1-reversed.svg", "opalgalaxy.ae"):
             self.assertIn(text, footer)
@@ -977,10 +978,14 @@ class FooterAndMotionTests(TestCase):
         cs = CompanySettings.load()
         cs.phone, cs.phone_display, cs.email, cs.address, cs.hours_short_en = "+97140000000", "+971 4 000 0000", "", "", ""
         cs.save()
+        ContactNumbers.objects.update(call_number="971500000000", whatsapp_enabled=False)
         footer = self.footer()
-        self.assertIn('href="tel:+97140000000"', footer)
+        self.assertIn('href="tel:+971500000000"', footer)          # the number comes from «أرقام التواصل» only
+        self.assertIn("+971 50 000 0000", footer)
+        self.assertNotIn("97140000000", footer)                    # the legacy columns are no longer read
+        self.assertNotIn("data-wa", footer)
         self.assertNotIn("mailto:", footer)                        # nothing is shown for an empty field
-        self.assertEqual(footer.count('class="foot__ico"'), 2)
+        self.assertEqual(footer.count('class="foot__ico"'), 1)
 
     def test_footer_links_exist_and_none_is_a_placeholder(self):
         import re
@@ -2032,16 +2037,16 @@ class MaintenancePageTests(TestCase):
 
     def test_hero_keeps_the_primary_action_and_adds_whatsapp(self):
         from urllib.parse import quote
-        from core.models import CompanySettings, ServicePage
-        page, number = ServicePage.objects.get(slug="maintenance"), CompanySettings.load().whatsapp
+        from core.models import ServicePage
+        page = ServicePage.objects.get(slug="maintenance")
         hero = self.body("/maintenance/").split('class="page-hero__cta"')[1].split("</div>")[0]
         self.assertIn(f'<a class="btn btn-accent" href="#contact">{page.cta_en}</a>', hero)
         message = "Hello, I would like to ask about maintenance and spare parts."
-        self.assertIn(f'href="https://wa.me/{number}?text={quote(message)}"', hero)
-        self.assertIn('target="_blank" rel="noopener"', hero)
+        self.assertIn(f'<a class="btn btn-wa" href="#contact" data-wa data-wa-text="{message}" rel="noopener">', hero)
+        self.assertNotIn("wa.me", hero)                                                  # the address is built on click
         arabic = self.body("/ar/maintenance/").split('class="page-hero__cta"')[1].split("</div>")[0]
         self.assertIn(page.cta_ar, arabic)
-        self.assertIn(f"https://wa.me/{number}?text={quote('مرحباً، أودّ الاستفسار عن الصيانة وقطع الغيار.')}", arabic)
+        self.assertIn('data-wa-text="مرحباً، أودّ الاستفسار عن الصيانة وقطع الغيار."', arabic)
         self.assertIn("واتساب", arabic)
 
     def test_other_services_lists_published_service_pages_except_this_one(self):
@@ -2091,14 +2096,12 @@ class DuctCleaningPageTests(TestCase):
         return self.client.get(path).content.decode().split('id="app"')[1].split('id="contact"')[0]
 
     def wa_text(self, path):
+        import html
         import re
-        from urllib.parse import unquote
-        from core.models import CompanySettings
         hero = self.body(path).split('class="page-hero__cta"')[1].split("</div>")[0]
-        number = CompanySettings.load().whatsapp
-        encoded = re.search(rf'href="https://wa\.me/{number}\?text=([^"]*)"', hero).group(1)
-        self.assertNotRegex(encoded, r"[\s<>]")                                      # fully URL-encoded
-        return unquote(encoded)
+        escaped = re.search(r'data-wa data-wa-text="([^"]*)"', hero).group(1)
+        self.assertNotRegex(escaped, r"[<>]")                                        # safely escaped inside the attribute
+        return html.unescape(escaped)
 
     def test_items_are_a_definition_list_with_the_stored_texts(self):
         items = list(self.page().items.all())
@@ -2140,7 +2143,7 @@ class DuctCleaningPageTests(TestCase):
             self.assertNotIn(item.text_en, self.wa_text("/duct-cleaning/"))           # descriptions stay out of the message
         hero = self.body("/duct-cleaning/").split('class="page-hero__cta"')[1].split("</div>")[0]
         self.assertIn(f'<a class="btn btn-accent" href="#contact">{self.page().cta_en}</a>', hero)
-        self.assertIn('target="_blank" rel="noopener"', hero)
+        self.assertIn('rel="noopener"', hero)
 
     def test_whatsapp_message_copes_with_missing_and_changed_items(self):
         from core.models import ServiceItem
@@ -2171,7 +2174,7 @@ class DuctCleaningPageTests(TestCase):
         self.assertEqual(maintenance.count('<li class="svc-item"'), ServicePage.objects.get(slug="maintenance").items.count())
         self.assertIn('<span class="svc-item__n" aria-hidden="true">01</span>', maintenance)
         self.assertNotIn("prep__", maintenance)
-        self.assertIn("maintenance%20and%20spare%20parts", maintenance)
+        self.assertIn("maintenance and spare parts.", maintenance)
         section = maintenance.split('other-services">')[1].split("</section>")[0]
         self.assertIn('href="/duct-cleaning/"', section)
         form = self.client.get("/duct-cleaning/").content.decode().split('id="contact"')[1]
@@ -2240,28 +2243,28 @@ class AboutPageTests(TestCase):
 
     def test_hero_has_contact_and_whatsapp_actions(self):
         from urllib.parse import quote
-        from core.models import CompanySettings, ContentPage, SiteCopy
-        number = CompanySettings.load().whatsapp
+        from core.models import ContentPage, SiteCopy
         hero = self.body("/about/").split('class="page-hero__cta"')[1].split("</div>")[0]
         self.assertIn(f'<a class="btn btn-accent" href="/contact/">{SiteCopy.load().nav_contact_en}</a>', hero)
-        self.assertIn(f'href="https://wa.me/{number}?text={quote("Hello, I have an inquiry for Opal Galaxy.")}"', hero)
-        self.assertIn('target="_blank" rel="noopener"', hero)
+        self.assertIn('data-wa data-wa-text="Hello, I have an inquiry for Opal Galaxy."', hero)
         arabic = self.body("/ar/about/").split('class="page-hero__cta"')[1].split("</div>")[0]
         self.assertIn('href="/ar/contact/"', arabic)
-        self.assertIn(quote("مرحباً، لديّ استفسار لشركة Opal Galaxy."), arabic)
+        self.assertIn('data-wa-text="مرحباً، لديّ استفسار لشركة Opal Galaxy."', arabic)
         ContentPage.objects.get(slug="contact").unpublish()                             # no contact page: no dead link
         hero = self.body("/about/").split('class="page-hero__cta"')[1].split("</div>")[0]
         self.assertNotIn("/contact/", hero)
-        self.assertIn("wa.me", hero)
+        self.assertIn("data-wa ", hero)
 
     def test_company_details_come_from_the_settings_without_hours_or_licence(self):
         from core.models import CompanySettings
         s = CompanySettings.load()
         panel = self.body("/about/").split('class="about__aside"')[1].split("</aside>")[0]
         self.assertEqual(panel.count("<dt>"), 4)
-        for value in (s.legal_name, s.address, s.phone_display or s.phone, s.email):
+        from core.models import ContactNumbers
+        numbers = ContactNumbers.current()
+        for value in (s.legal_name, s.address, numbers.call_display, s.email):
             self.assertIn(value, panel)
-        self.assertIn(f'href="tel:{s.phone}"', panel)
+        self.assertIn(f'href="tel:{numbers.call_tel}"', panel)
         self.assertIn(f'href="mailto:{s.email}"', panel)
         whole = self.body("/about/")
         for held_back in (s.hours_full_en, s.hours_short_en, s.licence_en, "Business hours", "Licence"):
@@ -2333,17 +2336,25 @@ class ContactPageTests(TestCase):
         from core.models import CompanySettings
         return CompanySettings.load()
 
+    def numbers(self):
+        from core.models import ContactNumbers
+        return ContactNumbers.current()
+
     def test_three_cards_in_order_with_the_values_from_company_details(self):
         import re
         s = self.settings()
         section = self.section()
+        n = self.numbers()
         hrefs = re.findall(r'<a class="contact-card[^"]*" href="([^"]+)"', section)
-        self.assertEqual(hrefs, [f"https://wa.me/{s.whatsapp}", f"tel:{s.phone}", f"mailto:{s.email}"])
+        self.assertEqual(hrefs, ["#contact", f"tel:{n.call_tel}", f"mailto:{s.email}"])
         labels = re.findall(r'class="contact-card__label">([^<]+)<', section)
         self.assertEqual(labels, ["WhatsApp", "Telephone", "Email"])
         values = re.findall(r'class="contact-card__value ltr">([^<]+)<', section)
-        self.assertEqual(values, [s.phone_display, s.phone_display, s.email])
-        self.assertIn('target="_blank" rel="noopener"', section.split("contact-card--wa")[1].split(">")[0])
+        self.assertEqual(values, [n.call_display, s.email])
+        wa_card = section.split("contact-card--wa")[1].split("</a>")[0]
+        self.assertIn(" data-wa ", wa_card.split(">")[0])
+        self.assertIn('class="contact-card__value">Chat on WhatsApp<', wa_card)      # words, not the number
+        self.assertNotIn(n.whatsapp_number, section.replace(n.call_tel, ""))
         self.assertEqual(section.count("<a "), 3)                                   # one link per card, nothing else
         self.assertEqual(section.count("<svg"), 6)                                  # an icon and an arrow each, decorative
         self.assertEqual(section.count('class="contact-card__icon" aria-hidden="true"'), 3)
@@ -2357,8 +2368,9 @@ class ContactPageTests(TestCase):
         s = self.settings()
         section = self.section()
         self.assertEqual(section.count(s.email), 2)                                 # the link address and the visible text
-        self.assertEqual(section.count(f"tel:{s.phone}"), 1)
-        self.assertEqual(section.count(f"wa.me/{s.whatsapp}"), 1)
+        self.assertEqual(section.count(f"tel:{self.numbers().call_tel}"), 1)
+        self.assertEqual(section.count("data-wa "), 1)
+        self.assertNotIn("wa.me", section)
         for old in ('class="kv"', "contact-actions", "btn-outline"):
             self.assertNotIn(old, section)
 
@@ -2386,8 +2398,13 @@ class ContactPageTests(TestCase):
         self.assertNotIn("mailto:", section)
         self.assertNotIn('class="office"', section)
         self.assertEqual(self.client.get("/contact/").status_code, 200)
-        CompanySettings.objects.update(whatsapp="971500000000")                      # a different WhatsApp number is shown as it is
-        self.assertIn('class="contact-card__value ltr">+971500000000<', self.section())
+        from core.models import ContactNumbers
+        CompanySettings.objects.update(whatsapp="971500000000")                      # the legacy column changes nothing
+        self.assertNotIn("971500000000", self.client.get("/contact/").content.decode())
+        ContactNumbers.objects.update(whatsapp_enabled=False)                        # switched off: the card goes
+        self.assertEqual(self.section().count('<a class="contact-card'), 1)
+        ContactNumbers.objects.update(call_number="")
+        self.assertEqual(self.section().count('<a class="contact-card'), 0)
         after = self.settings()
         self.assertEqual((after.hours_full_en, after.licence_en, after.phone), (before.hours_full_en, before.licence_en, before.phone))
 
@@ -2416,11 +2433,12 @@ class ContactPageTests(TestCase):
         for field in ('name="name"', 'name="phone"', 'name="unit"', 'name="brand"', 'name="qty"', 'name="emirate"', 'name="notes"'):
             self.assertIn(field, form)
         self.assertIn('action="/quote/"', form)
+        tel = self.numbers().call_tel
         header = html.split("<header")[1].split("</header>")[0]
-        self.assertIn(f'href="tel:{s.phone}"', header)
-        self.assertIn(f"https://wa.me/{s.whatsapp}", header)
+        self.assertIn(f'href="tel:{tel}"', header)
+        self.assertIn("data-wa ", header)
         footer = html.split("<footer")[1]
-        self.assertIn(f'href="tel:{s.phone}"', footer)
+        self.assertIn(f'href="tel:{tel}"', footer)
         self.assertIn(f'href="mailto:{s.email}"', footer)
 
     def test_other_content_pages_do_not_get_the_contact_components(self):
@@ -2496,15 +2514,14 @@ class FaqPageTests(TestCase):
 
     def test_contact_actions_follow_the_list_once(self):
         from urllib.parse import quote
-        from core.models import CompanySettings, ContentPage, SiteCopy
-        number = CompanySettings.load().whatsapp
+        from core.models import ContentPage, SiteCopy
         body = self.body()
         self.assertEqual(body.count("faq-next__actions"), 1)
         self.assertLess(body.index("faq-list"), body.index("faq-next__actions"))
         actions = body.split('class="faq-next__actions"')[1].split("</div>")[0]
         self.assertIn(f'<a class="btn btn-primary" href="/contact/">{SiteCopy.load().nav_contact_en}</a>', actions)
-        self.assertIn(f'href="https://wa.me/{number}?text={quote("Hello, I have an inquiry for Opal Galaxy.")}"', actions)
-        self.assertEqual(body.count("wa.me"), 1)                                    # not repeated after every question
+        self.assertIn('data-wa data-wa-text="Hello, I have an inquiry for Opal Galaxy."', actions)
+        self.assertEqual(body.count("data-wa "), 1)                                  # not repeated after every question
         arabic = self.body("/ar/faq/").split('class="faq-next__actions"')[1].split("</div>")[0]
         self.assertIn('href="/ar/contact/"', arabic)
         self.assertIn("واتساب", arabic)
@@ -2512,7 +2529,7 @@ class FaqPageTests(TestCase):
         ContentPage.objects.get(slug="contact").unpublish()
         actions = self.body().split('class="faq-next__actions"')[1].split("</div>")[0]
         self.assertNotIn("/contact/", actions)
-        self.assertIn("wa.me", actions)
+        self.assertIn("data-wa ", actions)
 
     def test_home_page_accordion_and_its_selection_are_unchanged(self):
         from core.models import FaqItem

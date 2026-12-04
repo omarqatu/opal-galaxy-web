@@ -23,7 +23,7 @@
 <link rel="stylesheet" href="{% static 'css/additions.css' %}">
 <link rel="stylesheet" href="{% static 'css/components.css' %}">
 {% block head_extra %}{% endblock %}</head>
-<body>
+<body{% if contact.whatsapp_on %} data-wa-number="{{ contact.whatsapp_number }}"{% endif %}>
 {% with s=settings.core.CompanySettings t=settings.core.SiteCopy %}
 <a class="skip" href="#app">{% translate "Skip to content" %}</a>
 <header id="site-header" class="site-header">
@@ -61,8 +61,8 @@
     </nav>
     <div class="tools">
       <a class="lang" href="{{ other_lang_url }}" hreflang="{{ other_lang }}" lang="{{ other_lang }}" aria-label="{% if lang == 'ar' %}Switch to English{% else %}التحويل إلى العربية{% endif %}">{% if lang == 'ar' %}EN{% else %}العربية{% endif %}</a>
-      <a class="tool-btn tool-btn--call" href="tel:{{ s.phone }}" aria-label="{% translate 'Call' %}">{% include "includes/phone.svg" %}</a>
-      <a class="tool-btn tool-btn--wa" href="https://wa.me/{{ s.whatsapp }}" target="_blank" rel="noopener" aria-label="{% translate 'WhatsApp' %}">{% include "includes/wa.svg" %}</a>
+      {% if contact.call_tel %}<a class="tool-btn tool-btn--call" {% call_attrs %} aria-label="{% translate 'Call' %}">{% include "includes/phone.svg" %}</a>{% endif %}
+      {% if contact.whatsapp_on %}<a class="tool-btn tool-btn--wa" {% wa_attrs %} aria-label="{% translate 'WhatsApp' %}">{% include "includes/wa.svg" %}</a>{% endif %}
       <a class="btn btn-accent btn-sm nav-quote" href="#contact">{{ t|tr:"nav_quote" }}</a>
     </div>
     <button class="burger" aria-label="{% translate 'Main menu' %}" aria-expanded="false" aria-controls="menu" id="burger">{% include "includes/burger.svg" %}</button>
@@ -74,9 +74,9 @@
   {% block quote_form %}{% include "includes/contact.html" %}{% endblock %}
 </main>
 
-<div class="mbar" id="mbar" aria-label="{% translate 'Quick actions' %}">
-  <a class="call" href="tel:{{ s.phone }}">{% include "includes/phone.svg" %}<span>{% translate "Call" %}</span></a>
-  <a class="wa" href="https://wa.me/{{ s.whatsapp }}" target="_blank" rel="noopener">{% include "includes/wa.svg" %}<span>{% translate "WhatsApp" %}</span></a>
+<div class="mbar{% if not contact.call_tel or not contact.whatsapp_on %} mbar--fit{% endif %}" id="mbar" aria-label="{% translate 'Quick actions' %}">
+  {% if contact.call_tel %}<a class="call" {% call_attrs %}>{% include "includes/phone.svg" %}<span>{% translate "Call" %}</span></a>{% endif %}
+  {% if contact.whatsapp_on %}<a class="wa" {% wa_attrs %}>{% include "includes/wa.svg" %}<span>{% translate "WhatsApp" %}</span></a>{% endif %}
   <a class="quote" href="#contact"><span>{{ t|tr:"nav_quote" }}</span></a>
 </div>
 
@@ -88,7 +88,7 @@
         <p>{{ s|tr:"footer_about" }}</p>
       </div>
       <div class="foot__actions">
-        <a class="btn btn-wa" href="https://wa.me/{{ s.whatsapp }}" target="_blank" rel="noopener">{% include "includes/wa.svg" %}<span>{{ t|tr:"footer_whatsapp" }}</span></a>
+        {% if contact.whatsapp_on %}<a class="btn btn-wa" {% wa_attrs %}>{% include "includes/wa.svg" %}<span>{{ t|tr:"footer_whatsapp" }}</span></a>{% endif %}
         <a class="btn btn-outline on-dark" href="#contact">{{ t|tr:"nav_quote" }}</a>
         <ul class="social" aria-label="{% translate 'Social media' %}">{% for name, url in s.social_links %}
           <li>{% if url %}<a href="{{ url }}" target="_blank" rel="noopener" aria-label="{{ name|capfirst }}">{% include "includes/icons/social.html" %}</a>{% else %}<span title="{{ name|capfirst }}">{% include "includes/icons/social.html" %}</span>{% endif %}</li>{% endfor %}
@@ -127,8 +127,8 @@
       <div class="foot__contact">
         <h2>{{ t|tr:"footer_contact" }}</h2>
         <ul class="foot__icons">
-          <li><span class="foot__ico">{% include "includes/phone.svg" %}</span><a class="ltr" href="tel:{{ s.phone }}">{{ s.phone_display|default:s.phone }}</a></li>
-          <li><span class="foot__ico">{% include "includes/wa.svg" %}</span><a href="https://wa.me/{{ s.whatsapp }}" target="_blank" rel="noopener">{% translate "WhatsApp" %}</a></li>
+          {% if contact.call_tel %}<li><span class="foot__ico">{% include "includes/phone.svg" %}</span><a class="ltr" {% call_attrs %}>{{ contact.call_display }}</a></li>{% endif %}
+          {% if contact.whatsapp_on %}<li><span class="foot__ico">{% include "includes/wa.svg" %}</span><a {% wa_attrs %}>{% translate "WhatsApp" %}</a></li>{% endif %}
           {% if s.email %}<li><span class="foot__ico">{% include "includes/icons/mail.svg" %}</span><a class="ltr" href="mailto:{{ s.email }}">{{ s.email }}</a></li>{% endif %}
           {% if s.address %}<li><span class="foot__ico">{% include "includes/icons/pin.svg" %}</span><span class="ltr">{{ s.address }}</span></li>{% endif %}
           {% if s.hours_short_en %}<li><span class="foot__ico">{% include "includes/icons/clock.svg" %}</span><span><span class="visually-hidden">{{ t|tr:"footer_hours" }}: </span>{{ s|tr:"hours_short" }}</span></li>{% endif %}
