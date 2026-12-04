@@ -2,7 +2,7 @@ from django.core.management import call_command
 from django.test import TestCase, override_settings
 
 from catalog.models import Brand, ProductCategory, Supply
-from core.models import QuoteRequest
+from core.models import Lead
 
 
 def approve_gallery():
@@ -53,17 +53,17 @@ class SiteTests(TestCase):
                                          "brand": "carrier", "qty": "12", "install": "yes",
                                          "lang": "ar", "source_page": "/ar/products/vrf/"})
         self.assertRedirects(r, "/ar/products/vrf/?sent=1#contact", fetch_redirect_response=False)
-        q = QuoteRequest.objects.get()
+        q = Lead.objects.get()
         self.assertEqual((q.product, q.brand, q.quantity, q.installation, q.language), ("vrf", "carrier", 12, True, "ar"))
 
     def test_quote_rejects_missing_phone(self):
         r = self.client.post("/quote/", {"phone": "12", "source_page": "/"})
         self.assertRedirects(r, "/?sent=0#contact", fetch_redirect_response=False)
-        self.assertFalse(QuoteRequest.objects.exists())
+        self.assertFalse(Lead.objects.exists())
 
     def test_quote_honeypot_drops_bots(self):
         self.client.post("/quote/", {"phone": "+971501234567", "website": "spam.example"})
-        self.assertFalse(QuoteRequest.objects.exists())
+        self.assertFalse(Lead.objects.exists())
 
     def test_quote_redirect_cannot_leave_site(self):
         r = self.client.post("/quote/", {"phone": "+971501234567", "source_page": "https://evil.example/x"})
@@ -536,7 +536,7 @@ class InternalPagesTests(TestCase):
     def test_duct_cleaning_request_is_saved_with_its_service(self):
         self.client.post("/quote/", {"phone": "+971501234567", "unit": "duct-cleaning",
                                      "source_page": "/duct-cleaning/"})
-        self.assertEqual(QuoteRequest.objects.get().product, "duct-cleaning")
+        self.assertEqual(Lead.objects.get().product, "duct-cleaning")
 
     def test_faq_page_shows_every_question_even_when_not_featured(self):
         from core.models import FaqItem

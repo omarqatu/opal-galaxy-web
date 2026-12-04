@@ -8,7 +8,7 @@ Dynamic build of the Opal Galaxy Air Condition Trading L.L.C site. Content and d
 | Path | What it is |
 |---|---|
 | `catalog/` | Brands, product categories (with drafts, revisions and preview), the product × brand matrix (Wagtail snippets), catalogue import |
-| `core/` | Home page (with product and brand routes), service page, company settings, quote requests, seed command |
+| `core/` | Home page (with product and brand routes), service page, company settings, contact numbers, leads (quote form) and click log, seed command |
 | `templates/`, `static/` | Markup and CSS carried over from the static preview |
 | `seed/opal.json` + `seed/images/` | All site content; loaded into an empty database on first start |
 | `entrypoint.sh` | Waits for the DB, migrates, seeds (once), creates the admin user (once), starts gunicorn |
@@ -25,12 +25,78 @@ English at `/`, Arabic at `/ar/`. Pages: `/`, `/products/<slug>/`, `/brands/<slu
 | `CSRF_TRUSTED_ORIGINS` | yes | `https://<domain>` for each domain (form + admin) |
 | `SITE_BASE_URL` | yes | `https://<domain>` — canonical, hreflang, sitemap |
 | `SITE_NOINDEX` | — | default `1` (preview). Set `0` only after client approval |
-| `N8N_QUOTE_WEBHOOK` | — | quote requests are POSTed here as JSON (always saved in the DB too) |
+| `N8N_LEAD_WEBHOOK_URL` | — | n8n webhook that receives each new lead. Without it (or without the secret) leads are only saved and stay *pending* |
+| `N8N_WEBHOOK_SECRET` | with the URL | shared secret for the `X-Opal-Signature` HMAC. A long random string, the same in n8n |
+| `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | yes | Cloudflare Turnstile keys for the quote form. **Missing keys refuse every request** (fails closed). Staging uses Cloudflare's test keys, see *Quote form and leads* |
+| `TURNSTILE_BYPASS` | — | local development only: `1` skips Turnstile, and only when `DEBUG=1`. Ignored otherwise. Never set on staging or production |
+| `LEAD_MAX_PER_IP_HOUR` | — | default `5`. Quote requests one IP may send per hour |
 | `CLICK_LOG_MAX_PER_IP_HOUR` | — | default `30`. Clicks one IP may log per hour; beyond it they are dropped silently |
 | `TRUSTED_PROXY_IPS` | — | comma-separated CIDRs of the server's own reverse proxy. Default: loopback and private ranges (Coolify's Traefik on the Docker network). See *Visitor IP* below |
 | `DJANGO_SUPERUSER_USERNAME` / `_PASSWORD` / `_EMAIL` | — | creates the admin once on first start |
 
 Persistent volume: `/app/data` (uploaded images under `/app/data/media`).
+
+## Quote form and leads
+One form (`templates/includes/contact.html`, form class `core/forms.py: LeadForm`) on every page that shows it;
+it posts to `/quote/`. Admin: **Leads** (read-only, filters by date, status and UTM, CSV export), for the Admin
+group and superusers.
+
+- **Only the phone is required**, a UAE mobile in any usual spelling (Arabic-Indic digits too), stored as
+  `9715XXXXXXXX`. Everything is validated on the server; notes or names containing a link are refused; after
+  an error the visitor gets the form back with everything they typed.
+- **What is stored** (`Lead`): the form fields, the visitor's own product/brand selection, and separately
+  `page_product`/`page_brand`, which the server derives from the page the form was sent from (never from a
+  hidden field). Also the first-touch attribution (landing URL, referrer, UTM, gclid), page URL, IP, user
+  agent, reference code and session id. The last two only correlate a lead with a WhatsApp click: they are
+  not secrets and not guaranteed unique.
+- **Requests from before this pipeline** (the former *Quote requests*) are all kept, with status *legacy* and
+  no notification time. They are never sent to n8n. The old `forwarded` column is kept.
+- **Anti-spam.** Cloudflare Turnstile; a honeypot field (bots get a fake success, nothing is saved); the same
+  phone within 60 minutes creates no new lead (logged as `DuplicateAttempt`, the visitor is told and offered
+  WhatsApp and call); more than `LEAD_MAX_PER_IP_HOUR` requests from one IP in an hour are refused. The
+  duplicate and IP rules run under PostgreSQL advisory locks, so simultaneous requests cannot slip past.
+
+### Turnstile keys
+- **Staging:** Cloudflare's official always-pass test keys:
+  `TURNSTILE_SITE_KEY=1x00000000000000000000AA`, `TURNSTILE_SECRET_KEY=1x0000000000000000000000000000000AA`.
+  (To see the refusal path: `2x00000000000000000000AB` with `2x0000000000000000000000000000000AA`.)
+- **Production:** real keys from Cloudflare → Turnstile → Add widget (domain `opal-galaxy.com`, mode *Managed*).
+- There is no silent bypass: with a key missing the form refuses every request and logs an error.
+  The widget's script is loaded from `challenges.cloudflare.com` only when the visitor reaches the form.
+
+### n8n notification
+After the lead is committed to the database, it is POSTed as JSON to `N8N_LEAD_WEBHOOK_URL` (timeouts: 3 s to
+connect, 10 s to answer). A failure never reaches the visitor and never loses the lead: it stays *pending*.
+Click logs and duplicate attempts are never sent. The JSON carries no IP and no user agent.
+
+The n8n workflow **must**:
+1. **Verify the signature.** Header `X-Opal-Signature: sha256=<hex>` is the HMAC-SHA256 of the raw request
+   body with `N8N_WEBHOOK_SECRET`. Compute it over the raw bytes and reject a mismatch.
+2. **Deduplicate on `Idempotency-Key`.** The header carries the lead's UUID (also `id` in the body), the same
+   on every attempt. A lead can arrive more than once (for example n8n accepted it but the answer was lost),
+   so the workflow must ignore a key it has already processed.
+3. Answer `2xx` only when the lead is accepted; any other answer means it is sent again by the cron below.
+
+### Resending (Coolify scheduled task)
+`python manage.py resend_unnotified_leads` sends every *pending* lead, oldest first. It is safe to run at any
+time and in parallel (`SELECT … FOR UPDATE SKIP LOCKED`); *sent* and *legacy* leads are never touched.
+Nothing in the code schedules it. In Coolify → the application → **Scheduled Tasks**, add:
+
+```
+CRON_TZ=Asia/Dubai 0 7-23 * * *
+```
+with the command `python manage.py resend_unnotified_leads` (hourly from 07:00 to 23:00 Dubai time). If
+Coolify's schedule field does not accept the `CRON_TZ=` prefix, use the UTC equivalent `0 3-19 * * *`.
+
+### Manual steps for this feature
+1. Coolify: set the Turnstile keys (and the n8n variables when the workflow is ready), add the scheduled task.
+2. Cloudflare: the rate-limiting rule for `/quote/` and `/api/click-log/` and the origin firewall, see
+   *Visitor IP* below.
+3. **Purge the Cloudflare cache** after the deploy (Caching → Purge everything): the form's markup and
+   `site.js` changed together, and an old cached copy of one with a new copy of the other loses the
+   attribution fields. Never cache `/quote/` or pages with `?sent=`.
+4. The privacy policy should mention what the form now stores (IP address, browser, visit source). The text
+   is Opal's and was not changed.
 
 ## Contact numbers, WhatsApp and call buttons
 - **One source.** The public WhatsApp and call numbers live in the admin under **Settings → أرقام التواصل**

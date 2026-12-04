@@ -10,54 +10,72 @@
         {% if s.email %}<dt>{{ t|tr:"quote_email_label" }}</dt><dd><a class="ltr" href="mailto:{{ s.email }}">{{ s.email }}</a></dd>{% endif %}
       </dl>
     </div>
-    <form id="quote" class="quote__form" method="post" action="/quote/">
+    {% lead_state as lf %}{% with v=lf.values %}
+    <form id="quote" class="quote__form" method="post" action="/quote/"{% if lf.turnstile_site_key %} data-turnstile-src="https://challenges.cloudflare.com/turnstile/v0/api.js"{% endif %}>
       {% csrf_token %}
       <input type="hidden" name="lang" value="{{ lang }}">
       <input type="hidden" name="source_page" value="{{ request.path }}">
+      {# Filled in by the page script (static/js/site.js): where the visitor came from, and the codes that tie this request to a WhatsApp click. #}
+      {% for name in "landing_url referrer utm_source utm_medium utm_campaign utm_term utm_content gclid ref_code session_id"|split_words %}<input type="hidden" name="{{ name }}" value="" data-track>{% endfor %}
       <label class="hp" aria-hidden="true">Website<input type="text" name="website" tabindex="-1" autocomplete="off"></label>
       <div class="form-ctx{% if category or brand or page_kind == 'service' %} show{% endif %}" id="form-ctx">
         {% if category %}{% translate "Quote for:" %} <b>{{ category|tr:"name" }}</b>
         {% elif brand %}{% translate "Quote for:" %} <b>{{ brand.name }}</b>
         {% elif page_kind == 'service' %}{% translate "Request:" %} <b>{{ page|tr:"title" }}</b>{% endif %}
       </div>
-      {% if quote_sent %}<div class="notice ok" role="status">{{ t|tr:"quote_success" }}</div>
-      {% elif quote_error %}<div class="notice err" role="alert">{{ t|tr:"quote_error" }}</div>{% endif %}
-      <label class="f"><span>{% translate "Name" %}</span><input type="text" name="name" autocomplete="name" maxlength="120"></label>
-      <label class="f"><span>{% translate "Phone" %} <abbr title="{% translate 'required' %}">*</abbr></span><input type="tel" name="phone" autocomplete="tel" dir="ltr" placeholder="+971" required maxlength="40"></label>
+      {% if lf.status == "ok" %}<div class="notice ok" role="status">{{ t|tr:"quote_success" }}</div>
+      {% elif lf.status == "duplicate" %}<div class="notice ok notice--actions" role="status">
+        <p>{{ lf.duplicate_message }}</p>
+        <div class="notice__actions">
+          {% if contact.whatsapp_on %}<a class="btn btn-wa btn-sm" {% wa_attrs %}>{% include "includes/wa.svg" %}<span>{% translate "WhatsApp" %}</span></a>{% endif %}
+          {% if contact.call_tel %}<a class="btn btn-outline btn-sm" {% call_attrs %}>{% include "includes/phone.svg" %}<span>{% translate "Call" %}</span></a>{% endif %}
+        </div>
+      </div>
+      {% elif lf.status == "limit" %}<div class="notice err notice--actions" role="alert">
+        {% for e in lf.errors %}<p>{{ e }}</p>{% endfor %}
+        <div class="notice__actions">
+          {% if contact.whatsapp_on %}<a class="btn btn-wa btn-sm" {% wa_attrs %}>{% include "includes/wa.svg" %}<span>{% translate "WhatsApp" %}</span></a>{% endif %}
+          {% if contact.call_tel %}<a class="btn btn-outline btn-sm" {% call_attrs %}>{% include "includes/phone.svg" %}<span>{% translate "Call" %}</span></a>{% endif %}
+        </div>
+      </div>
+      {% elif lf.status == "error" %}<div class="notice err" role="alert">{% for e in lf.errors %}<p>{{ e }}</p>{% empty %}<p>{{ t|tr:"quote_error" }}</p>{% endfor %}</div>{% endif %}
+      <label class="f"><span>{% translate "Name" %}</span><input type="text" name="name" autocomplete="name" maxlength="120" value="{{ v.name }}"{% if "name" in lf.invalid %} aria-invalid="true"{% endif %}></label>
+      <label class="f"><span>{% translate "Phone" %} <abbr title="{% translate 'required' %}">*</abbr></span><input type="tel" name="phone" autocomplete="tel" dir="ltr" placeholder="+971" required maxlength="40" value="{{ v.phone }}"{% if "phone" in lf.invalid %} aria-invalid="true"{% endif %}></label>
       <fieldset class="f full"><legend>{% translate "Customer type" %}</legend>
         <div class="seg">
-          <label><input type="radio" name="type" value="contractor" checked><span>{% translate "Contractor" %}</span></label>
-          <label><input type="radio" name="type" value="company"><span>{% translate "Company" %}</span></label>
-          <label><input type="radio" name="type" value="owner"><span>{% translate "End user" %}</span></label>
+          <label><input type="radio" name="type" value="contractor"{% if v.type == "contractor" %} checked{% endif %}><span>{% translate "Contractor" %}</span></label>
+          <label><input type="radio" name="type" value="company"{% if v.type == "company" %} checked{% endif %}><span>{% translate "Company" %}</span></label>
+          <label><input type="radio" name="type" value="owner"{% if v.type == "owner" %} checked{% endif %}><span>{% translate "End user" %}</span></label>
         </div>
       </fieldset>
       <label class="f"><span>{% translate "Product" %}</span>
         <select name="unit" id="f-unit">
           <option value="">{% translate "Choose a product" %}</option>
-          {% for c in nav_categories %}<option value="{{ c.slug }}" data-brands="{{ c|brand_ids }}"{% if category.slug == c.slug %} selected{% endif %}>{{ c|tr:"name" }}</option>{% endfor %}
-          {% for sp in service_pages %}<option value="{{ sp.form_value }}"{% if page_kind == 'service' and page.form_value == sp.form_value %} selected{% endif %}>{{ sp|tr:"form_label"|default:sp.title }}</option>{% endfor %}
+          {% for c in nav_categories %}<option value="{{ c.slug }}" data-brands="{{ c|brand_ids }}"{% if v.unit == c.slug %} selected{% endif %}>{{ c|tr:"name" }}</option>{% endfor %}
+          {% for sp in service_pages %}<option value="{{ sp.form_value }}"{% if v.unit == sp.form_value %} selected{% endif %}>{{ sp|tr:"form_label"|default:sp.title }}</option>{% endfor %}
         </select></label>
       <label class="f"><span>{% translate "Brand" %}</span>
         <select name="brand" id="f-brand">
           <option value="">{% translate "Any brand" %}</option>
-          {% for b in nav_brands %}<option value="{{ b.slug }}"{% if brand.slug == b.slug %} selected{% endif %}>{{ b.name }}</option>{% endfor %}
-          <option value="other">{% translate "Other brand" %}</option>
+          {% for b in nav_brands %}<option value="{{ b.slug }}"{% if v.brand == b.slug %} selected{% endif %}>{{ b.name }}</option>{% endfor %}
+          <option value="other"{% if v.brand == "other" %} selected{% endif %}>{% translate "Other brand" %}</option>
         </select></label>
-      <label class="f"><span>{% translate "Quantity" %}</span><input type="number" name="qty" min="1" max="100000" dir="ltr"></label>
+      <label class="f"><span>{% translate "Quantity" %}</span><input type="text" inputmode="numeric" name="qty" maxlength="12" dir="ltr" value="{{ v.qty }}"{% if "qty" in lf.invalid %} aria-invalid="true"{% endif %}></label>
       <label class="f"><span>{% translate "Emirate" %}</span><select name="emirate">
-        <option value="Dubai">{% translate "Dubai" %}</option><option value="Sharjah">{% translate "Sharjah" %}</option><option value="Ajman">{% translate "Ajman" %}</option><option value="Abu Dhabi">{% translate "Abu Dhabi" %}</option><option value="Other">{% translate "Other" %}</option></select></label>
+        <option value="Dubai"{% if v.emirate == "Dubai" %} selected{% endif %}>{% translate "Dubai" %}</option><option value="Sharjah"{% if v.emirate == "Sharjah" %} selected{% endif %}>{% translate "Sharjah" %}</option><option value="Ajman"{% if v.emirate == "Ajman" %} selected{% endif %}>{% translate "Ajman" %}</option><option value="Abu Dhabi"{% if v.emirate == "Abu Dhabi" %} selected{% endif %}>{% translate "Abu Dhabi" %}</option><option value="Other"{% if v.emirate == "Other" %} selected{% endif %}>{% translate "Other" %}</option></select></label>
       <fieldset class="f full"><legend>{% translate "With installation?" %}</legend>
         <div class="seg">
-          <label><input type="radio" name="install" value="no" checked><span>{% translate "Supply only" %}</span></label>
-          <label><input type="radio" name="install" value="yes"><span>{% translate "Supply and install" %}</span></label>
+          <label><input type="radio" name="install" value="no"{% if v.install == "no" %} checked{% endif %}><span>{% translate "Supply only" %}</span></label>
+          <label><input type="radio" name="install" value="yes"{% if v.install == "yes" %} checked{% endif %}><span>{% translate "Supply and install" %}</span></label>
         </div>
       </fieldset>
-      <label class="f full"><span>{% translate "Notes / project details" %}</span><textarea name="notes" maxlength="4000"></textarea></label>
+      <label class="f full"><span>{% translate "Notes / project details" %}</span><textarea name="notes" maxlength="4000"{% if "notes" in lf.invalid %} aria-invalid="true"{% endif %}>{{ v.notes }}</textarea></label>
+      {% if lf.turnstile_site_key %}<div class="f full form-check"><div class="cf-turnstile" data-sitekey="{{ lf.turnstile_site_key }}" data-language="{{ lang }}" data-theme="light" data-size="flexible"></div></div>{% endif %}
       <div class="form-foot">
         <button class="btn btn-accent" type="submit">{{ t|tr:"quote_submit" }}</button>
         <span class="alt">{% if privacy_url %}<a href="{{ privacy_url }}">{{ t|tr:"quote_privacy" }}</a>{% else %}{{ t|tr:"quote_privacy" }}{% endif %}</span>
       </div>
-    </form>
+    </form>{% endwith %}
   </div>
 </section>
 {% endwith %}

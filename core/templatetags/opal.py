@@ -17,6 +17,12 @@ def tr(obj, field):
     return i18n.tr(obj, field)
 
 
+@register.filter
+def split_words(text):
+    """{% for name in "a b c"|split_words %}"""
+    return text.split()
+
+
 @register.simple_tag(takes_context=True)
 def T(context, en, ar):
     """Inline bilingual UI string: {% T "Home" "الرئيسية" %}"""
@@ -249,3 +255,33 @@ def call_attrs(context):
     """Attributes of a call link: <a class="…" {% call_attrs %}>. Wrap the link in {% if contact.call_tel %}."""
     contact = context.get("contact")
     return format_html('href="tel:{}" data-call', getattr(contact, "call_tel", ""))
+
+
+# ---------------------------------------------------------------- quote form
+@register.simple_tag(takes_context=True)
+def lead_state(context):
+    """What the quote form shows: the outcome of the request just sent (?sent=…), its messages, and
+    the field values, which are what the visitor typed if the request was refused and otherwise the
+    defaults of the page (its product or brand selected, contractor, Dubai, supply only)."""
+    from django.conf import settings
+    from core.forms import message
+    from core.views import LEAD_FLASH
+    request = context.get("request")
+    category, brand, page = context.get("category"), context.get("brand"), context.get("page")
+    values = {"type": "contractor", "emirate": "Dubai", "install": "no", "name": "", "phone": "", "qty": "", "notes": "",
+              "unit": getattr(category, "slug", "") or (
+                  getattr(page, "form_value", "") if context.get("page_kind") == "service" else ""),
+              "brand": getattr(brand, "slug", "")}
+    sent = request.GET.get("sent", "") if request is not None else ""
+    status = {"1": "ok", "0": "error", "dup": "duplicate", "limit": "limit"}.get(sent, "")
+    errors, invalid = [], []
+    if status in ("error", "limit") and settings.SESSION_COOKIE_NAME in request.COOKIES:
+        flash = request.session.pop(LEAD_FLASH, None)   # shown once
+        if isinstance(flash, dict):
+            values.update({k: str(v) for k, v in flash.get("values", {}).items() if k in values})
+            errors, invalid = list(flash.get("errors", [])), list(flash.get("invalid", []))
+    if status == "limit" and not errors:
+        errors = [message("limit")]
+    return {"status": status, "errors": errors, "invalid": invalid, "values": values,
+            "duplicate_message": message("duplicate"),
+            "turnstile_site_key": "" if settings.TURNSTILE_BYPASS else settings.TURNSTILE_SITE_KEY}

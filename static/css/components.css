@@ -1151,3 +1151,11 @@ html[dir=ltr] p.tech__foot{max-width:none}
   .prose--doc a{color:var(--navy)}
 }
 
+
+/* Quote form: messages with actions, the security check, and fields the server refused */
+.quote__form .notice p,.section--dark .quote__form .notice p{color:inherit;margin:0}
+.quote__form .notice p+p{margin-block-start:.375rem}
+.notice__actions{display:flex;flex-wrap:wrap;gap:var(--s-2);margin-block-start:.75rem}
+.notice__actions .btn-outline{border-color:var(--navy);color:var(--navy)}
+.form-check{min-block-size:4.0625rem}
+.quote__form .f [aria-invalid=true]{border-color:var(--danger)}
