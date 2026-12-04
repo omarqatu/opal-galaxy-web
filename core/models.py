@@ -1,4 +1,5 @@
 import re
+import uuid
 
 from django.core.validators import RegexValidator
 from django.db import models
@@ -681,32 +682,6 @@ class ContentSection(_Bi):
         return out
 
 
-# ---------------------------------------------------------------- quote requests
-class QuoteRequest(models.Model):
-    created = models.DateTimeField(auto_now_add=True)
-    name = models.CharField(max_length=120, blank=True)
-    phone = models.CharField(max_length=40)
-    customer_type = models.CharField(max_length=20, blank=True)
-    product = models.CharField(max_length=120, blank=True)
-    brand = models.CharField(max_length=80, blank=True)
-    quantity = models.PositiveIntegerField(null=True, blank=True)
-    emirate = models.CharField(max_length=40, blank=True)
-    installation = models.BooleanField(default=False)
-    notes = models.TextField(blank=True)
-    language = models.CharField(max_length=2, default="en")
-    source_page = models.CharField(max_length=200, blank=True)
-    forwarded = models.BooleanField(default=False, help_text="Sent to the n8n webhook")
-
-    panels = [FieldPanel(f) for f in ("name", "phone", "customer_type", "product", "brand", "quantity",
-                                      "emirate", "installation", "notes", "language", "source_page", "forwarded")]
-
-    class Meta:
-        ordering = ["-created"]
-
-    def __str__(self):
-        return f"{self.created:%Y-%m-%d %H:%M} · {self.name or self.phone} · {self.product or '-'}"
-
-
 # ---------------------------------------------------------------- attribution and click log
 class Attribution(models.Model):
     """Where a visitor came from. First touch of the browser session (landing page, referrer, campaign
@@ -750,6 +725,69 @@ class ClickLog(Attribution):
 
     def __str__(self):
         return f"{self.created_at:%Y-%m-%d %H:%M} · {self.channel} · #{self.ref_code}"
+
+
+# ---------------------------------------------------------------- leads (quote requests)
+class Lead(Attribution):
+    """One request sent through the quote form. Only the phone number is required.
+
+    The table is the former QuoteRequest table: its rows are all kept. Rows from before the
+    notification pipeline have the status "legacy" and are never sent to the webhook."""
+    PENDING, SENT, LEGACY = "pending", "sent", "legacy"
+    STATUSES = [(PENDING, "Pending"), (SENT, "Sent"), (LEGACY, "Legacy (before notifications)")]
+
+    uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False,
+                            help_text="Sent to the webhook as the Idempotency-Key")
+    created_at = models.DateTimeField(default=timezone.now)
+    name = models.CharField(max_length=120, blank=True)
+    phone = models.CharField(max_length=40, help_text="UAE mobile, stored as 9715XXXXXXXX")
+    customer_type = models.CharField(max_length=20, blank=True)
+    # product and brand are what the customer chose in the form; page_product and page_brand are what
+    # the page they sent it from is about, worked out on the server from the page address.
+    product = models.CharField(max_length=120, blank=True)
+    brand = models.CharField(max_length=80, blank=True)
+    page_product = models.CharField(max_length=120, blank=True)
+    page_brand = models.CharField(max_length=80, blank=True)
+    quantity = models.PositiveIntegerField(null=True, blank=True)
+    emirate = models.CharField(max_length=40, blank=True)
+    installation = models.BooleanField(null=True, blank=True, help_text="Yes: supply and install. No: supply only")
+    notes = models.TextField(blank=True)
+    language = models.CharField(max_length=2, blank=True, default="en")
+    # Correlation only (made in the browser): the same code ends the WhatsApp message of that page view.
+    ref_code = models.CharField(max_length=5, blank=True)
+    session_id = models.CharField(max_length=36, blank=True)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=300, blank=True)
+    notification_status = models.CharField(max_length=10, choices=STATUSES, default=PENDING, db_index=True)
+    notified_at = models.DateTimeField(null=True, blank=True, help_text="When the webhook accepted it")
+    forwarded = models.BooleanField(default=False, editable=False,
+                                    help_text="Legacy: sent by the old, unsigned forwarder")
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [models.Index(fields=["phone", "created_at"], name="lead_phone_recent"),
+                   models.Index(fields=["ip", "created_at"], name="lead_ip_recent")]
+
+    def __str__(self):
+        return f"{self.created_at:%Y-%m-%d %H:%M} · {self.name or self.phone} · {self.product or '-'}"
+
+
+class DuplicateAttempt(models.Model):
+    """A request from a phone number that already sent one in the last hour: recorded, not saved as a lead."""
+    lead = models.ForeignKey(Lead, null=True, blank=True, on_delete=models.SET_NULL, related_name="duplicate_attempts",
+                             help_text="The request this one repeated")
+    phone = models.CharField(max_length=40)
+    page_url = models.CharField(max_length=500, blank=True)
+    ip = models.GenericIPAddressField(null=True, blank=True)
+    user_agent = models.CharField(max_length=300, blank=True)
+    created_at = models.DateTimeField(default=timezone.now)
+
+    class Meta:
+        ordering = ["-created_at", "-pk"]
+        indexes = [models.Index(fields=["ip", "created_at"], name="dupattempt_ip_recent")]
+
+    def __str__(self):
+        return f"{self.created_at:%Y-%m-%d %H:%M} · {self.phone}"
 
 
 # ---------------------------------------------------------------- field gallery uploads

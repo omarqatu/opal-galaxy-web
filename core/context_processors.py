@@ -33,8 +33,6 @@ def site_context(request):
         "duct_url": _page_url("duct-cleaning", lang),
         "gallery_url": _gallery_url(lang),
         "contact": _contact(request),
-        "quote_sent": request.GET.get("sent") == "1",
-        "quote_error": request.GET.get("sent") == "0",
     }
 
 

@@ -408,7 +408,7 @@ class ClickLogEndpointTests(TestCase):
         self.assertEqual(settings.CLICK_LOG_MAX_PER_IP_HOUR, 30)
 
     def test_a_click_never_calls_the_webhook(self):
-        with override_settings(N8N_QUOTE_WEBHOOK="https://n8n.example/hook"), mock.patch("requests.post") as post, \
+        with override_settings(N8N_LEAD_WEBHOOK_URL="https://n8n.example/hook", N8N_WEBHOOK_SECRET="s"), mock.patch("requests.post") as post, \
                 mock.patch("requests.request") as request:
             self.post()
             self.post(channel="call")

@@ -205,6 +205,39 @@
   var sessionId = keep('og_sid', function () { return rand('abcdefghijklmnopqrstuvwxyz0123456789', 20); });
   var refCode = rand('ABCDEFGHJKLMNPQRSTUVWXYZ23456789', 4);
 
+  // Quote form: the same first touch and codes travel with the request, in hidden fields. They are
+  // filled in again at the moment of sending. Nothing here checks or blocks a field: the browser's
+  // own "required" on the phone number is the only client-side rule, and the server decides the rest.
+  var quoteForm = document.getElementById('quote');
+  var fillTracking = function () {
+    if (!quoteForm) return;
+    var touch = firstTouch();
+    touch.ref_code = refCode; touch.session_id = sessionId;
+    Array.prototype.forEach.call(quoteForm.querySelectorAll('input[data-track]'), function (input) {
+      input.value = touch[input.name] || '';
+    });
+  };
+  if (quoteForm) {
+    fillTracking();
+    quoteForm.addEventListener('submit', fillTracking);
+    // The security check (Cloudflare Turnstile) is loaded only when the visitor gets near the form.
+    var checkSrc = quoteForm.getAttribute('data-turnstile-src'), checkLoaded = false;
+    var loadCheck = function () {
+      if (checkLoaded || !checkSrc) return;
+      checkLoaded = true;
+      var script = document.createElement('script');
+      script.src = checkSrc; script.async = true; script.defer = true;
+      document.head.appendChild(script);
+    };
+    if (checkSrc) {
+      quoteForm.addEventListener('focusin', loadCheck);
+      if ('IntersectionObserver' in window) {
+        new IntersectionObserver(function (es, io) { if (es[0].isIntersecting) { loadCheck(); io.disconnect(); } },
+          { rootMargin: '600px 0px' }).observe(quoteForm);
+      } else { loadCheck(); }
+    }
+  }
+
   // WhatsApp and call buttons. The click is logged with a beacon and never waited for: if logging
   // fails, or is blocked, the visitor still reaches WhatsApp or the dialler exactly as fast.
   var logClick = function (channel) {

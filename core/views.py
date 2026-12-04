@@ -1,12 +1,11 @@
 import datetime
 import logging
 import re
-import threading
+import zlib
 from urllib.parse import urlsplit
 
-import requests
 from django.conf import settings
-from django.db import connection
+from django.db import connection, transaction
 from django.http import Http404, HttpResponse, HttpResponseNotAllowed, HttpResponseServerError
 from django.shortcuts import redirect, render
 from django.template.loader import render_to_string
@@ -15,32 +14,61 @@ from django.views.decorators.csrf import csrf_exempt
 
 from catalog.models import Brand, ProductCategory
 from .clientip import client_ip
-from .models import Attribution, ClickLog, HomePage, QuoteRequest
+from .forms import LeadForm, hidden_fields, message as lead_message
+from .i18n import strip_lang
+from .leads import notify_after_commit, turnstile_passed
+from .models import Attribution, ClickLog, DuplicateAttempt, HomePage, Lead, ServicePage
 
 log = logging.getLogger(__name__)
 
 
-def _forward(qr_id):
-    qr = QuoteRequest.objects.get(pk=qr_id)
-    payload = {
-        "id": qr.pk, "created": qr.created.isoformat(), "name": qr.name, "phone": qr.phone,
-        "customer_type": qr.customer_type, "product": qr.product, "brand": qr.brand,
-        "quantity": qr.quantity, "emirate": qr.emirate, "installation": qr.installation,
-        "notes": qr.notes, "language": qr.language, "source_page": qr.source_page, "site": "opal-galaxy",
-    }
-    try:
-        r = requests.post(settings.N8N_QUOTE_WEBHOOK, json=payload, timeout=10)
-        r.raise_for_status()
-        QuoteRequest.objects.filter(pk=qr.pk).update(forwarded=True)
-    except Exception:  # noqa: BLE001 — the request is already saved; forwarding is best effort
-        log.exception("Quote %s: n8n forward failed", qr.pk)
-
-
+# ---------------------------------------------------------------- quote form
 def _safe_back(request):
+    """The page the form was sent from, as a path on this site. Anything else becomes the home page."""
     ref = request.POST.get("source_page") or "/"
     parts = urlsplit(ref)
-    path = parts.path if parts.path.startswith("/") and not parts.netloc else "/"
-    return path
+    path = parts.path if parts.path.startswith("/") and not parts.path.startswith("//") and not parts.netloc else "/"
+    return path[:200]
+
+
+def page_subject(path):
+    """(page_product, page_brand) of a page of this site, looked up from its address in the database.
+    Nothing the browser says about the page's product or brand is used."""
+    base = strip_lang(path)
+    match = re.match(r"^/products/([-\w]+)/$", base)
+    if match:
+        slug = match.group(1)
+        return (slug, "") if ProductCategory.objects.live().filter(slug=slug).exists() else ("", "")
+    match = re.match(r"^/brands/([-\w]+)/$", base)
+    if match:
+        slug = match.group(1)
+        return ("", slug) if Brand.objects.filter(slug=slug).exists() else ("", "")
+    match = re.match(r"^/([-\w]+)/$", base)
+    if match:
+        service = ServicePage.objects.live().filter(slug=match.group(1)).first()
+        if service:
+            return (service.form_value or service.slug, "")
+    return ("", "")
+
+
+LEAD_FLASH = "lead_form"
+_LOCK_IP, _LOCK_PHONE = 1330659657, 1330659664   # advisory lock namespaces of this application
+
+
+def _flash(request, form=None, errors=()):
+    """Keep what the visitor typed, and why it was refused, for the page they are sent back to."""
+    values = {name: str(request.POST.get(name, ""))[:4000 if name == "notes" else 200] for name in LeadForm.VISIBLE}
+    invalid, messages = [], list(errors)
+    if form is not None:
+        for name, field_errors in form.errors.items():
+            invalid.append(name)
+            messages += [m for m in field_errors if m not in messages]
+    request.session[LEAD_FLASH] = {"values": values, "errors": messages, "invalid": invalid}
+
+
+def _advisory_lock(cursor, namespace, text):
+    """Held until the transaction ends: requests about the same phone, or from the same IP, run one at a time."""
+    cursor.execute("SELECT pg_advisory_xact_lock(%s, %s)", [namespace, zlib.crc32(text.encode()) - 2 ** 31])
 
 
 def quote_submit(request):
@@ -48,25 +76,50 @@ def quote_submit(request):
         return HttpResponseNotAllowed(["POST"])
     back = _safe_back(request)
     p = request.POST
-    if p.get("website"):  # honeypot: bots fill every field
-        return redirect(f"{back}?sent=1#contact")
-    phone = (p.get("phone") or "").strip()[:40]
-    if len("".join(ch for ch in phone if ch.isdigit())) < 7:
-        return redirect(f"{back}?sent=0#contact")
-    try:
-        qty = int(p.get("qty") or 0) or None
-    except ValueError:
-        qty = None
-    qr = QuoteRequest.objects.create(
-        name=(p.get("name") or "").strip()[:120], phone=phone,
-        customer_type=(p.get("type") or "")[:20], product=(p.get("unit") or "")[:120],
-        brand=(p.get("brand") or "")[:80], quantity=qty, emirate=(p.get("emirate") or "")[:40],
-        installation=p.get("install") == "yes", notes=(p.get("notes") or "").strip()[:4000],
-        language="ar" if p.get("lang") == "ar" else "en", source_page=back[:200],
-    )
-    if settings.N8N_QUOTE_WEBHOOK:
-        threading.Thread(target=_forward, args=(qr.pk,), daemon=True).start()
-    return redirect(f"{back}?sent=1#contact")
+    lang = "ar" if p.get("lang") == "ar" else "en"
+
+    def answer(code):
+        return redirect(f"{back}?sent={code}#contact")
+
+    if p.get("website"):  # honeypot: bots fill every field. They are told it worked; nothing is saved.
+        return answer("1")
+    form = LeadForm(p, lang=lang)
+    if not form.is_valid():
+        _flash(request, form)
+        return answer("0")
+    ip = client_ip(request)
+    if not turnstile_passed(p.get("cf-turnstile-response"), ip):
+        _flash(request, errors=[lead_message("check", lang)])
+        return answer("0")
+
+    phone, now = form.cleaned_data["phone"], timezone.now()
+    page_url = request.build_absolute_uri(back)[:500]
+    user_agent = clean_text(request.headers.get("User-Agent"), 300)
+    hour_ago = now - datetime.timedelta(hours=1)
+    recent = now - datetime.timedelta(minutes=settings.LEAD_DUPLICATE_MINUTES)
+    # The two rules below read and then write, so two requests arriving together could both pass.
+    # The advisory locks make them wait for each other: always the IP first, then the phone.
+    with transaction.atomic():
+        with connection.cursor() as cursor:
+            if ip:
+                _advisory_lock(cursor, _LOCK_IP, ip)
+            _advisory_lock(cursor, _LOCK_PHONE, phone)
+        if ip and (Lead.objects.filter(ip=ip, created_at__gt=hour_ago).count()
+                   + DuplicateAttempt.objects.filter(ip=ip, created_at__gt=hour_ago).count()) >= settings.LEAD_MAX_PER_IP_HOUR:
+            log.warning("Quote form: hourly limit reached for one IP; request refused.")
+            _flash(request, errors=[lead_message("limit", lang)])
+            return answer("limit")
+        earlier = Lead.objects.filter(phone=phone, created_at__gt=recent).order_by("-created_at").first()
+        if earlier is not None:   # the IP plays no part here: UAE mobile carriers share addresses
+            DuplicateAttempt.objects.create(lead=earlier, phone=phone, page_url=page_url, ip=ip,
+                                            user_agent=user_agent, created_at=now)
+            return answer("dup")
+        page_product, page_brand = page_subject(back)
+        lead = Lead.objects.create(
+            **form.lead_fields(), **hidden_fields(p), language=lang, page_url=page_url,
+            page_product=page_product, page_brand=page_brand, ip=ip, user_agent=user_agent, created_at=now)
+        notify_after_commit(lead)
+    return answer("1")
 
 
 # ---------------------------------------------------------------- click log (WhatsApp and call buttons)

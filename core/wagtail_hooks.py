@@ -15,21 +15,7 @@ from wagtail.images.permissions import permission_policy as image_permissions
 from wagtail.snippets.bulk_actions.snippet_bulk_action import SnippetBulkAction
 from wagtail.snippets.views.snippets import SnippetViewSet, SnippetViewSetGroup
 
-from .models import ClickLog, ContactNumbers, FieldPhoto, GalleryCategory, QuoteRequest, field_gallery_collection
-
-
-class QuoteRequestViewSet(SnippetViewSet):
-    model = QuoteRequest
-    icon = "mail"
-    menu_label = "Quote requests"
-    menu_order = 150
-    add_to_admin_menu = True
-    list_display = ["created", "name", "phone", "product", "brand", "quantity", "emirate", "forwarded"]
-    list_filter = ["product", "emirate", "installation", "forwarded"]
-    search_fields = ["name", "phone", "notes"]
-
-
-register_snippet(QuoteRequestViewSet)
+from .models import ClickLog, ContactNumbers, FieldPhoto, GalleryCategory, Lead, field_gallery_collection
 
 
 class FieldPhotoViewSet(SnippetViewSet):
@@ -259,3 +245,45 @@ class ClickLogViewSet(ModelViewSet):
 @hooks.register("register_admin_viewset")
 def click_log_viewset():
     return ClickLogViewSet("click_log")
+
+
+class LeadFilterSet(WagtailFilterSet):
+    created_at = django_filters.DateFromToRangeFilter(label="Date", widget=DateRangePickerWidget)
+    utm_source = django_filters.CharFilter(label="Source (utm_source)", lookup_expr="icontains")
+    utm_medium = django_filters.CharFilter(label="Medium (utm_medium)", lookup_expr="icontains")
+    utm_campaign = django_filters.CharFilter(label="Campaign (utm_campaign)", lookup_expr="icontains")
+
+    class Meta:
+        model = Lead
+        fields = ["created_at", "notification_status", "utm_source", "utm_medium", "utm_campaign"]
+
+
+class LeadViewSet(ModelViewSet):
+    """Requests from the quote form (the former "Quote requests" listing), read-only."""
+    model = Lead
+    icon = "mail"
+    menu_label = "Leads"
+    menu_order = 150
+    add_to_admin_menu = True
+    inspect_view_enabled = True
+    copy_view_enabled = False
+    form_fields = []
+    filterset_class = LeadFilterSet
+    list_display = ["created_at", "name", "phone", "product", "brand", "quantity", "emirate", "utm_source",
+                    "notification_status"]
+    list_export = ["created_at", "uuid", "name", "phone", "customer_type", "product", "brand", "page_product",
+                   "page_brand", "quantity", "emirate", "installation", "notes", "language", "ref_code", "session_id",
+                   *Lead.ATTRIBUTION_FIELDS, "ip", "user_agent", "notification_status", "notified_at"]
+    export_filename = "opal-leads"
+    search_fields = ["name", "phone", "notes", "ref_code"]
+    search_backend_name = None
+    list_per_page = 50
+
+    @property
+    def permission_policy(self):
+        return ReadOnlyPolicy(self.model)
+
+
+@hooks.register("register_admin_viewset")
+def lead_viewset():
+    return LeadViewSet("leads")

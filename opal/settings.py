@@ -26,7 +26,17 @@ CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get("CSRF_TRUSTED_ORIGINS"
 # Preview/staging must stay out of search engines until the client approves content.
 SITE_NOINDEX = env_bool("SITE_NOINDEX", True)
 SITE_BASE_URL = os.environ.get("SITE_BASE_URL", "").rstrip("/")
-N8N_QUOTE_WEBHOOK = os.environ.get("N8N_QUOTE_WEBHOOK", "")
+# Leads are POSTed to n8n, signed with the shared secret (HMAC-SHA256). Both must be set for anything to be sent.
+N8N_LEAD_WEBHOOK_URL = os.environ.get("N8N_LEAD_WEBHOOK_URL", "")
+N8N_WEBHOOK_SECRET = os.environ.get("N8N_WEBHOOK_SECRET", "")
+# Quote form limits.
+LEAD_MAX_PER_IP_HOUR = int(os.environ.get("LEAD_MAX_PER_IP_HOUR", "5"))
+LEAD_DUPLICATE_MINUTES = 60
+# Cloudflare Turnstile on the quote form. Without both keys every request is refused (fails closed).
+# The bypass exists for local work and automated tests only: it is ignored unless DEBUG is on.
+TURNSTILE_SITE_KEY = os.environ.get("TURNSTILE_SITE_KEY", "")
+TURNSTILE_SECRET_KEY = os.environ.get("TURNSTILE_SECRET_KEY", "")
+TURNSTILE_BYPASS = DEBUG and env_bool("TURNSTILE_BYPASS", "test" in sys.argv)
 
 # Click log (WhatsApp and call buttons): how many clicks one IP may log per hour. Beyond it they are dropped.
 CLICK_LOG_MAX_PER_IP_HOUR = int(os.environ.get("CLICK_LOG_MAX_PER_IP_HOUR", "30"))
