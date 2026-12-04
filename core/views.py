@@ -1,16 +1,21 @@
+import datetime
 import logging
+import re
 import threading
 from urllib.parse import urlsplit
 
 import requests
 from django.conf import settings
+from django.db import connection
 from django.http import Http404, HttpResponse, HttpResponseNotAllowed, HttpResponseServerError
 from django.shortcuts import redirect, render
 from django.template.loader import render_to_string
 from django.utils import timezone, translation
+from django.views.decorators.csrf import csrf_exempt
 
 from catalog.models import Brand, ProductCategory
-from .models import HomePage, QuoteRequest
+from .clientip import client_ip
+from .models import Attribution, ClickLog, HomePage, QuoteRequest
 
 log = logging.getLogger(__name__)
 
@@ -62,6 +67,74 @@ def quote_submit(request):
     if settings.N8N_QUOTE_WEBHOOK:
         threading.Thread(target=_forward, args=(qr.pk,), daemon=True).start()
     return redirect(f"{back}?sent=1#contact")
+
+
+# ---------------------------------------------------------------- click log (WhatsApp and call buttons)
+# Codes are made in the browser from this alphabet: no 0/O or 1/I, which are easy to confuse when read aloud.
+REF_CODE = re.compile(r"^[A-HJ-NP-Z2-9]{4,5}$")
+SESSION_ID = re.compile(r"^[A-Za-z0-9-]{8,36}$")
+BOT_USER_AGENT = re.compile(
+    r"bot[/;)]|\+https?://|crawl|spider|slurp|preview|scan|monitor|headless|lighthouse|pingdom|uptime|"
+    r"facebookexternalhit|whatsapp/|curl/|wget/|python|java/|go-http|okhttp|axios|node-fetch|libwww|httpclient",
+    re.IGNORECASE)
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]+")
+_CLICK_COLUMNS = ("channel", "ref_code", "session_id", "ip", "user_agent", "created_at") + Attribution.ATTRIBUTION_FIELDS
+_CLICK_CASTS = {"ip": "%s::inet", "created_at": "%s::timestamptz"}
+_CLICK_SQL = """
+    INSERT INTO {table} ({columns}) SELECT {values}
+    WHERE NOT EXISTS (SELECT 1 FROM {table} WHERE session_id = %s AND ref_code = %s AND channel = %s
+                      AND created_at > %s::timestamptz)
+      AND (SELECT count(*) FROM {table} WHERE ip = %s::inet AND created_at > %s::timestamptz) < %s
+""".format(table=connection.ops.quote_name(ClickLog._meta.db_table), columns=", ".join(_CLICK_COLUMNS),
+           values=", ".join(_CLICK_CASTS.get(c, "%s") for c in _CLICK_COLUMNS))
+
+
+def clean_text(value, limit):
+    """Browser-supplied text made safe to store: one line, no control characters, cut to the column length."""
+    return _CONTROL.sub(" ", str(value or "")).strip()[:limit]
+
+
+def attribution_from(data):
+    """The attribution fields of a submission, cleaned and cut to their column lengths."""
+    return {f: clean_text(data.get(f), ClickLog._meta.get_field(f).max_length) for f in Attribution.ATTRIBUTION_FIELDS}
+
+
+def same_origin(request):
+    """True when the browser says the request was made by a page of this site."""
+    origin = urlsplit(request.headers.get("Origin", ""))
+    if origin.scheme not in ("http", "https") or not origin.netloc:
+        return False
+    return origin.netloc.lower() in {request.get_host().lower(), urlsplit(settings.SITE_BASE_URL).netloc.lower()}
+
+
+@csrf_exempt   # sent by navigator.sendBeacon, which cannot carry the CSRF header; the Origin check replaces it
+def click_log(request):
+    """Record one WhatsApp or call click. The visitor is already on their way, so every outcome is an
+    empty 204: nothing to wait for and nothing to learn from. A click is stored unless it is a repeat
+    (same session, code and channel within 10 minutes) or its IP is over the hourly cap, and both
+    checks are part of the one INSERT statement, which is the only query this view runs."""
+    if request.method != "POST":
+        return HttpResponseNotAllowed(["POST"])
+    done = HttpResponse(status=204)
+    p = request.POST
+    user_agent = clean_text(request.headers.get("User-Agent"), 300)
+    channel, ref_code, session_id = p.get("channel"), p.get("ref_code", ""), p.get("session_id", "")
+    if (not same_origin(request) or not user_agent or BOT_USER_AGENT.search(user_agent)
+            or channel not in dict(ClickLog.CHANNELS)
+            or not REF_CODE.match(ref_code) or not SESSION_ID.match(session_id)):
+        return done
+    now, ip = timezone.now(), client_ip(request)
+    row = {"channel": channel, "ref_code": ref_code, "session_id": session_id, "ip": ip,
+           "user_agent": user_agent, "created_at": now, **attribution_from(p)}
+    params = [row[c] for c in _CLICK_COLUMNS] + [
+        session_id, ref_code, channel, now - datetime.timedelta(minutes=10),
+        ip, now - datetime.timedelta(hours=1), settings.CLICK_LOG_MAX_PER_IP_HOUR]
+    try:
+        with connection.cursor() as cursor:
+            cursor.execute(_CLICK_SQL, params)
+    except Exception:  # noqa: BLE001 — a lost log line must never become an error the visitor could notice
+        log.exception("Click log insert failed")
+    return done
 
 
 def robots_txt(request):

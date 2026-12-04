@@ -1,9 +1,10 @@
 """Load a client's content from seed/<name>.json into an empty site.
 
 Idempotent: does nothing if a HomePage already exists, unless --force is given
-(--force replaces catalogue, home and service content; quote requests are kept).
+(--force replaces catalogue, home and service content; quote requests and the contact numbers are kept).
 """
 import json
+import re
 from pathlib import Path
 
 from django.conf import settings
@@ -14,7 +15,7 @@ from wagtail.images.models import Image
 from wagtail.models import Page, Site
 
 from catalog.models import Brand, KnowItem, ProductCategory, Supply
-from core.models import (CompanySettings, ContractorPoint, FaqItem, FieldPhoto, HomeFact, HomePage,
+from core.models import (CompanySettings, ContactNumbers, ContractorPoint, FaqItem, FieldPhoto, HomeFact, HomePage,
                          InstallStep, ServiceItem, ServicePage)
 
 
@@ -49,6 +50,10 @@ class Command(BaseCommand):
             self.stdout.write("Site already seeded — skipping (use --force to reload).")
             return
         data = json.loads(path.read_text(encoding="utf-8"))
+        # --force deletes the home page, and with it the site record the public numbers hang on.
+        # Remember them, so a re-seed never loses numbers entered in the admin.
+        kept = ContactNumbers.objects.filter(site__is_default_site=True).values(
+            "whatsapp_number", "call_number", "whatsapp_enabled").first()
 
         # Company settings
         c = data["company"]
@@ -131,6 +136,15 @@ class Command(BaseCommand):
         else:
             Site.objects.create(hostname="localhost", port=80, root_page=home, is_default_site=True,
                                 site_name=data["company"]["legal_name"])
+        # The public numbers (Settings → أرقام التواصل): filled once, never overwritten by a re-seed.
+        numbers = ContactNumbers.current()
+        if numbers.site_id and kept:
+            ContactNumbers.objects.filter(pk=numbers.pk).update(**kept)
+        elif numbers.site_id and not (numbers.whatsapp_number or numbers.call_number):
+            numbers.whatsapp_number = re.sub(r"\D", "", c.get("whatsapp", ""))
+            numbers.call_number = re.sub(r"\D", "", c.get("phone", ""))
+            numbers.full_clean()
+            numbers.save()
         # seed/opal.json holds the original content; bring it to the current copy exactly the way an
         # existing site gets it (the guarded content migrations).
         import importlib

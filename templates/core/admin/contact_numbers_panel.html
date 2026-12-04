@@ -1,0 +1,10 @@
+<section class="w-panel" aria-labelledby="contact-numbers-heading">
+  <h2 class="w-h2" id="contact-numbers-heading" dir="auto">أرقام التواصل <span style="font-weight:400">· Contact numbers</span></h2>
+  <dl style="display:grid;grid-template-columns:max-content 1fr;gap:.5rem 1.5rem;margin:0 0 1rem">
+    <dt dir="auto">رقم الواتساب</dt>
+    <dd style="margin:0"><span dir="ltr">{{ numbers.whatsapp_number|default:"—" }}</span>{% if not numbers.whatsapp_enabled %} <span class="w-status">الزر متوقف · button off</span>{% endif %}</dd>
+    <dt dir="auto">رقم الاتصال</dt>
+    <dd style="margin:0"><span dir="ltr">{{ numbers.call_number|default:"—" }}</span></dd>
+  </dl>
+  {% if edit_url %}<a class="button button-small button-secondary" href="{{ edit_url }}">Edit</a>{% endif %}
+</section>

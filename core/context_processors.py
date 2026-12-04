@@ -32,9 +32,16 @@ def site_context(request):
         "contact_url": _page_url("contact", lang),
         "duct_url": _page_url("duct-cleaning", lang),
         "gallery_url": _gallery_url(lang),
+        "contact": _contact(request),
         "quote_sent": request.GET.get("sent") == "1",
         "quote_error": request.GET.get("sent") == "0",
     }
+
+
+def _contact(request):
+    """The public WhatsApp and call numbers (Settings → أرقام التواصل), the only source for every button."""
+    from .models import ContactNumbers
+    return ContactNumbers.current(request)
 
 
 def _service_pages():
