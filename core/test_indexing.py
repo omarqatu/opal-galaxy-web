@@ -286,6 +286,76 @@ class SitemapLastmodTests(TestCase):
         self.assertIn("/brands/carrier/", found)                          # still listed, only without a date
 
 
+@override_settings(INDEXABLE_HOSTS=frozenset(LIVE), ALLOWED_HOSTS=[*LIVE, STAGING, "testserver"])
+class DraftOnEveryRouteTests(TestCase):
+    """?draft=1 from anyone without a Wagtail admin session is a 404 on every route and page type."""
+
+    @classmethod
+    def setUpTestData(cls):
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import Group
+        from core.models import ContentPage, HomePage
+        call_command("seed_site", verbosity=0)
+        gallery = ContentPage(title="Gallery", slug="gallery", kind="gallery", title_en="Field gallery",
+                              title_ar="معرض الصور الميدانية", live=False)
+        HomePage.objects.get().add_child(instance=gallery)
+        gallery.save_revision().publish()
+        User = get_user_model()
+        cls.visitor = User.objects.create_user("visitor", password="x")               # signed in, no admin access
+        cls.editor = User.objects.create_user("editor", password="x")
+        cls.editor.groups.add(Group.objects.get(name="Editors"))
+
+    def routes(self):
+        """Every public URL pattern and every page of every page type, read from the site itself."""
+        from wagtail.models import Page, get_page_models
+        from catalog.models import Brand, ProductCategory
+        from core.models import CONTENT_KINDS, ContentPage, HomePage
+        home = HomePage.objects.get()
+        children = [p.specific for p in home.get_children().live()]
+        # nothing may be missing: every page model, and every kind of content page, has a page in this list
+        self.assertEqual({type(p) for p in [home, *children]}, {m for m in get_page_models() if m is not Page})
+        self.assertEqual({p.kind for p in children if isinstance(p, ContentPage)}, {k for k, _ in CONTENT_KINDS})
+        paths = ["/"] + [f"/{p.slug}/" for p in children]
+        paths += [f"/products/{c.slug}/" for c in ProductCategory.objects.live()]
+        paths += [f"/brands/{b.slug}/" for b in Brand.objects.all()]
+        paths += ["/styleguide/"]
+        both = paths + ["/ar" + p for p in paths]
+        return both + ["/sitemap.xml", "/robots.txt", "/health"]
+
+    def test_anonymous_and_non_wagtail_users_get_404_everywhere(self):
+        routes = self.routes()
+        self.assertGreater(len(routes), 50)
+        for user in (None, self.visitor):
+            self.client.logout()
+            if user:
+                self.client.force_login(user)
+            for host in ("opalgalaxy.ae", STAGING):
+                for path in routes:
+                    with self.subTest(user=user, host=host, path=path):
+                        r = self.client.get(path + "?draft=1", HTTP_HOST=host)
+                        self.assertEqual(r.status_code, 404)
+                        self.assertNotIn("draft-banner", r.content.decode())
+                for query in ("?utm_source=x&draft=1", "?draft=1&sent=1"):
+                    self.assertEqual(self.client.get("/" + query, HTTP_HOST=host).status_code, 404)
+
+    def test_the_same_urls_work_without_the_parameter_and_for_wagtail_users(self):
+        for path in self.routes():
+            if "styleguide" in path:                                      # exists on staging only
+                continue
+            with self.subTest(path=path):
+                self.assertEqual(self.client.get(path, HTTP_HOST="opalgalaxy.ae").status_code, 200)
+                self.assertEqual(self.client.get(path + "?draft=0", HTTP_HOST="opalgalaxy.ae").status_code, 200)
+        self.client.force_login(self.editor)
+        for path in self.routes():
+            if "styleguide" in path:
+                continue
+            with self.subTest(path=path, user="editor"):
+                self.assertEqual(self.client.get(path + "?draft=1", HTTP_HOST="opalgalaxy.ae").status_code, 200)
+
+    def test_the_admin_sign_in_page_is_not_affected(self):
+        self.assertEqual(self.client.get("/admin/login/?draft=1").status_code, 200)
+
+
 class SettingTests(TestCase):
     def read(self, **env):
         clean = {k: v for k, v in os.environ.items() if k not in ("INDEXABLE_HOSTS", "CANONICAL_BASE_URL", "SITE_NOINDEX")}
