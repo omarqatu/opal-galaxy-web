@@ -23,8 +23,9 @@ English at `/`, Arabic at `/ar/`. Pages: `/`, `/products/<slug>/`, `/brands/<slu
 | `DATABASE_URL` | yes | `postgres://user:pass@host:5432/db` (Coolify internal URL) |
 | `ALLOWED_HOSTS` | yes | comma-separated domains |
 | `CSRF_TRUSTED_ORIGINS` | yes | `https://<domain>` for each domain (form + admin) |
-| `SITE_BASE_URL` | yes | `https://<domain>` — canonical, hreflang, sitemap |
-| `SITE_NOINDEX` | — | default `1` (preview). Set `0` only after client approval |
+| `SITE_BASE_URL` | yes | `https://<domain>` of this deployment: links in admin emails and the click log's same-origin check. No longer used for canonical or sitemap URLs |
+| `INDEXABLE_HOSTS` | — | comma-separated hosts search engines may index, for example `opalgalaxy.ae,www.opalgalaxy.ae`. **Unset: nothing is indexable.** Set only after client approval. See *Search engines* |
+| `CANONICAL_BASE_URL` | — | default `https://opalgalaxy.ae`. The domain in every canonical, hreflang and sitemap URL, whichever host served the request |
 | `N8N_LEAD_WEBHOOK_URL` | — | n8n webhook that receives each new lead. Without it (or without the secret) leads are only saved and stay *pending* |
 | `N8N_WEBHOOK_SECRET` | with the URL | shared secret for the `X-Opal-Signature` HMAC. A long random string, the same in n8n |
 | `TURNSTILE_SITE_KEY` / `TURNSTILE_SECRET_KEY` | yes | Cloudflare Turnstile keys for the quote form. **Missing keys refuse every request** (fails closed). Staging uses Cloudflare's test keys, see *Quote form and leads* |
@@ -35,6 +36,25 @@ English at `/`, Arabic at `/ar/`. Pages: `/`, `/products/<slug>/`, `/brands/<slu
 | `DJANGO_SUPERUSER_USERNAME` / `_PASSWORD` / `_EMAIL` | — | creates the admin once on first start |
 
 Persistent volume: `/app/data` (uploaded images under `/app/data/media`).
+
+## Search engines
+Indexing depends on the host of each request (`core/indexing.py`), not on the deployment:
+
+| | Host listed in `INDEXABLE_HOSTS` | Any other host (staging, previews, unset list) |
+|---|---|---|
+| `/robots.txt` | crawling allowed; `Disallow` for `/admin/`, `/django-admin/`, `/documents/`, `/quote/`, `/api/`, `/health`, `/styleguide/`; `Sitemap: https://opalgalaxy.ae/sitemap.xml` | `Disallow: /` |
+| `X-Robots-Tag` header | not sent | `noindex, nofollow` on every response |
+| `<meta name="robots">` | `index, follow` | `noindex, nofollow` |
+
+- The host is compared exactly (lower-case, port ignored): `www.opalgalaxy.ae` must be listed itself, and a
+  subdomain that is not listed stays closed. `X-Forwarded-Host` is not read.
+- `SITE_NOINDEX` is no longer read. Leaving it set in Coolify does nothing; it can be removed.
+- Canonical, hreflang (`en`, `ar`, `x-default`) and `/sitemap.xml` always use `CANONICAL_BASE_URL`
+  (`https://opalgalaxy.ae`), on every host. The sitemap is the site's own view (`core/views.py: sitemap_xml`,
+  not `wagtail.contrib.sitemaps`): the home page, every published product category, every brand and every
+  published page under the home page, each in English and Arabic with hreflang links.
+- 404 pages are always `noindex`. `/styleguide/` exists only on hosts that are not indexable.
+- Cloudflare caches per host, so the two answers never mix. Purge the cache after changing `INDEXABLE_HOSTS`.
 
 ## Quote form and leads
 One form (`templates/includes/contact.html`, form class `core/forms.py: LeadForm`) on every page that shows it;

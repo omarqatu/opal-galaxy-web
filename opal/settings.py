@@ -23,8 +23,13 @@ if not SECRET_KEY:
 ALLOWED_HOSTS = [h.strip() for h in os.environ.get("ALLOWED_HOSTS", "localhost,127.0.0.1").split(",") if h.strip()]
 CSRF_TRUSTED_ORIGINS = [o.strip() for o in os.environ.get("CSRF_TRUSTED_ORIGINS", "").split(",") if o.strip()]
 
-# Preview/staging must stay out of search engines until the client approves content.
-SITE_NOINDEX = env_bool("SITE_NOINDEX", True)
+# Search engines may index a request only when its host is listed here (comma-separated, no scheme).
+# Unset means nothing is indexable: staging and previews stay out until a host is named. See core/indexing.py.
+INDEXABLE_HOSTS = frozenset(h.strip().lower().rstrip(".") for h in os.environ.get("INDEXABLE_HOSTS", "").split(",")
+                            if h.strip())
+# Canonical, hreflang and sitemap URLs always name the public domain, whichever host served the request.
+CANONICAL_BASE_URL = (os.environ.get("CANONICAL_BASE_URL") or "https://opalgalaxy.ae").rstrip("/")
+# This deployment's own address: links in admin emails and the click log's same-origin check.
 SITE_BASE_URL = os.environ.get("SITE_BASE_URL", "").rstrip("/")
 # Leads are POSTed to n8n, signed with the shared secret (HMAC-SHA256). Both must be set for anything to be sent.
 N8N_LEAD_WEBHOOK_URL = os.environ.get("N8N_LEAD_WEBHOOK_URL", "")

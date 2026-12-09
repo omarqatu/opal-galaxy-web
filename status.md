@@ -6,7 +6,7 @@
 - المحتوى مستخرج آلياً من `opal-static`: 7 ماركات، 10 أنواع منتجات، 36 خلية في المصفوفة، FAQ، المعرض، 18 صورة → `seed/opal.json`.
 - روابط حقيقية لكل صفحة باللغتين (`/` إنجليزي، `/ar/` عربي) + hreflang + canonical + sitemap.xml.
 - نموذج طلب السعر يعمل: يُحفظ في قاعدة البيانات (Admin → Leads) ويُرسل إلى n8n عبر `N8N_LEAD_WEBHOOK_URL` بتوقيع HMAC؛ Turnstile و honeypot ضد البوتات.
-- `noindex` افتراضي حتى اعتماد أحمد (`SITE_NOINDEX=0` لاحقاً).
+- `noindex` افتراضي على كل نطاق غير مذكور في `INDEXABLE_HOSTS` (الفهرسة حسب نطاق الطلب؛ القائمة فارغة حتى اعتماد أحمد).
 - إصلاحات مقارنة بالمعاينة الثابتة: زر اللغة كان مقصوصاً في هيدر الجوال؛ هامش "Other products".
 - 13 اختباراً آلياً تمر على PostgreSQL 17 (في الجلسة وفي CI)؛ تشغيل الحاوية مُحاكى بالكامل (migrate → seed → admin → gunicorn).
 
@@ -76,5 +76,5 @@
 - Super General: تعديل يدوي لنص الماركة ونطاقات السعة الثلاثة، وإرسال `review/super-general-review.md` و`review/questions.md` للعميل، ثم الكاسيت والمخفي بعد إجابة السؤالين 5 و6.
 - Carrier: الاستخراج على السيرفر إلى `data/carrier.json`، ثم التجربة وطلب الدمج.
 - ملفات الكتالوج لبقية الماركات (O General، Midea، Mitsubishi Electric، Westpoint، Coolex) غير موجودة في الجرد بعد.
-1. مراجعة أحمد للموقع على staging ← تحويل الدومين الرئيسي و `SITE_NOINDEX=0`.
+1. مراجعة أحمد للموقع على staging ← تحويل الدومين الرئيسي وضبط `INDEXABLE_HOSTS`.
 2. صيغة الـ brief العامة (od-wagtail) مستخرجة من هذا المشروع.

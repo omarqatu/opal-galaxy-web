@@ -13,6 +13,7 @@ from django.utils import timezone, translation
 from django.views.decorators.csrf import csrf_exempt
 
 from catalog.models import Brand, ProductCategory
+from . import indexing
 from .clientip import client_ip
 from .forms import LeadForm, hidden_fields, message as lead_message
 from .i18n import strip_lang
@@ -191,16 +192,12 @@ def click_log(request):
 
 
 def robots_txt(request):
-    if settings.SITE_NOINDEX:
-        body = "User-agent: *\nDisallow: /\n"
-    else:
-        base = settings.SITE_BASE_URL or request.build_absolute_uri("/").rstrip("/")
-        body = f"User-agent: *\nDisallow: /admin/\nSitemap: {base}/sitemap.xml\n"
-    return HttpResponse(body, content_type="text/plain")
+    return HttpResponse(indexing.robots_txt(request), content_type="text/plain")
 
 
 def sitemap_xml(request):
-    base = settings.SITE_BASE_URL or request.build_absolute_uri("/").rstrip("/")
+    """Every public page in both languages, always under the canonical domain."""
+    base = settings.CANONICAL_BASE_URL
     paths = ["/"]
     paths += [f"/products/{c.slug}/" for c in ProductCategory.objects.live()]
     paths += [f"/brands/{b.slug}/" for b in Brand.objects.all()]
@@ -230,8 +227,8 @@ def server_error(request):
 
 
 def styleguide(request):
-    """Design system reference, for review on staging only (never on an indexed site)."""
-    if not settings.SITE_NOINDEX:
+    """Design system reference, for review on staging only (never on an indexable host)."""
+    if indexing.is_indexable(request):
         raise Http404
     return render(request, "styleguide.html", {"page_kind": "styleguide"})
 

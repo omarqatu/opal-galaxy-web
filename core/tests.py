@@ -69,15 +69,14 @@ class SiteTests(TestCase):
         r = self.client.post("/quote/", {"phone": "+971501234567", "source_page": "https://evil.example/x"})
         self.assertRedirects(r, "/?sent=1#contact", fetch_redirect_response=False)
 
-    @override_settings(SITE_NOINDEX=True)
     def test_preview_is_noindex(self):
         self.assertEqual(self.client.get("/").headers["X-Robots-Tag"], "noindex, nofollow")
         self.assertIn("Disallow: /", self.client.get("/robots.txt").content.decode())
 
-    @override_settings(SITE_NOINDEX=False, SITE_BASE_URL="https://opal-galaxy.com")
+    @override_settings(INDEXABLE_HOSTS=frozenset({"testserver"}))
     def test_production_sitemap(self):
         r = self.client.get("/sitemap.xml")
-        self.assertContains(r, "https://opal-galaxy.com/ar/brands/coolex/")
+        self.assertContains(r, "https://opalgalaxy.ae/ar/brands/coolex/")
         self.assertNotIn("X-Robots-Tag", self.client.get("/").headers)
 
 
@@ -218,13 +217,12 @@ class DesignFoundationTests(TestCase):
             self.assertIn("<svg", cat_icon(slug), slug)
         self.assertEqual(cat_icon("not-a-category"), "")
 
-    @override_settings(SITE_NOINDEX=True)
     def test_styleguide_on_staging_in_both_languages(self):
         self.assertContains(self.client.get("/styleguide/"), "Deep Navy")
         self.assertContains(self.client.get("/ar/styleguide/"), 'dir="rtl"')
         self.assertNotContains(self.client.get("/sitemap.xml"), "styleguide")
 
-    @override_settings(SITE_NOINDEX=False)
+    @override_settings(INDEXABLE_HOSTS=frozenset({"testserver"}))
     def test_styleguide_hidden_on_an_indexed_site(self):
         self.assertEqual(self.client.get("/styleguide/").status_code, 404)
 
@@ -397,7 +395,7 @@ class HomeRedesignTests(TestCase):
             html = self.client.get(path).content.decode()
             self.assertEqual(html.count("<h1"), 1)
             for url in re.findall(r'(?:src|href)="(https?://[^"]+)"', html):
-                self.assertTrue(url.startswith("http://testserver"), url)
+                self.assertTrue(url.startswith("https://opalgalaxy.ae/"), url)   # canonical and hreflang links only
 
 
 class HomeContentMigrationTests(TestCase):
@@ -510,15 +508,15 @@ class InternalPagesTests(TestCase):
                     html = r.content.decode()
                     self.assertIn(f'<html lang="{lang}"', html)
                     self.assertEqual(html.count("<h1"), 1)
-                    self.assertIn(f'<link rel="canonical" href="http://testserver{prefix}/{slug}/">', html)
-                    self.assertIn(f'hreflang="en" href="http://testserver/{slug}/"', html)
-                    self.assertIn(f'hreflang="ar" href="http://testserver/ar/{slug}/"', html)
+                    self.assertIn(f'<link rel="canonical" href="https://opalgalaxy.ae{prefix}/{slug}/">', html)
+                    self.assertIn(f'hreflang="en" href="https://opalgalaxy.ae/{slug}/"', html)
+                    self.assertIn(f'hreflang="ar" href="https://opalgalaxy.ae/ar/{slug}/"', html)
 
     def test_new_pages_are_in_the_sitemap_and_existing_urls_are_kept(self):
         xml = self.client.get("/sitemap.xml").content.decode()
         for slug in self.NEW + ("maintenance",):
-            self.assertIn(f"<loc>http://testserver/{slug}/</loc>", xml)
-            self.assertIn(f"<loc>http://testserver/ar/{slug}/</loc>", xml)
+            self.assertIn(f"<loc>https://opalgalaxy.ae/{slug}/</loc>", xml)
+            self.assertIn(f"<loc>https://opalgalaxy.ae/ar/{slug}/</loc>", xml)
         for path in ("/products/vrf/", "/brands/carrier/", "/maintenance/"):
             self.assertEqual(self.client.get(path).status_code, 200)
 
@@ -1211,8 +1209,8 @@ class PremiumInternalPagesTests(TestCase):
         draft_ar = preview.DEMO[("category", "vrf")]["intro"]["ar"]
         url = "/brands/carrier/?draft=1"
         # the public, on staging or anywhere else: the normal page
-        for noindex in (True, False):
-            with override_settings(SITE_NOINDEX=noindex):
+        for hosts in (frozenset(), frozenset({"testserver"})):
+            with override_settings(INDEXABLE_HOSTS=hosts):
                 page = self.client.get(url)
                 self.assertNotContains(page, draft_en)
                 self.assertNotContains(page, "draft-banner")
