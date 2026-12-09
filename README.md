@@ -52,7 +52,12 @@ Indexing depends on the host of each request (`core/indexing.py`), not on the de
 - Canonical, hreflang (`en`, `ar`, `x-default`) and `/sitemap.xml` always use `CANONICAL_BASE_URL`
   (`https://opalgalaxy.ae`), on every host. The sitemap is the site's own view (`core/views.py: sitemap_xml`,
   not `wagtail.contrib.sitemaps`): the home page, every published product category, every brand and every
-  published page under the home page, each in English and Arabic with hreflang links.
+  published page under the home page, each in English and Arabic with hreflang links. `lastmod` is the date
+  the page was last published; it is left out where none is recorded (brands, and categories that came from
+  the seed and were never published from the admin).
+- Draft copy (`?draft=1` on brand and category pages) is for signed-in users with Wagtail admin access only;
+  anyone else gets a 404, also with `DEBUG`. Draft responses and admin previews always carry
+  `noindex, nofollow`, on every host.
 - 404 pages are always `noindex`. `/styleguide/` exists only on hosts that are not indexable.
 - Cloudflare caches per host, so the two answers never mix. Purge the cache after changing `INDEXABLE_HOSTS`.
 

@@ -24,7 +24,7 @@ def site_context(request):
         "home_url": lang_url("/", lang),
         "nav_categories": ProductCategory.objects.live().prefetch_related("supplies__brand"),
         "nav_brands": Brand.objects.all(),
-        "site_noindex": not indexing.is_indexable(request),
+        "site_noindex": not indexing.is_indexable(request) or bool(getattr(request, "is_preview", False)),
         "site_base_url": settings.CANONICAL_BASE_URL,
         "service_pages": _service_pages(),
         "privacy_url": _page_url("privacy", lang),

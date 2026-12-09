@@ -7,7 +7,7 @@
 <meta name="theme-color" content="#0B1A2B">
 <title>{% block title %}{% endblock %}</title>
 <meta name="description" content="{% block description %}{% endblock %}">
-{% block robots %}<meta name="robots" content="{% if site_noindex %}noindex, nofollow{% else %}index, follow{% endif %}">{% endblock %}
+{% block robots %}<meta name="robots" content="{% if site_noindex or draft_mode %}noindex, nofollow{% else %}index, follow{% endif %}">{% endblock %}
 <link rel="canonical" href="{{ site_base_url }}{% if lang == 'ar' %}{{ ar_url }}{% else %}{{ en_url }}{% endif %}">
 <link rel="alternate" hreflang="en" href="{{ site_base_url }}{{ en_url }}">
 <link rel="alternate" hreflang="ar" href="{{ site_base_url }}{{ ar_url }}">

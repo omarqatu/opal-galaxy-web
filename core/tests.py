@@ -1208,18 +1208,17 @@ class PremiumInternalPagesTests(TestCase):
         draft_en = preview.DEMO[("brand", "carrier")]["intro"]["en"]
         draft_ar = preview.DEMO[("category", "vrf")]["intro"]["ar"]
         url = "/brands/carrier/?draft=1"
-        # the public, on staging or anywhere else: the normal page
+        # the public, on staging or anywhere else: no such page
         for hosts in (frozenset(), frozenset({"testserver"})):
             with override_settings(INDEXABLE_HOSTS=hosts):
                 page = self.client.get(url)
-                self.assertNotContains(page, draft_en)
-                self.assertNotContains(page, "draft-banner")
-                self.assertContains(page, before[0][:60])
-                self.assertNotIn("no-store", page.headers.get("Cache-Control", ""))
-        # a signed-in visitor without admin access: still the normal page
+                self.assertEqual(page.status_code, 404)
+                self.assertNotIn(draft_en, page.content.decode())
+        self.assertContains(self.client.get("/brands/carrier/"), before[0][:60])     # the page itself is untouched
+        # a signed-in visitor without admin access: the same 404
         User = get_user_model()
         self.client.force_login(User.objects.create_user("visitor", "v@example.com", "pw"))
-        self.assertNotContains(self.client.get(url), draft_en)
+        self.assertEqual(self.client.get(url).status_code, 404)
         # a reviewer (Wagtail admin access): the draft, marked, uncached
         self.client.force_login(User.objects.create_superuser("omar", "o@example.com", "pw"))
         page = self.client.get(url)
@@ -1231,8 +1230,8 @@ class PremiumInternalPagesTests(TestCase):
         self.assertNotContains(self.client.get("/brands/carrier/"), draft_en)        # only on request
         self.assertNotContains(self.client.get("/brands/midea/?draft=1"), "draft-banner")
         self.client.logout()
-        with override_settings(DEBUG=True):                                          # local development
-            self.assertContains(self.client.get(url), draft_en)
+        with override_settings(DEBUG=True):                                          # no exception for DEBUG
+            self.assertEqual(self.client.get(url).status_code, 404)
         self.assertEqual(before, (Brand.objects.get(slug="carrier").about_en, Brand.objects.get(slug="carrier").line_ar,
                                   ProductCategory.objects.get(slug="vrf").lead_en))
 

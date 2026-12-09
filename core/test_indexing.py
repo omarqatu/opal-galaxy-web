@@ -136,6 +136,156 @@ class IndexingByHostTests(TestCase):
             self.assertEqual(links, {"en": en, "ar": ar, "x-default": en})
 
 
+class AnyHost(frozenset):
+    """INDEXABLE_HOSTS that lists every host: the most permissive case there can be."""
+    def __contains__(self, host):
+        return True
+
+
+@override_settings(INDEXABLE_HOSTS=frozenset(LIVE), ALLOWED_HOSTS=[*LIVE, STAGING, "testserver"])
+class DraftAndPreviewTests(TestCase):
+    """?draft=1 is for signed-in Wagtail users only, and no draft or preview response is ever indexable."""
+    URLS = ("/brands/carrier/?draft=1", "/ar/brands/carrier/?draft=1", "/products/vrf/?draft=1",
+            "/brands/midea/?draft=1")                                     # the last one has no draft copy at all
+
+    @classmethod
+    def setUpTestData(cls):
+        from django.contrib.auth import get_user_model
+        from django.contrib.auth.models import Group
+        call_command("seed_site", verbosity=0)
+        User = get_user_model()
+        cls.visitor = User.objects.create_user("visitor", password="x")               # signed in, no admin access
+        cls.editor = User.objects.create_user("editor", password="x")
+        cls.editor.groups.add(Group.objects.get(name="Editors"))                      # can open the Wagtail admin
+        cls.root = User.objects.create_superuser("root", password="x")
+
+    def test_draft_is_a_404_without_a_wagtail_admin_session(self):
+        from catalog import preview
+        draft = preview.DEMO[("brand", "carrier")]["intro"]["en"]
+        for host in ("opalgalaxy.ae", STAGING):
+            for user in (None, self.visitor):
+                self.client.logout()
+                if user:
+                    self.client.force_login(user)
+                for url in self.URLS:
+                    with self.subTest(host=host, user=user, url=url):
+                        r = self.client.get(url, HTTP_HOST=host)
+                        self.assertEqual(r.status_code, 404)
+                        self.assertNotIn(draft, r.content.decode())
+                        self.assertNotIn("draft-banner", r.content.decode())
+                        self.assertEqual(robots_metas(r.content.decode()), [NOINDEX_META])
+        self.client.logout()
+        with override_settings(DEBUG=True):                               # local development is no exception
+            self.assertEqual(self.client.get(self.URLS[0], HTTP_HOST=STAGING).status_code, 404)
+        # the same pages without ?draft=1 still work
+        self.assertEqual(self.client.get("/brands/carrier/", HTTP_HOST="opalgalaxy.ae").status_code, 200)
+        self.assertEqual(self.client.get("/brands/carrier/?draft=0", HTTP_HOST="opalgalaxy.ae").status_code, 200)
+
+    def test_draft_for_a_wagtail_user_is_noindex_on_every_host(self):
+        from catalog import preview
+        draft = preview.DEMO[("brand", "carrier")]["intro"]["en"]
+        for user in (self.editor, self.root):
+            self.client.force_login(user)
+            for host in (*LIVE, STAGING):
+                with self.subTest(user=user.username, host=host):
+                    r = self.client.get("/brands/carrier/?draft=1", HTTP_HOST=host)
+                    self.assertContains(r, draft)
+                    self.assertEqual(robots_metas(r.content.decode()), [NOINDEX_META])
+                    self.assertEqual(r["X-Robots-Tag"], "noindex, nofollow")
+                    self.assertEqual(r["Cache-Control"], "private, no-store")
+            # the same user on the same indexable host, without the draft: indexable again
+            r = self.client.get("/brands/carrier/", HTTP_HOST="opalgalaxy.ae")
+            self.assertEqual(robots_metas(r.content.decode()), [INDEX_META])
+            self.assertNotIn("X-Robots-Tag", r.headers)
+            # a page with no draft copy: the normal page, and so indexable
+            r = self.client.get("/brands/midea/?draft=1", HTTP_HOST="opalgalaxy.ae")
+            self.assertNotContains(r, "draft-banner")
+            self.assertEqual(robots_metas(r.content.decode()), [INDEX_META])
+
+    @override_settings(INDEXABLE_HOSTS=AnyHost())
+    def test_admin_previews_are_noindex_even_where_every_host_is_indexable(self):
+        from catalog.models import ProductCategory
+        from core.models import ContentPage, HomePage, ServicePage
+        self.assertEqual(robots_metas(self.client.get("/").content.decode()), [INDEX_META])     # the control
+        previews = [HomePage.objects.get().make_preview_request(),
+                    ServicePage.objects.first().make_preview_request(),
+                    ContentPage.objects.get(slug="about").make_preview_request(),
+                    ProductCategory.objects.get(slug="vrf").make_preview_request(preview_mode="en"),
+                    ProductCategory.objects.get(slug="vrf").make_preview_request(preview_mode="ar")]
+        for response in previews:
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(robots_metas(response.content.decode()), [NOINDEX_META])
+
+
+@override_settings(ALLOWED_HOSTS=[*LIVE, STAGING, "testserver"])
+class SitemapLastmodTests(TestCase):
+    NS = {"s": "http://www.sitemaps.org/schemas/sitemap/0.9"}
+
+    @classmethod
+    def setUpTestData(cls):
+        call_command("seed_site", verbosity=0)
+
+    def lastmods(self):
+        import datetime
+        root = ET.fromstring(self.client.get("/sitemap.xml").content)
+        found = {}
+        for url in root.findall("s:url", self.NS):
+            value = url.find("s:lastmod", self.NS)
+            found[url.find("s:loc", self.NS).text.removeprefix(CANONICAL)] = None if value is None else value.text
+            if value is not None:
+                datetime.date.fromisoformat(value.text)                   # a plain W3C date
+        return found
+
+    def test_lastmod_is_the_real_publication_date_of_each_page(self):
+        import datetime
+        from catalog.models import ProductCategory
+        from core.models import ContentPage, HomePage, ServicePage
+        tz = datetime.timezone.utc
+        HomePage.objects.update(last_published_at=datetime.datetime(2026, 3, 4, 9, 0, tzinfo=tz))
+        ServicePage.objects.filter(slug="maintenance").update(last_published_at=datetime.datetime(2026, 5, 6, 9, 0, tzinfo=tz))
+        ContentPage.objects.filter(slug="about").update(last_published_at=datetime.datetime(2025, 12, 31, 22, 30, tzinfo=tz))
+        ProductCategory.objects.filter(slug="vrf").update(last_published_at=datetime.datetime(2026, 7, 8, 9, 0, tzinfo=tz))
+        found = self.lastmods()
+        self.assertEqual((found["/"], found["/ar/"]), ("2026-03-04", "2026-03-04"))
+        self.assertEqual((found["/maintenance/"], found["/ar/maintenance/"]), ("2026-05-06", "2026-05-06"))
+        self.assertEqual(found["/products/vrf/"], "2026-07-08")
+        self.assertEqual(found["/about/"], "2026-01-01")                  # Dubai time, like every date on the site
+        today = datetime.date.today().isoformat()
+        self.assertNotIn(today, [found[p] for p in ("/", "/maintenance/", "/products/vrf/", "/about/")])
+
+    def test_lastmod_follows_a_new_publication_not_the_calendar(self):
+        import datetime
+        from core.models import ContentPage
+        from django.utils import timezone
+        ContentPage.objects.update(last_published_at=datetime.datetime(2026, 1, 15, 9, 0, tzinfo=datetime.timezone.utc))
+        self.assertEqual(self.lastmods()["/faq/"], "2026-01-15")
+        self.assertEqual(self.lastmods()["/faq/"], "2026-01-15")          # asking again changes nothing
+        page = ContentPage.objects.get(slug="faq")
+        page.save_revision().publish()
+        self.assertEqual(self.lastmods()["/faq/"], timezone.localdate().isoformat())
+        self.assertEqual(self.lastmods()["/contact/"], "2026-01-15")      # other pages keep their own date
+
+    def test_urls_without_a_reliable_date_have_no_lastmod(self):
+        from catalog.models import Brand, ProductCategory
+        from core.models import ContentPage, HomePage
+        from django.utils import timezone
+        ProductCategory.objects.filter(slug="vrf").update(last_published_at=None)
+        ContentPage.objects.filter(slug="privacy").update(last_published_at=None)
+        found = self.lastmods()
+        for brand in Brand.objects.all():                                 # brands record no date at all
+            self.assertIsNone(found[f"/brands/{brand.slug}/"])
+            self.assertIsNone(found[f"/ar/brands/{brand.slug}/"])
+        for path in ("/products/vrf/", "/ar/products/vrf/", "/privacy/", "/ar/privacy/"):
+            self.assertIsNone(found[path])
+        self.assertIsNone(found["/products/wall/"])                      # seeded, never published from the admin
+        self.assertIsNotNone(found["/about/"])
+        ProductCategory.objects.get(slug="wall").save_revision().publish()
+        self.assertEqual(self.lastmods()["/products/wall/"], timezone.localdate().isoformat())
+        HomePage.objects.update(last_published_at=None)
+        self.assertIsNone(self.lastmods()["/"])
+        self.assertIn("/brands/carrier/", found)                          # still listed, only without a date
+
+
 class SettingTests(TestCase):
     def read(self, **env):
         clean = {k: v for k, v in os.environ.items() if k not in ("INDEXABLE_HOSTS", "CANONICAL_BASE_URL", "SITE_NOINDEX")}

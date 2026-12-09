@@ -4,6 +4,7 @@ import uuid
 from django.core.validators import RegexValidator
 from django.db import models
 from django.utils import timezone
+from django.http import Http404
 from django.shortcuts import get_object_or_404
 from modelcluster.fields import ParentalKey
 from wagtail.admin.panels import FieldPanel, FieldRowPanel, InlinePanel, MultiFieldPanel
@@ -342,8 +343,11 @@ class HomePage(RoutablePageMixin, Page):
 
     @staticmethod
     def _draft_context(request, kind, slug):
-        """Draft copy for review: only where a draft exists, only with ?draft=1, only for a reviewer."""
-        if request.GET.get("draft") == "1" and preview.may_preview(request):
+        """Draft copy for review: only where a draft exists, only with ?draft=1, only for a reviewer.
+        Anyone else asking for ?draft=1 gets a 404, the same whether a draft exists or not."""
+        if request.GET.get("draft") == "1":
+            if not preview.may_preview(request):
+                raise Http404
             demo = preview.demo_for(kind, slug, current_lang())
             if demo:
                 return {"draft_mode": True, "demo": demo}

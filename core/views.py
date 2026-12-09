@@ -196,16 +196,18 @@ def robots_txt(request):
 
 
 def sitemap_xml(request):
-    """Every public page in both languages, always under the canonical domain."""
-    base = settings.CANONICAL_BASE_URL
-    paths = ["/"]
-    paths += [f"/products/{c.slug}/" for c in ProductCategory.objects.live()]
-    paths += [f"/brands/{b.slug}/" for b in Brand.objects.all()]
+    """Every public page in both languages, always under the canonical domain.
+
+    Each entry is (path, lastmod). lastmod is the date the page was last published and is left out
+    where no such date is recorded (brands keep none; the home page when it was never published)."""
     home = HomePage.objects.live().first()
+    entries = [("/", home.last_published_at if home else None)]
+    entries += [(f"/products/{c.slug}/", c.last_published_at) for c in ProductCategory.objects.live()]
+    entries += [(f"/brands/{b.slug}/", None) for b in Brand.objects.all()]
     if home:  # every published page under the home page: services, about, FAQ, contact, privacy…
-        paths += [f"/{p.slug}/" for p in home.get_children().live().order_by("path")]
-    return render(request, "sitemap.xml", {"base": base, "paths": paths,
-                                           "today": timezone.localdate()}, content_type="application/xml")
+        entries += [(f"/{p.slug}/", p.last_published_at) for p in home.get_children().live().order_by("path")]
+    return render(request, "sitemap.xml", {"base": settings.CANONICAL_BASE_URL, "entries": entries},
+                  content_type="application/xml")
 
 
 def health(request):
