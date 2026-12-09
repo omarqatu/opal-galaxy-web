@@ -1,9 +1,11 @@
 <?xml version="1.0" encoding="UTF-8"?>
-<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">{% for p in paths %}
-  <url><loc>{{ base }}{{ p }}</loc><lastmod>{{ today|date:"Y-m-d" }}</lastmod>
+<urlset xmlns="http://www.sitemaps.org/schemas/sitemap/0.9" xmlns:xhtml="http://www.w3.org/1999/xhtml">{% for p, lastmod in entries %}
+  <url><loc>{{ base }}{{ p }}</loc>{% if lastmod %}<lastmod>{{ lastmod|date:"Y-m-d" }}</lastmod>{% endif %}
     <xhtml:link rel="alternate" hreflang="en" href="{{ base }}{{ p }}"/>
-    <xhtml:link rel="alternate" hreflang="ar" href="{{ base }}/ar{{ p }}"/></url>
-  <url><loc>{{ base }}/ar{{ p }}</loc><lastmod>{{ today|date:"Y-m-d" }}</lastmod>
+    <xhtml:link rel="alternate" hreflang="ar" href="{{ base }}/ar{{ p }}"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="{{ base }}{{ p }}"/></url>
+  <url><loc>{{ base }}/ar{{ p }}</loc>{% if lastmod %}<lastmod>{{ lastmod|date:"Y-m-d" }}</lastmod>{% endif %}
     <xhtml:link rel="alternate" hreflang="en" href="{{ base }}{{ p }}"/>
-    <xhtml:link rel="alternate" hreflang="ar" href="{{ base }}/ar{{ p }}"/></url>{% endfor %}
+    <xhtml:link rel="alternate" hreflang="ar" href="{{ base }}/ar{{ p }}"/>
+    <xhtml:link rel="alternate" hreflang="x-default" href="{{ base }}{{ p }}"/></url>{% endfor %}
 </urlset>

@@ -1,14 +1,14 @@
-from django.conf import settings
+from core import indexing
 
 
 class RobotsHeaderMiddleware:
-    """Keep preview deployments out of search engines (SITE_NOINDEX=1)."""
+    """Every response from a host that is not in INDEXABLE_HOSTS tells search engines to stay away."""
 
     def __init__(self, get_response):
         self.get_response = get_response
 
     def __call__(self, request):
         response = self.get_response(request)
-        if settings.SITE_NOINDEX:
-            response["X-Robots-Tag"] = "noindex, nofollow"
+        if not indexing.is_indexable(request):
+            response["X-Robots-Tag"] = indexing.NOINDEX
         return response

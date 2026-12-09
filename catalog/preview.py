@@ -45,10 +45,7 @@ def demo_for(kind, slug, lang):
 
 
 def may_preview(request):
-    """Draft copy is for authorised reviewers: a signed-in user who can open the Wagtail admin.
-    In local development (DEBUG) it is open, so designs can be checked without an account."""
-    from django.conf import settings
-    if settings.DEBUG:
-        return True
+    """Draft copy is for authorised reviewers only: a signed-in user who can open the Wagtail admin.
+    There is no exception, not even in local development."""
     user = getattr(request, "user", None)
     return bool(user and user.is_authenticated and user.has_perm("wagtailadmin.access_admin"))

@@ -43,7 +43,7 @@ Confirm the version through Django's own connection (`SELECT version()`), which 
 
 ## Rules
 1. **Tests before every push, on PostgreSQL 17.** Both commands above must pass. Add tests for every new behaviour. The PR description states the PostgreSQL version the tests ran on.
-2. **Never without Omar's explicit approval in the task:** switching the main domain, setting `SITE_NOINDEX=0`, DNS changes, deleting anything, changing the deploy workflow's secrets or triggers.
+2. **Never without Omar's explicit approval in the task:** switching the main domain, setting or changing `INDEXABLE_HOSTS` (what search engines may index), DNS changes, deleting anything, changing the deploy workflow's secrets or triggers.
 3. **Secrets:** never print, log or commit tokens, passwords or `DATABASE_URL` values. There are no secrets in the session and none are needed.
 4. **Migrations** must be safe on existing production data; data migrations get a test.
 5. **Content rules (Opal):** formal Modern Standard Arabic (no colloquial); English is the default language and every text has both; model names, capacities and refrigerants copied exactly as the manufacturer writes them; Carrier = every series on Carrier's official Gulf site, R22 included; Coolex = only catalogues Omar supplies; unconfirmed ranges are marked "confirmed on the quote"; the founder's name never appears on the site.

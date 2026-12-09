@@ -3,6 +3,7 @@ from django.conf import settings
 from wagtail.models import Page
 
 from catalog.models import Brand, ProductCategory
+from . import indexing
 from .i18n import current_lang, lang_url, strip_lang
 
 
@@ -23,8 +24,8 @@ def site_context(request):
         "home_url": lang_url("/", lang),
         "nav_categories": ProductCategory.objects.live().prefetch_related("supplies__brand"),
         "nav_brands": Brand.objects.all(),
-        "site_noindex": settings.SITE_NOINDEX,
-        "site_base_url": settings.SITE_BASE_URL or request.build_absolute_uri("/").rstrip("/"),
+        "site_noindex": not indexing.is_indexable(request) or bool(getattr(request, "is_preview", False)),
+        "site_base_url": settings.CANONICAL_BASE_URL,
         "service_pages": _service_pages(),
         "privacy_url": _page_url("privacy", lang),
         "faq_url": _page_url("faq", lang),
