@@ -1,6 +1,7 @@
 """Opal Galaxy site settings. Everything environment-specific comes from env vars."""
 import ipaddress
 import os
+import re
 import sys
 from pathlib import Path
 import dj_database_url
@@ -29,6 +30,10 @@ INDEXABLE_HOSTS = frozenset(h.strip().lower().rstrip(".") for h in os.environ.ge
                             if h.strip())
 # Canonical, hreflang and sitemap URLs always name the public domain, whichever host served the request.
 CANONICAL_BASE_URL = (os.environ.get("CANONICAL_BASE_URL") or "https://opalgalaxy.ae").rstrip("/")
+# Google tag (Google Analytics 4) measurement ID, e.g. G-XXXXXXXXXX. Unset or malformed: no tag on any page.
+GA_MEASUREMENT_ID = os.environ.get("GA_MEASUREMENT_ID", "").strip()
+if not re.fullmatch(r"G-[A-Z0-9]{4,20}", GA_MEASUREMENT_ID):
+    GA_MEASUREMENT_ID = ""
 # This deployment's own address: links in admin emails and the click log's same-origin check.
 SITE_BASE_URL = os.environ.get("SITE_BASE_URL", "").rstrip("/")
 # Leads are POSTed to n8n, signed with the shared secret (HMAC-SHA256). Both must be set for anything to be sent.

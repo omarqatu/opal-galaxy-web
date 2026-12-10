@@ -26,6 +26,8 @@ def site_context(request):
         "nav_brands": Brand.objects.all(),
         "site_noindex": not indexing.is_indexable(request) or bool(getattr(request, "is_preview", False)),
         "site_base_url": settings.CANONICAL_BASE_URL,
+        # Visits to an admin preview are not visitors: no measurement there.
+        "ga_id": "" if getattr(request, "is_preview", False) else settings.GA_MEASUREMENT_ID,
         "service_pages": _service_pages(),
         "privacy_url": _page_url("privacy", lang),
         "faq_url": _page_url("faq", lang),
