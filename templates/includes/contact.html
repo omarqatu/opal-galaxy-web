@@ -23,7 +23,7 @@
         {% elif brand %}{% translate "Quote for:" %} <b>{{ brand.name }}</b>
         {% elif page_kind == 'service' %}{% translate "Request:" %} <b>{{ page|tr:"title" }}</b>{% endif %}
       </div>
-      {% if lf.status == "ok" %}<div class="notice ok" role="status">{{ t|tr:"quote_success" }}</div>
+      {% if lf.status == "ok" %}<div class="notice ok" role="status"{% if lf.lead_event %} data-lead-event data-page-product="{{ lf.lead_event.page_product }}" data-page-brand="{{ lf.lead_event.page_brand }}" data-language="{{ lf.lead_event.language }}"{% endif %}>{{ t|tr:"quote_success" }}</div>
       {% elif lf.status == "duplicate" %}<div class="notice ok notice--actions" role="status">
         <p>{{ lf.duplicate_message }}</p>
         <div class="notice__actions">

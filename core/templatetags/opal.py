@@ -265,7 +265,7 @@ def lead_state(context):
     defaults of the page (its product or brand selected, contractor, Dubai, supply only)."""
     from django.conf import settings
     from core.forms import message
-    from core.views import LEAD_FLASH
+    from core.views import LEAD_EVENT, LEAD_FLASH
     request = context.get("request")
     category, brand, page = context.get("category"), context.get("brand"), context.get("page")
     values = {"type": "contractor", "emirate": "Dubai", "install": "no", "name": "", "phone": "", "qty": "", "notes": "",
@@ -280,8 +280,13 @@ def lead_state(context):
         if isinstance(flash, dict):
             values.update({k: str(v) for k, v in flash.get("values", {}).items() if k in values})
             errors, invalid = list(flash.get("errors", [])), list(flash.get("invalid", []))
+    lead_event = None
+    if status == "ok" and settings.SESSION_COOKIE_NAME in request.COOKIES:
+        saved = request.session.pop(LEAD_EVENT, None)   # once: reloading the page reports nothing again
+        if isinstance(saved, dict):
+            lead_event = {k: str(saved.get(k, ""))[:120] for k in ("page_product", "page_brand", "language")}
     if status == "limit" and not errors:
         errors = [message("limit")]
     return {"status": status, "errors": errors, "invalid": invalid, "values": values,
-            "duplicate_message": message("duplicate"),
+            "lead_event": lead_event, "duplicate_message": message("duplicate"),
             "turnstile_site_key": "" if settings.TURNSTILE_BYPASS else settings.TURNSTILE_SITE_KEY}

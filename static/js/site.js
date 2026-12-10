@@ -238,6 +238,20 @@
     }
   }
 
+  // Google Analytics events, sent next to the site's own logging and only where the tag is loaded.
+  // They carry nothing the visitor typed: the page's product, brand and language, or the reference code and path.
+  var track = function (name, params) {
+    try { if (typeof window.gtag === 'function') window.gtag('event', name, params); } catch (e) {}
+  };
+  var saved = document.querySelector('[data-lead-event]');   // printed once, after a request was really saved
+  if (saved) {
+    track('generate_lead', {
+      page_product: saved.getAttribute('data-page-product') || '',
+      page_brand: saved.getAttribute('data-page-brand') || '',
+      language: saved.getAttribute('data-language') || ''
+    });
+  }
+
   // WhatsApp and call buttons. The click is logged with a beacon and never waited for: if logging
   // fails, or is blocked, the visitor still reaches WhatsApp or the dialler exactly as fast.
   var logClick = function (channel) {
@@ -263,7 +277,10 @@
       a.href = 'https://wa.me/' + number + '?text=' + encodeURIComponent((a.getAttribute('data-wa-text') || '') + '\n#' + refCode);
       a.target = '_blank';
     }
-    if (e.type !== 'contextmenu') logClick(wa ? 'whatsapp' : 'call');
+    if (e.type !== 'contextmenu') {
+      logClick(wa ? 'whatsapp' : 'call');
+      track(wa ? 'whatsapp_click' : 'call_click', { ref_code: refCode, page_path: location.pathname });
+    }
   };
   ['click', 'auxclick', 'contextmenu'].forEach(function (type) { document.addEventListener(type, onContact, true); });
 
