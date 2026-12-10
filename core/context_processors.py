@@ -7,6 +7,15 @@ from . import indexing
 from .i18n import current_lang, lang_url, strip_lang
 
 
+def _analytics(request):
+    """Google Analytics and Cloudflare Web Analytics: only on an indexable host, and never on an admin
+    preview or a ?draft=1 view. Error pages leave them out in their templates."""
+    on = (indexing.is_indexable(request) and not getattr(request, "is_preview", False)
+          and "draft" not in request.GET)
+    return {"ga_id": settings.GA_MEASUREMENT_ID if on else "",
+            "cf_beacon_token": settings.CF_BEACON_TOKEN if on else ""}
+
+
 def site_context(request):
     if request.path.startswith(("/admin", "/django-admin")):
         return {}
@@ -26,8 +35,7 @@ def site_context(request):
         "nav_brands": Brand.objects.all(),
         "site_noindex": not indexing.is_indexable(request) or bool(getattr(request, "is_preview", False)),
         "site_base_url": settings.CANONICAL_BASE_URL,
-        # Visits to an admin preview are not visitors: no measurement there.
-        "ga_id": "" if getattr(request, "is_preview", False) else settings.GA_MEASUREMENT_ID,
+        **_analytics(request),
         "service_pages": _service_pages(),
         "privacy_url": _page_url("privacy", lang),
         "faq_url": _page_url("faq", lang),

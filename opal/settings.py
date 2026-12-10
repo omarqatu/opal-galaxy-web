@@ -30,10 +30,15 @@ INDEXABLE_HOSTS = frozenset(h.strip().lower().rstrip(".") for h in os.environ.ge
                             if h.strip())
 # Canonical, hreflang and sitemap URLs always name the public domain, whichever host served the request.
 CANONICAL_BASE_URL = (os.environ.get("CANONICAL_BASE_URL") or "https://opalgalaxy.ae").rstrip("/")
-# Google tag (Google Analytics 4) measurement ID, e.g. G-XXXXXXXXXX. Unset or malformed: no tag on any page.
+# Analytics, printed only on public pages of a host in INDEXABLE_HOSTS (see core/context_processors.py).
+# Google Analytics 4 measurement ID, e.g. G-XXXXXXXXXX. Unset or malformed: no tag on any page.
 GA_MEASUREMENT_ID = os.environ.get("GA_MEASUREMENT_ID", "").strip()
 if not re.fullmatch(r"G-[A-Z0-9]{4,20}", GA_MEASUREMENT_ID):
     GA_MEASUREMENT_ID = ""
+# Cloudflare Web Analytics beacon token (32 hex characters). Unset or malformed: no beacon on any page.
+CF_BEACON_TOKEN = os.environ.get("CF_BEACON_TOKEN", "").strip()
+if not re.fullmatch(r"[0-9a-f]{32}", CF_BEACON_TOKEN):
+    CF_BEACON_TOKEN = ""
 # This deployment's own address: links in admin emails and the click log's same-origin check.
 SITE_BASE_URL = os.environ.get("SITE_BASE_URL", "").rstrip("/")
 # Leads are POSTed to n8n, signed with the shared secret (HMAC-SHA256). Both must be set for anything to be sent.

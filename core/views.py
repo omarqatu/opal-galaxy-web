@@ -53,6 +53,7 @@ def page_subject(path):
 
 
 LEAD_FLASH = "lead_form"
+LEAD_EVENT = "lead_event"   # set when a lead was really saved; read once by the page shown next
 _LOCK_IP, _LOCK_PHONE = 1330659657, 1330659664   # advisory lock namespaces of this application
 
 
@@ -120,6 +121,8 @@ def quote_submit(request):
             **form.lead_fields(), **hidden_fields(p), language=lang, page_url=page_url,
             page_product=page_product, page_brand=page_brand, ip=ip, user_agent=user_agent, created_at=now)
         notify_after_commit(lead)
+        # For the analytics event on the page shown next. Only what describes the page: nothing the visitor typed.
+        request.session[LEAD_EVENT] = {"page_product": page_product, "page_brand": page_brand, "language": lang}
     return answer("1")
 
 
