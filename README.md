@@ -25,6 +25,7 @@ English at `/`, Arabic at `/ar/`. Pages: `/`, `/products/<slug>/`, `/brands/<slu
 | `CSRF_TRUSTED_ORIGINS` | yes | `https://<domain>` for each domain (form + admin) |
 | `SITE_BASE_URL` | yes | `https://<domain>` of this deployment: links in admin emails and the click log's same-origin check. No longer used for canonical or sitemap URLs |
 | `INDEXABLE_HOSTS` | — | comma-separated hosts search engines may index, for example `opalgalaxy.ae,www.opalgalaxy.ae`. **Unset: nothing is indexable.** Set only after client approval. See *Search engines* |
+| `GA_MEASUREMENT_ID` | — | Google tag (Google Analytics 4) measurement ID, `G-XXXXXXXXXX`. Unset or malformed: no tag. See *Google tag* |
 | `CANONICAL_BASE_URL` | — | default `https://opalgalaxy.ae`. The domain in every canonical, hreflang and sitemap URL, whichever host served the request |
 | `N8N_LEAD_WEBHOOK_URL` | — | n8n webhook that receives each new lead. Without it (or without the secret) leads are only saved and stay *pending* |
 | `N8N_WEBHOOK_SECRET` | with the URL | shared secret for the `X-Opal-Signature` HMAC. A long random string, the same in n8n |
@@ -61,6 +62,16 @@ Indexing depends on the host of each request (`core/indexing.py`), not on the de
   `noindex, nofollow`, on every host.
 - 404 pages are always `noindex`. `/styleguide/` exists only on hosts that are not indexable.
 - Cloudflare caches per host, so the two answers never mix. Purge the cache after changing `INDEXABLE_HOSTS`.
+
+## Google tag
+With `GA_MEASUREMENT_ID` set, every public page carries Google's standard tag (`gtag.js`) just before
+`</head>`, exactly as Google gives it. Without it no page loads anything from Google.
+
+- The tag is per deployment: a deployment sends visits only if the variable is set in its Coolify environment.
+- Not tagged: the Wagtail admin, admin previews, draft copy (`?draft=1`) and the plain 500 page.
+- The tag sets Google Analytics cookies and sends the visitor's page views to Google. The privacy policy
+  (Opal's text) should say so.
+- Purge the Cloudflare cache after setting or changing the variable.
 
 ## Quote form and leads
 One form (`templates/includes/contact.html`, form class `core/forms.py: LeadForm`) on every page that shows it;

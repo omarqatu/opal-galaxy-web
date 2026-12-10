@@ -22,7 +22,16 @@
 <link rel="stylesheet" href="{% static 'css/site.css' %}">
 <link rel="stylesheet" href="{% static 'css/additions.css' %}">
 <link rel="stylesheet" href="{% static 'css/components.css' %}">
-{% block head_extra %}{% endblock %}</head>
+{% block head_extra %}{% endblock %}
+{% if ga_id and not draft_mode %}<!-- Google tag (gtag.js) -->
+<script async src="https://www.googletagmanager.com/gtag/js?id={{ ga_id }}"></script>
+<script>
+  window.dataLayer = window.dataLayer || [];
+  function gtag(){dataLayer.push(arguments);}
+  gtag('js', new Date());
+  gtag('config', '{{ ga_id }}');
+</script>
+{% endif %}</head>
 <body{% if contact.whatsapp_on %} data-wa-number="{{ contact.whatsapp_number }}"{% endif %}>
 {% with s=settings.core.CompanySettings t=settings.core.SiteCopy %}
 <a class="skip" href="#app">{% translate "Skip to content" %}</a>
