@@ -1,0 +1,8 @@
+# Benchmark harness only. NEVER merge into the project's requirements.txt:
+# none of this ships in the production image.
+Pillow>=11,<14
+numpy>=2,<3
+# Gemini provider (only needed once paid execution is approved):
+# google-genai>=1.0,<2
+# Optional local/hybrid detector (Tier C comparison):
+# opencv-python-headless>=4.10,<5

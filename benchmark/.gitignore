@@ -1,0 +1,5 @@
+# Evaluation imagery and run outputs never enter the repository.
+datasets/
+runs/
+*.key
+.env
