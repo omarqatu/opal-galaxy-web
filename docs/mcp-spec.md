@@ -4,7 +4,9 @@ A remote MCP server built into the Wagtail site. It lets someone ask Claude or C
 photograph upload for the field gallery, then hands them a link to do the parts that need a person:
 confirming the privacy notice, and approving what gets published.
 
-Endpoint: `https://new.opal-galaxy.com/mcp` (staging).
+Endpoint: `https://opalgalaxy.ae/mcp`.
+
+**There is no staging environment.** `opalgalaxy.ae` is the live, indexed site; `opalgalaxy.ae` redirects to it. See `docs/staging-readiness.md` §0.
 
 ## What it is, in one paragraph
 
@@ -103,7 +105,7 @@ The person looks at each photograph and approves. Only then does it reach the ga
 ## Connecting Claude
 
 1. Settings → Connectors → **Add custom connector**.
-2. URL: `https://new.opal-galaxy.com/mcp` — the endpoint itself, with the path.
+2. URL: `https://opalgalaxy.ae/mcp` — the endpoint itself, with the path.
 3. Sign-in method: **OAuth**. Client registration: **Automatic registration (DCR)**, which this
    server supports.
 4. Sign in with the Wagtail account that should be used, and approve on the consent page.
@@ -140,11 +142,11 @@ registration should use DCR rather than a hand-registered client.
 ## Configuration
 
 ```bash
-SITE_BASE_URL=https://new.opal-galaxy.com   # the OAuth issuer; must be exact, no trailing slash
+SITE_BASE_URL=https://opalgalaxy.ae   # the OAuth issuer; must be exact, no trailing slash
 ```
 
 `SITE_BASE_URL` is the issuer identifier **and** the base of the canonical resource
-`https://new.opal-galaxy.com/mcp`. It must match what clients reach, exactly, or discovery fails:
+`https://opalgalaxy.ae/mcp`. It must match what clients reach, exactly, or discovery fails:
 the `issuer` in the metadata has to be identical to the URL the metadata was fetched from.
 
 For the AI metadata settings, see `docs/photo-batches.md` and `.env.example`.
@@ -163,9 +165,9 @@ Both are safe to run at any time, alongside the site and alongside each other.
 After deploying, check in order:
 
 ```bash
-curl -s https://new.opal-galaxy.com/.well-known/oauth-protected-resource
-curl -s https://new.opal-galaxy.com/.well-known/oauth-authorization-server
-curl -si -X POST https://new.opal-galaxy.com/mcp \
+curl -s https://opalgalaxy.ae/.well-known/oauth-protected-resource
+curl -s https://opalgalaxy.ae/.well-known/oauth-authorization-server
+curl -si -X POST https://opalgalaxy.ae/mcp \
   -H 'Content-Type: application/json' \
   -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | head -20
 ```

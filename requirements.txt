@@ -8,3 +8,6 @@ psycopg[binary]>=3.2,<3.3
 # Pinned exactly, not to a range: each release carries new numbering-plan data, so moving to one is
 # a deliberate change that the tests should see. 9.0.45 is from 4 December 2026.
 phonenumbers==9.0.45
+# Gemini, for the field gallery's suggested metadata. Only imported when OPAL_AI_PROVIDER is
+# "gemini"; the default mock provider needs nothing. Pinned exactly: 3.7.0 is from 2 December 2026.
+google-genai==3.7.0

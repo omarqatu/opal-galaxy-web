@@ -12,7 +12,9 @@ from sitemcp.models import PhotoBatch, PhotoBatchItem
 from sitemcp.oauth import AccessToken, OAuthClient
 from sitemcp.tests.test_batches import BatchTestCase
 
-BASE = "https://new.opal-galaxy.com"
+#: An arbitrary issuer for these tests, fed to override_settings. Not a claim
+#: about where the site is deployed -- see docs/staging-readiness.md.
+BASE = "https://mcp-tests.example"
 
 
 @override_settings(SITE_BASE_URL=BASE, ALLOWED_HOSTS=["*"])

@@ -15,7 +15,9 @@ from sitemcp import oauth
 from sitemcp.oauth import AccessToken, AuthorizationCode, OAuthClient
 from sitemcp.tests.test_batches import BatchTestCase
 
-BASE = "https://new.opal-galaxy.com"
+#: An arbitrary issuer for these tests, fed to override_settings. Not a claim
+#: about where the site is deployed -- see docs/staging-readiness.md.
+BASE = "https://mcp-tests.example"
 
 
 def verifier_and_challenge() -> tuple[str, str]:
@@ -74,11 +76,14 @@ class ResourceMatchingTests(TestCase):
 
     def test_a_trailing_slash_and_host_case_do_not_change_the_meaning(self):
         self.assertTrue(oauth.resource_matches(f"{BASE}/mcp/"))
-        self.assertTrue(oauth.resource_matches(f"{BASE}/mcp".replace("new.", "NEW.")))
+        shouted = BASE.replace("mcp-tests", "MCP-TESTS")
+        self.assertNotEqual(shouted, BASE)          # or this asserts nothing
+        self.assertTrue(oauth.resource_matches(f"{shouted}/mcp"))
 
     def test_another_server_never_matches(self):
         for other in ("https://evil.example.com/mcp", f"{BASE}/mcp/../other",
-                      "http://new.opal-galaxy.com/mcp", f"{BASE}/other", "", f"{BASE}/mcp#x"):
+                      "http://mcp-tests.example/mcp",          # http, not https
+                      f"{BASE}/other", "", f"{BASE}/mcp#x"):
             self.assertFalse(oauth.resource_matches(other), other)
 
 

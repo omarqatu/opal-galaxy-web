@@ -12,8 +12,13 @@ half-finished state. A failed item records why and can be retried from the revie
 """
 from django.core.management.base import BaseCommand
 from django.db import transaction
+from django.db.models import Sum
 
-from sitemcp.ai import ProviderError, describe_item, get_provider
+# Imported as a module, not as names. `from ... import get_provider` binds this module's own
+# reference at import time, which makes the provider impossible to substitute afterwards --
+# and makes a test that patches it pass or fail depending on import order.
+from sitemcp import ai
+from sitemcp.ai import ProviderError
 from sitemcp.models import PhotoBatch, PhotoBatchItem
 
 #: After this many failures an item stops being retried automatically. A person can still retry it.
@@ -30,7 +35,7 @@ class Command(BaseCommand):
 
     def handle(self, *args, **options):
         try:
-            provider = get_provider()
+            provider = ai.get_provider()
         except ProviderError as problem:
             self.stdout.write(f"No usable AI provider: {problem}")
             return
@@ -52,7 +57,13 @@ class Command(BaseCommand):
                             .values_list("batch_id", flat=True)):
             PhotoBatch.objects.get(pk=batch_id).refresh_status()
 
-        self.stdout.write(f"{described} described, {failed} failed, provider {provider.name}.")
+        spent = (PhotoBatchItem.objects.filter(pk__in=ids)
+                 .aggregate(cost=Sum("ai_cost_usd"))["cost"])
+        summary = f"{described} described, {failed} failed, provider {provider.name}."
+        if provider.bills:
+            summary += (f" Spend on this run: ${spent:.4f}." if spent is not None
+                        else " Spend on this run: not priced for this model.")
+        self.stdout.write(summary)
 
     def _describe_one(self, item_id) -> str:
         with transaction.atomic():
@@ -71,15 +82,20 @@ class Command(BaseCommand):
             try:
                 if not item.path.exists():
                     raise ProviderError("the uploaded file is no longer in private storage")
-                describe_item(item)
+                ai.describe_item(item)
                 item.status = PhotoBatchItem.READY
                 item.error = ""
                 item.save()
                 return "ready"
             except ProviderError as problem:
-                # A description failure is not a photograph failure: the file stays, the person can
-                # write the text by hand, and the item is still publishable.
+                # A description failure is not a photograph failure: the file stays, the person
+                # writes the text by hand, and the item becomes publishable once they do.
+                #
+                # A call that reached the provider and then returned something unusable was still
+                # billed, so its usage is recorded here too. A spend report that counted only
+                # successful calls would understate the bill, which is the opposite of useful.
+                item.record_ai_usage(getattr(problem, "usage", None) or {})
                 item.status = PhotoBatchItem.FAILED
                 item.error = str(problem)[:300]
-                item.save(update_fields=["status", "error", "attempts", "updated"])
+                item.save()
                 return "failed"
