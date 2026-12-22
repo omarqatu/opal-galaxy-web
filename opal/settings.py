@@ -162,6 +162,13 @@ OPAL_AI_MODEL = os.environ.get("OPAL_AI_MODEL", "")
 # Sending Opal's photographs to a third party needs Opal's written approval. Until this is on, the
 # Gemini provider refuses to run; it is deliberately not something a default can turn on.
 OPAL_AI_EXTERNAL_PROCESSING = env_bool("OPAL_AI_EXTERNAL_PROCESSING", False)
+# How long one Gemini call may take, and how many times a photograph is retried. Retries are
+# bounded on purpose: a photograph that will not describe on the third try is one for a person to
+# describe, not one to keep paying for.
+OPAL_AI_TIMEOUT_SECONDS = int(os.environ.get("OPAL_AI_TIMEOUT_SECONDS", "60"))
+OPAL_AI_ATTEMPTS = int(os.environ.get("OPAL_AI_ATTEMPTS", "3"))
+# Caps the answer's length, which caps what one call can cost.
+OPAL_AI_MAX_OUTPUT_TOKENS = int(os.environ.get("OPAL_AI_MAX_OUTPUT_TOKENS", "1024"))
 DATA_UPLOAD_MAX_NUMBER_FIELDS = 10000
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

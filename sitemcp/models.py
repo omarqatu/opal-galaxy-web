@@ -264,6 +264,18 @@ class PhotoBatchItem(models.Model):
     #: this is set: a suggestion is worth less than the sentence someone typed.
     human_edited_at = models.DateTimeField(null=True, blank=True, editable=False)
 
+    # What the AI call cost, recorded per photograph so a month's spend can be answered from the
+    # database rather than from a provider dashboard nobody has open. Written for failed calls
+    # too: the money went out whether or not an answer came back.
+    ai_model = models.CharField(max_length=60, blank=True, editable=False)
+    ai_tokens_in = models.PositiveIntegerField(default=0, editable=False)
+    ai_tokens_out = models.PositiveIntegerField(default=0, editable=False)
+    ai_cost_usd = models.DecimalField(max_digits=10, decimal_places=6, null=True, blank=True,
+                                      editable=False,
+                                      help_text="Null when the model's price is not recorded")
+    ai_seconds = models.FloatField(default=0.0, editable=False)
+    ai_calls = models.PositiveSmallIntegerField(default=0, editable=False)
+
     published_photo = models.ForeignKey("core.FieldPhoto", null=True, blank=True,
                                         on_delete=models.SET_NULL, related_name="+", editable=False)
     reviewed_at = models.DateTimeField(null=True, blank=True, editable=False)
@@ -389,6 +401,20 @@ class PhotoBatchItem(models.Model):
     def is_publishable(self) -> tuple[bool, str]:
         blockers = self.publication_blockers()
         return (not blockers), (" ".join(blockers) if blockers else "")
+
+    def record_ai_usage(self, usage: dict) -> None:
+        """Add one call's tokens and cost. Cumulative: a retried photograph cost both attempts."""
+        if not usage:
+            return
+        from decimal import Decimal
+        self.ai_model = (usage.get("model") or self.ai_model)[:60]
+        self.ai_tokens_in += int(usage.get("tokens_in") or 0)
+        self.ai_tokens_out += int(usage.get("tokens_out") or 0)
+        self.ai_seconds = round(self.ai_seconds + float(usage.get("seconds") or 0.0), 3)
+        self.ai_calls += 1
+        cost = usage.get("cost_usd")
+        if cost is not None:
+            self.ai_cost_usd = (self.ai_cost_usd or Decimal("0")) + Decimal(str(cost))
 
     def mark_human_edited(self) -> None:
         """A person has written this text. Background processing leaves it alone from now on."""

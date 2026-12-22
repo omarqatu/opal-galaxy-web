@@ -45,8 +45,8 @@ class ProviderSelectionTests(TestCase):
         self.assertIn("untrusted data", ai.PROMPT.lower())
 
     def test_the_prompt_asks_for_formal_arabic(self):
-        self.assertIn("Modern Standard Arabic", ai.PROMPT)
-        self.assertIn("no\n  colloquial", ai.PROMPT.replace("--", "-"))
+        self.assertIn("formal Modern Standard Arabic", ai.PROMPT)
+        self.assertIn("No colloquial or Gulf dialect", ai.PROMPT)
 
 
 class SuggestionParsingTests(TestCase):
