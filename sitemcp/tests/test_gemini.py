@@ -48,10 +48,16 @@ class FakeUsage:
         self.thoughts_token_count = thinking
 
 
+#: Distinguishes "use the default usage" from "this response reported no usage at all" --
+#: None cannot do both, and conflating them is what let three tests pass without testing
+#: the unknown-usage path.
+DEFAULT_USAGE = object()
+
+
 class FakeResponse:
-    def __init__(self, payload, usage=None):
+    def __init__(self, payload, usage=DEFAULT_USAGE):
         self.text = payload if isinstance(payload, str) else json.dumps(payload)
-        self.usage_metadata = usage if usage is not None else FakeUsage()
+        self.usage_metadata = FakeUsage() if usage is DEFAULT_USAGE else usage
 
 
 class FakeModels:
@@ -484,3 +490,124 @@ class NoNetworkTests(TestCase):
                         side_effect=AssertionError("a test tried to open a socket")):
             suggestion = ai.MockProvider().describe(path, categories=CATEGORIES)
         self.assertTrue(suggestion.placeholder)
+
+
+@override_settings(**ENABLED)
+class UsageAcrossRetriesTests(BatchTestCase):
+    """Every attempt that reaches Gemini is billed. A total that counts only the attempt which
+    happened to succeed understates the bill in the direction that flatters us."""
+
+    def setUp(self):
+        super().setUp()
+        self.batch.confirm_privacy(self.uploader)
+        self.item = self.add_item(status=PhotoBatchItem.PENDING)
+
+    def test_a_billed_failure_followed_by_a_success_counts_both(self):
+        provider, client = provider_with([
+            FakeResponse("not json", FakeUsage(tokens_in=1000, tokens_out=40)),
+            FakeResponse(GOOD_ANSWER, FakeUsage(tokens_in=1000, tokens_out=200)),
+        ], attempts=3)
+        usage = provider.describe(self.item.path, categories=CATEGORIES).usage
+        self.assertEqual(len(client.models.calls), 2)
+        self.assertEqual(usage["calls"], 2)
+        self.assertEqual(usage["tokens_in"], 2000)
+        self.assertEqual(usage["tokens_out"], 240)
+
+    def test_an_answer_rejected_by_validation_is_still_counted(self):
+        """The schema binds the shape; this is the content being unusable -- billed all the same."""
+        provider, _client = provider_with([
+            FakeResponse({"title_en": "", "title_ar": "", "alt_en": "", "alt_ar": ""},
+                         FakeUsage(tokens_in=900, tokens_out=20)),
+            FakeResponse(GOOD_ANSWER, FakeUsage(tokens_in=1000, tokens_out=150)),
+        ], attempts=3)
+        usage = provider.describe(self.item.path, categories=CATEGORIES).usage
+        self.assertEqual(usage["calls"], 2)
+        self.assertEqual(usage["tokens_in"], 1900)
+
+    def test_usage_survives_on_the_failure_path_too(self):
+        provider, _client = provider_with(
+            [FakeResponse("not json", FakeUsage(tokens_in=500, tokens_out=10))] * 2, attempts=2)
+        with self.assertRaises(ai.ProviderError) as refusal:
+            provider.describe(self.item.path, categories=CATEGORIES)
+        usage = refusal.exception.usage
+        self.assertEqual(usage["calls"], 2)
+        self.assertEqual(usage["tokens_in"], 1000)
+        self.assertGreater(usage["cost_usd"], 0)
+
+    def test_every_billed_attempt_reaches_the_photograph_record(self):
+        provider, _client = provider_with([
+            FakeResponse("not json", FakeUsage(tokens_in=1000, tokens_out=40)),
+            FakeResponse(GOOD_ANSWER, FakeUsage(tokens_in=1000, tokens_out=200)),
+        ], attempts=3)
+        with mock.patch.object(ai, "get_provider", return_value=provider):
+            ai.describe_item(self.item)
+        self.item.save()
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.ai_calls, 2)
+        self.assertEqual(self.item.ai_tokens_in, 2000)
+        self.assertTrue(self.item.ai_cost_is_complete)
+
+    # -- unknown is not zero ---------------------------------------------
+    def test_a_call_with_no_usage_metadata_is_unknown_not_zero(self):
+        provider, _client = provider_with([FakeResponse(GOOD_ANSWER, usage=None)])
+        usage = provider.describe(self.item.path, categories=CATEGORIES).usage
+        self.assertEqual(usage["calls"], 1)
+        self.assertEqual(usage["calls_without_usage"], 1)
+        self.assertTrue(usage["partial"])
+        self.assertFalse(usage["complete"])
+
+    def test_an_exception_before_any_response_is_unknown_not_zero(self):
+        provider, _client = provider_with([TimeoutError("deadline")] * 2, attempts=2)
+        with mock.patch("time.sleep"):
+            with self.assertRaises(ai.ProviderError) as refusal:
+                provider.describe(self.item.path, categories=CATEGORIES)
+        usage = refusal.exception.usage
+        self.assertEqual(usage["calls"], 2)
+        self.assertEqual(usage["calls_without_usage"], 2)
+        self.assertTrue(usage["partial"])
+
+    def test_a_mix_of_known_and_unknown_is_marked_as_a_floor(self):
+        provider, _client = provider_with([
+            FakeResponse("not json", usage=None),
+            FakeResponse(GOOD_ANSWER, FakeUsage(tokens_in=1000, tokens_out=100)),
+        ], attempts=3)
+        usage = provider.describe(self.item.path, categories=CATEGORIES).usage
+        self.assertEqual(usage["tokens_in"], 1000)
+        self.assertEqual(usage["calls_without_usage"], 1)
+        self.assertTrue(usage["partial"])
+
+    def test_the_record_remembers_that_the_cost_is_only_a_floor(self):
+        provider, _client = provider_with([
+            FakeResponse("not json", usage=None),
+            FakeResponse(GOOD_ANSWER, FakeUsage(tokens_in=1000, tokens_out=100)),
+        ], attempts=3)
+        with mock.patch.object(ai, "get_provider", return_value=provider):
+            ai.describe_item(self.item)
+        self.item.save()
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.ai_calls_without_usage, 1)
+        self.assertFalse(self.item.ai_cost_is_complete)
+
+    def test_the_report_says_when_the_figures_are_a_floor(self):
+        from io import StringIO
+        from django.core.management import call_command
+        self.item.record_ai_usage({"model": "gemini-3.1-flash-lite", "tokens_in": 1000,
+                                   "tokens_out": 100, "cost_usd": 0.0004, "seconds": 2.0,
+                                   "calls": 2, "calls_without_usage": 1})
+        self.item.save()
+        out = StringIO()
+        call_command("report_ai_usage", stdout=out)
+        printed = out.getvalue()
+        self.assertIn("at least $", printed)
+        self.assertIn("reported no usage", printed)
+
+    def test_a_complete_run_is_not_marked_as_a_floor(self):
+        from io import StringIO
+        from django.core.management import call_command
+        self.item.record_ai_usage({"model": "gemini-3.1-flash-lite", "tokens_in": 1000,
+                                   "tokens_out": 100, "cost_usd": 0.0004, "seconds": 2.0,
+                                   "calls": 1, "calls_without_usage": 0})
+        self.item.save()
+        out = StringIO()
+        call_command("report_ai_usage", stdout=out)
+        self.assertNotIn("at least $", out.getvalue())

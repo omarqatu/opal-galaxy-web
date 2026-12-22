@@ -247,7 +247,12 @@ class GeminiProvider:
             http_options=types.HttpOptions(timeout=self.timeout_seconds * 1000))
 
         client = self._client()
+        # Every attempt that reaches Gemini is billed, whether or not its answer was usable. The
+        # total is carried through the loop so a first attempt that returned broken JSON, or an
+        # answer the validation rejected, is still counted when a later attempt succeeds.
+        totals = _new_totals(self.model)
         last = None
+
         for attempt in range(1, self.attempts + 1):
             started = time.monotonic()
             try:
@@ -257,29 +262,45 @@ class GeminiProvider:
                               PROMPT.format(categories=listing)],
                     config=config)
             except Exception as problem:                  # the SDK raises many types
+                # Nothing came back, so nothing is known about what it cost. That is not the same
+                # as it costing nothing, and the totals record the difference.
+                _accumulate(totals, _unreported(self.model, time.monotonic() - started))
                 last = ProviderError(f"{type(problem).__name__}: {problem}")
+                last.usage = _finish(totals)
                 if attempt < self.attempts and _worth_retrying(problem):
                     time.sleep(min(2 ** attempt, 8))
                     continue
                 raise last from None
 
-            usage = _usage_from(response, self.model, time.monotonic() - started)
+            _accumulate(totals, _usage_from(response, self.model, time.monotonic() - started))
+
             try:
                 payload = json.loads(response.text or "")
             except (json.JSONDecodeError, TypeError) as problem:
-                # Billed, and useless. Record the spend anyway: the money went out whether or not
-                # the answer came back, and a usage report that hides failed calls understates it.
                 last = ProviderError(f"the response was not JSON: {problem}")
-                last.usage = usage
+                last.usage = _finish(totals)
                 if attempt < self.attempts:
                     continue
                 raise last from None
 
-            suggestion = _from_payload(payload, categories, self.name)
-            suggestion.usage = usage
+            try:
+                suggestion = _from_payload(payload, categories, self.name)
+            except ProviderError as problem:
+                # The schema binds the shape; this is the content being unusable. Billed all the
+                # same, so it is counted and may be retried like any other bad answer.
+                problem.usage = _finish(totals)
+                last = problem
+                if attempt < self.attempts:
+                    continue
+                raise
+
+            suggestion.usage = _finish(totals)
             return suggestion
 
-        raise last or ProviderError("no attempt produced a usable answer")
+        if last is not None:
+            last.usage = _finish(totals)
+            raise last
+        raise ProviderError("no attempt produced a usable answer")
 
 
 def _worth_retrying(problem) -> bool:
@@ -295,26 +316,71 @@ def _worth_retrying(problem) -> bool:
                 "rate", "429", "500", "502", "503", "504", "connection"))
 
 
+def _new_totals(model: str) -> dict:
+    return {"model": model, "tokens_in": 0, "tokens_out": 0, "thinking_tokens": 0,
+            "seconds": 0.0, "calls": 0, "calls_without_usage": 0}
+
+
+def _unreported(model: str, seconds: float) -> dict:
+    """A call whose cost is unknown -- it never returned usage metadata to read."""
+    return {"model": model, "tokens_in": None, "tokens_out": None, "thinking_tokens": None,
+            "seconds": round(seconds, 3), "reported": False}
+
+
 def _usage_from(response, model: str, seconds: float) -> dict:
-    """Token counts and cost for one call, as far as the response reports them."""
+    """Token counts for one call, as far as the response reports them.
+
+    Absent counts are None, not zero. "We do not know what this cost" and "this cost nothing" are
+    different statements, and a report that renders the first as the second is wrong in the
+    direction that flatters us.
+    """
     meta = getattr(response, "usage_metadata", None)
-    tokens_in = getattr(meta, "prompt_token_count", None) or 0
-    tokens_out = getattr(meta, "candidates_token_count", None) or 0
-    thinking = getattr(meta, "thoughts_token_count", None) or 0
-    # Thinking tokens are billed as output, so they belong in the output count, not beside it.
-    tokens_out += thinking
+    tokens_in = getattr(meta, "prompt_token_count", None)
+    tokens_out = getattr(meta, "candidates_token_count", None)
+    thinking = getattr(meta, "thoughts_token_count", None)
+    if tokens_in is None and tokens_out is None:
+        return _unreported(model, seconds)
+    thinking = int(thinking or 0)
     return {
         "model": model,
-        "tokens_in": int(tokens_in),
-        "tokens_out": int(tokens_out),
-        "thinking_tokens": int(thinking),
-        "cost_usd": estimate_cost(model, int(tokens_in), int(tokens_out)),
+        "tokens_in": int(tokens_in or 0),
+        # Thinking tokens are billed as output, so they belong in the output count.
+        "tokens_out": int(tokens_out or 0) + thinking,
+        "thinking_tokens": thinking,
         "seconds": round(seconds, 3),
+        "reported": True,
     }
 
 
+def _accumulate(totals: dict, usage: dict) -> dict:
+    totals["calls"] += 1
+    totals["seconds"] = round(totals["seconds"] + (usage.get("seconds") or 0.0), 3)
+    if not usage.get("reported"):
+        totals["calls_without_usage"] += 1
+        return totals
+    totals["tokens_in"] += usage["tokens_in"]
+    totals["tokens_out"] += usage["tokens_out"]
+    totals["thinking_tokens"] += usage["thinking_tokens"]
+    return totals
+
+
+def _finish(totals: dict) -> dict:
+    """The run's total, with its cost and whether that total is the whole story."""
+    complete = totals["calls_without_usage"] == 0 and totals["calls"] > 0
+    cost = estimate_cost(totals["model"], totals["tokens_in"], totals["tokens_out"])
+    return {**totals, "cost_usd": cost, "complete": complete,
+            # True when at least one call's cost could not be read: the figures are a floor,
+            # not a total.
+            "partial": totals["calls_without_usage"] > 0}
+
+
 def _from_payload(payload, categories, source: str) -> Suggestion:
-    """Turn a provider's answer into a Suggestion, trusting none of its shape."""
+    """Turn a provider's answer into a Suggestion, trusting none of its shape.
+
+    The response schema binds the shape of what comes back and nothing about what is in it, so
+    everything is still checked here: a field that is not text is dropped rather than coerced,
+    and a category that does not exist is discarded rather than created.
+    """
     if not isinstance(payload, dict):
         raise ProviderError("the provider did not return a JSON object")
 

@@ -37,7 +37,8 @@ class Command(BaseCommand):
 
         totals = items.aggregate(photographs=Count("pk"), calls=Sum("ai_calls"),
                                  tokens_in=Sum("ai_tokens_in"), tokens_out=Sum("ai_tokens_out"),
-                                 cost=Sum("ai_cost_usd"), seconds=Sum("ai_seconds"))
+                                 cost=Sum("ai_cost_usd"), seconds=Sum("ai_seconds"),
+                                 blind=Sum("ai_calls_without_usage"))
         if not totals["photographs"]:
             self.stdout.write("No AI calls recorded for that selection.")
             return
@@ -47,12 +48,18 @@ class Command(BaseCommand):
         self.stdout.write(f"tokens in / out       : {totals['tokens_in']:,} / "
                           f"{totals['tokens_out']:,}")
         self.stdout.write(f"time spent waiting    : {totals['seconds']:.1f}s")
+        blind = totals["blind"] or 0
+        floor = "at least " if blind else ""
         if totals["cost"] is None:
             self.stdout.write("cost                  : not priced for these models")
         else:
-            self.stdout.write(f"cost                  : ${totals['cost']:.4f}")
+            self.stdout.write(f"cost                  : {floor}${totals['cost']:.4f}")
             per = totals["cost"] / totals["photographs"]
-            self.stdout.write(f"cost per photograph   : ${per:.4f}")
+            self.stdout.write(f"cost per photograph   : {floor}${per:.4f}")
+        if blind:
+            self.stdout.write(
+                f"\n{blind} call(s) reported no usage, so their cost could not be read. "
+                "The figures above are a floor, not a total.")
 
         self.stdout.write("\nby model:")
         for row in (items.values("ai_model")
