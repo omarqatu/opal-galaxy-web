@@ -284,6 +284,135 @@
   };
   ['click', 'auxclick', 'contextmenu'].forEach(function (type) { document.addEventListener(type, onContact, true); });
 
+  // Brand video on the home page. Nothing is downloaded until the visitor presses play: the file
+  // addresses sit in a JSON block, and a <source> is built at that moment and taken away again when
+  // the window closes. Without JavaScript the poster stays a plain link to the file.
+  var videoData = document.getElementById('brand-video-data');
+  var videoBox = document.getElementById('brand-video-dialog');
+  var videoOpener = document.querySelector('[data-video-open]');
+  if (videoData && videoBox && videoOpener && typeof videoBox.showModal === 'function') {
+    var cfg = {};
+    try { cfg = JSON.parse(videoData.textContent) || {}; } catch (e) { cfg = {}; }
+    var player = videoBox.querySelector('[data-video-player]');
+    var note = videoBox.querySelector('[data-video-note]');
+    var retry = videoBox.querySelector('[data-video-retry]');
+    var badge = document.querySelector('[data-video-badge]');
+    var phone = window.matchMedia(cfg.mobileQuery || '(max-width: 640px) and (orientation: portrait)');
+    var variant = null, pageY = 0, marks = {}, open = false;
+
+    // A phone held upright gets the portrait cut when there is one; everything else, and a missing
+    // file on either side, falls back to whichever cut exists.
+    var choose = function () {
+      if (phone.matches && cfg.portrait) return cfg.portrait;
+      return cfg.landscape || cfg.portrait || null;
+    };
+    // The badge follows the file that would actually play — but never changes under an open player,
+    // so turning the phone mid-video leaves the picture and the badge alone.
+    var syncBadge = function () {
+      var next = choose();
+      if (open || !badge || !next) return;
+      badge.textContent = next.badge || '';
+      badge.hidden = !next.badge;
+    };
+    if (phone.addEventListener) phone.addEventListener('change', syncBadge);
+    else if (phone.addListener) phone.addListener(syncBadge);
+    syncBadge();
+
+    var event = function (name, extra) {
+      var params = {
+        language: document.documentElement.lang || '',
+        page_path: location.pathname,
+        video_variant: variant ? (variant.portrait ? 'portrait' : 'landscape') : '',
+        video_duration: variant ? variant.seconds : 0,
+        playback_position: player && player.currentTime ? Math.round(player.currentTime) : 0
+      };
+      if (extra) { for (var key in extra) { if (Object.prototype.hasOwnProperty.call(extra, key)) params[key] = extra[key]; } }
+      track(name, params);
+    };
+    var say = function (text) { note.textContent = text || ''; note.hidden = !text; };
+    var failed = function () {
+      say(videoBox.getAttribute('data-msg-error'));
+      retry.hidden = false;
+      event('brand_video_error');
+    };
+    var strip = function () {
+      while (player.firstChild) player.removeChild(player.firstChild);
+      player.removeAttribute('src');
+      player.load();                       // lets go of the file the browser was holding
+    };
+    var build = function (chosen) {
+      strip();
+      var source = document.createElement('source');
+      source.src = chosen.src;
+      source.type = chosen.type || 'video/mp4';
+      source.addEventListener('error', failed);
+      player.appendChild(source);
+      (chosen.tracks || []).forEach(function (t) {
+        var track_ = document.createElement('track');
+        track_.kind = t.kind; track_.src = t.src; track_.srclang = t.srclang; track_.label = t.label;
+        if (t['default']) track_.setAttribute('default', '');
+        player.appendChild(track_);
+      });
+      player.load();
+    };
+    var start = function () {
+      say(videoBox.getAttribute('data-msg-loading'));
+      retry.hidden = true;
+      build(variant);
+      var started = player.play();
+      // A refused play() is not an error: the controls are there and the visitor can press play.
+      if (started && typeof started['catch'] === 'function') started['catch'](function () { say(''); });
+    };
+    var show = function () {
+      variant = choose();
+      if (!variant) return;
+      marks = {}; open = true; pageY = window.pageYOffset || document.documentElement.scrollTop || 0;
+      document.documentElement.classList.add('vmodal-open');
+      videoBox.showModal();
+      start();
+      event('brand_video_play');
+    };
+
+    videoOpener.setAttribute('role', 'button');     // it opens a window, so it is announced as a button
+    videoOpener.addEventListener('click', function (e) { e.preventDefault(); show(); });
+    videoOpener.addEventListener('keydown', function (e) {
+      if (e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); show(); }
+    });
+    retry.addEventListener('click', start);
+    videoBox.addEventListener('click', function (e) {
+      if (e.target.closest('[data-video-close]') || e.target === videoBox) videoBox.close();
+    });
+    // Escape and the close button both end here, so everything is put back in one place.
+    videoBox.addEventListener('close', function () {
+      event('brand_video_close');
+      player.pause(); strip();
+      open = false;
+      document.documentElement.classList.remove('vmodal-open');
+      say(''); retry.hidden = true;
+      window.scrollTo(0, pageY);
+      videoOpener.focus();
+      syncBadge();
+    });
+    ['playing', 'loadeddata'].forEach(function (name) {
+      player.addEventListener(name, function () { say(''); retry.hidden = true; });
+    });
+    player.addEventListener('error', failed);
+    player.addEventListener('timeupdate', function () {
+      if (!player.duration || !isFinite(player.duration)) return;
+      var percent = (player.currentTime / player.duration) * 100;
+      [25, 50, 75].forEach(function (mark) {
+        // Once per playback: seeking back and forth cannot send the same milestone twice.
+        if (percent >= mark && !marks[mark]) { marks[mark] = 1; event('brand_video_' + mark); }
+      });
+    });
+    player.addEventListener('ended', function () {
+      if (marks.end) return;
+      marks.end = 1; event('brand_video_complete');
+    });
+    var videoCta = document.querySelector('.brand-video__cta');
+    if (videoCta) videoCta.addEventListener('click', function () { event('brand_video_equipment_click'); });
+  }
+
   // Remove ?sent= from the address bar once the notice is shown.
   if (/[?&]sent=/.test(location.search) && history.replaceState) {
     history.replaceState(null, '', location.pathname + location.hash);
