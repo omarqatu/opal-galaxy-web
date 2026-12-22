@@ -6,6 +6,8 @@ from wagtail.admin import urls as wagtailadmin_urls
 from wagtail.documents import urls as wagtaildocs_urls
 
 from core import views
+from sitemcp import oauth_views as mcp_oauth
+from sitemcp import server as mcp_server
 
 urlpatterns = [
     path("admin/", include(wagtailadmin_urls)),
@@ -15,6 +17,19 @@ urlpatterns = [
     path("robots.txt", views.robots_txt),
     path("sitemap.xml", views.sitemap_xml),
     path("health", views.health),
+
+    # The MCP server, and the OAuth metadata a client needs to find before it can authorize.
+    # These are deliberately outside i18n_patterns: they are machine endpoints with fixed paths,
+    # and a language prefix would break the canonical resource identifier.
+    path("mcp", mcp_server.endpoint, name="sitemcp_endpoint"),
+    path(".well-known/oauth-protected-resource", mcp_oauth.protected_resource_metadata,
+         name="sitemcp_prm"),
+    path(".well-known/oauth-protected-resource/mcp", mcp_oauth.protected_resource_metadata),
+    path(".well-known/oauth-authorization-server", mcp_oauth.authorization_server_metadata,
+         name="sitemcp_asm"),
+    path("mcp/token/", mcp_oauth.token, name="sitemcp_oauth_token"),
+    path("mcp/register/", mcp_oauth.register, name="sitemcp_oauth_register"),
+    path("mcp/revoke/", mcp_oauth.revoke, name="sitemcp_oauth_revoke"),
     # Media is small (a few dozen photos), so Django serves it directly; see views.media for the rules.
     re_path(r"^media/(?P<path>.*)$", views.media),
 ]

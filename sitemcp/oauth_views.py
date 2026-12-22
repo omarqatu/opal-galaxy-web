@@ -1,0 +1,317 @@
+"""The OAuth endpoints a client talks to before it ever reaches /mcp.
+
+Discovery is deliberately boring: two JSON documents at the paths the specification names, with an
+``issuer`` that matches the URL it was fetched from. Clients find everything else from there.
+
+The consent page is the one place a person sees. It is shown signed in, so the account that grants
+access is the Wagtail account whose permissions will be used -- a token never carries more than the
+user behind it already had.
+"""
+from __future__ import annotations
+
+import json
+
+from django.conf import settings
+from django.contrib.auth.decorators import login_required
+from django.http import HttpResponse, JsonResponse
+from django.shortcuts import redirect, render
+from django.urls import reverse
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+from django.views.decorators.http import require_GET, require_POST
+
+from . import oauth
+from .oauth import AccessToken, AuthorizationCode, OAuthClient
+
+
+def _json(payload, status=200):
+    response = JsonResponse(payload, status=status, json_dumps_params={"indent": 2})
+    response["Cache-Control"] = "public, max-age=300"
+    return response
+
+
+def _error(code: str, description: str = "", status: int = 400):
+    response = JsonResponse({"error": code, "error_description": description}, status=status)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+# ---------------------------------------------------------------- discovery
+@require_GET
+def protected_resource_metadata(request):
+    """RFC 9728. The MCP specification makes this a MUST for every MCP server."""
+    return _json({
+        "resource": oauth.canonical_resource(),
+        "authorization_servers": [oauth.issuer()],
+        "scopes_supported": [s for s in oauth.SCOPES if s != "offline_access"],
+        "bearer_methods_supported": ["header"],
+        "resource_documentation": f"{oauth.issuer()}/mcp",
+    })
+
+
+@require_GET
+def authorization_server_metadata(request):
+    """RFC 8414. ``issuer`` must be identical to the one used to build this URL."""
+    base = oauth.issuer()
+    return _json({
+        "issuer": base,
+        "authorization_endpoint": f"{base}{reverse('sitemcp_oauth_authorize')}",
+        "token_endpoint": f"{base}{reverse('sitemcp_oauth_token')}",
+        "registration_endpoint": f"{base}{reverse('sitemcp_oauth_register')}",
+        "revocation_endpoint": f"{base}{reverse('sitemcp_oauth_revoke')}",
+        "scopes_supported": list(oauth.SCOPES),
+        "response_types_supported": ["code"],
+        "grant_types_supported": ["authorization_code", "refresh_token"],
+        # S256 only. "plain" is a PKCE method in name alone.
+        "code_challenge_methods_supported": ["S256"],
+        "token_endpoint_auth_methods_supported": ["client_secret_post", "none"],
+        "resource_indicators_supported": True,
+        "authorization_response_iss_parameter_supported": True,
+    })
+
+
+# ---------------------------------------------------------------- registration
+@csrf_exempt
+@require_POST
+def register(request):
+    """RFC 7591 dynamic client registration.
+
+    This is what lets Claude and ChatGPT connect without anyone copying a client id by hand. Only
+    the fields we act on are read; the rest of a registration request is ignored rather than
+    stored, because storing something we never check is a liability, not a feature.
+    """
+    try:
+        payload = json.loads(request.body or b"{}")
+    except json.JSONDecodeError:
+        return _error("invalid_client_metadata", "The request body is not JSON.")
+    if not isinstance(payload, dict):
+        return _error("invalid_client_metadata", "The request body is not a JSON object.")
+
+    uris = payload.get("redirect_uris")
+    if not isinstance(uris, list) or not uris or not all(isinstance(u, str) for u in uris):
+        return _error("invalid_redirect_uri", "redirect_uris must be a non-empty list of strings.")
+    for uri in uris:
+        if not _redirect_uri_acceptable(uri):
+            return _error("invalid_redirect_uri",
+                          f"{uri} must be https, or http on localhost.")
+
+    # A client that asks for no authentication method, or for "none", is public and gets no secret.
+    public = payload.get("token_endpoint_auth_method", "none") == "none"
+    client, secret = OAuthClient.register(
+        name=str(payload.get("client_name", ""))[:120], redirect_uris=uris, public=public,
+        scope=oauth.normalise_scope(payload.get("scope", "")) or oauth.DEFAULT_SCOPES)
+
+    body = {
+        "client_id": client.client_id,
+        "client_id_issued_at": int(client.created.timestamp()),
+        "redirect_uris": client.redirect_uris,
+        "grant_types": ["authorization_code", "refresh_token"],
+        "response_types": ["code"],
+        "token_endpoint_auth_method": "none" if public else "client_secret_post",
+        "scope": client.scope,
+    }
+    if secret:
+        body["client_secret"] = secret
+    response = JsonResponse(body, status=201)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+def _redirect_uri_acceptable(uri: str) -> bool:
+    from urllib.parse import urlparse
+    parsed = urlparse(uri)
+    if parsed.fragment:
+        return False
+    if parsed.scheme == "https":
+        return True
+    # Loopback over http is allowed, because a desktop client has nowhere else to listen.
+    return parsed.scheme == "http" and parsed.hostname in ("localhost", "127.0.0.1", "::1")
+
+
+# ---------------------------------------------------------------- authorization
+@login_required
+def authorize(request):
+    """The consent page. Signed in, so the account granting access is the one that will be used."""
+    client = OAuthClient.objects.filter(client_id=request.GET.get("client_id", "")).first()
+    redirect_uri = request.GET.get("redirect_uri", "")
+
+    # Before anything is echoed back to a redirect_uri, that redirect_uri has to be one this
+    # client registered. Otherwise an error response becomes a way to send data anywhere.
+    if client is None:
+        return _error("invalid_client", "Unknown client_id.", status=400)
+    if not client.redirect_allowed(redirect_uri):
+        return _error("invalid_request", "The redirect_uri is not registered for this client.",
+                      status=400)
+
+    state = request.GET.get("state", "")
+    response_type = request.GET.get("response_type", "")
+    challenge = request.GET.get("code_challenge", "")
+    method = request.GET.get("code_challenge_method", "")
+    resource = request.GET.get("resource", "")
+    scope = oauth.normalise_scope(request.GET.get("scope", "") or client.scope,
+                                  allowed=client.scope)
+
+    def refuse(code, description):
+        return redirect(oauth.redirect_with(redirect_uri, error=code,
+                                            error_description=description, state=state,
+                                            iss=oauth.issuer()))
+
+    if response_type != "code":
+        return refuse("unsupported_response_type", "Only the authorization code flow is supported.")
+    if method != "S256" or not challenge:
+        return refuse("invalid_request", "PKCE with S256 is required.")
+    if resource and not oauth.resource_matches(resource):
+        return refuse("invalid_target", "The resource parameter does not name this server.")
+    if not scope:
+        return refuse("invalid_scope", "No usable scope was requested.")
+
+    if request.method == "POST":
+        if request.POST.get("decision") != "allow":
+            return refuse("access_denied", "The request was declined.")
+        code_record, code = AuthorizationCode.issue(
+            client=client, user=request.user, redirect_uri=redirect_uri,
+            code_challenge=challenge, scope=scope,
+            resource=resource or oauth.canonical_resource())
+        client.last_used = timezone.now()
+        client.save(update_fields=["last_used"])
+        return redirect(oauth.redirect_with(redirect_uri, code=code, state=state,
+                                            iss=oauth.issuer()))
+
+    return render(request, "sitemcp/authorize.html", {
+        "client": client,
+        "scopes": [(name, oauth.SCOPES[name]) for name in scope.split()],
+        "resource": resource or oauth.canonical_resource(),
+        "query": request.GET.urlencode(),
+        "can_use": _summarise_permissions(request.user),
+    })
+
+
+def _summarise_permissions(user) -> list[str]:
+    """What this account can actually do, so the consent page is honest about it."""
+    from .views import can_approve, can_upload
+    lines = []
+    if can_upload(user):
+        lines.append("Create upload batches and add photographs")
+    if can_approve(user):
+        lines.append("Publish photographs to the gallery, from the review page")
+    if not lines:
+        lines.append("Nothing: this account has no gallery permissions")
+    return lines
+
+
+# ---------------------------------------------------------------- token
+@csrf_exempt
+@require_POST
+def token(request):
+    grant = request.POST.get("grant_type", "")
+    if grant == "authorization_code":
+        return _token_from_code(request)
+    if grant == "refresh_token":
+        return _token_from_refresh(request)
+    return _error("unsupported_grant_type", f"{grant or 'A grant type'} is not supported.")
+
+
+def _client_from(request) -> OAuthClient | None:
+    client = OAuthClient.objects.filter(client_id=request.POST.get("client_id", "")).first()
+    if client is None or not client.secret_matches(request.POST.get("client_secret", "")):
+        return None
+    return client
+
+
+def _token_from_code(request):
+    client = _client_from(request)
+    if client is None:
+        return _error("invalid_client", "Unknown client, or the secret does not match.",
+                      status=401)
+
+    record = AuthorizationCode.objects.filter(
+        code_hash=oauth.hash_token(request.POST.get("code", "")), client=client
+    ).select_related("user").first()
+    if record is None:
+        return _error("invalid_grant", "Unknown authorization code.")
+
+    if record.spent:
+        # A replayed code means the code leaked. Everything it produced is now suspect.
+        AccessToken.objects.filter(client=client, user=record.user,
+                                   revoked_at__isnull=True).update(revoked_at=timezone.now())
+        return _error("invalid_grant", "This code has already been used.")
+    if record.expired:
+        return _error("invalid_grant", "The authorization code has expired.")
+    if record.redirect_uri != request.POST.get("redirect_uri", ""):
+        return _error("invalid_grant", "The redirect_uri does not match the one authorized.")
+    if not oauth.verify_challenge(request.POST.get("code_verifier", ""), record.code_challenge,
+                                  record.code_challenge_method):
+        return _error("invalid_grant", "The PKCE verifier does not match.")
+
+    resource = request.POST.get("resource", "") or record.resource
+    if not oauth.resource_matches(resource):
+        return _error("invalid_target", "The resource parameter does not name this server.")
+
+    record.used_at = timezone.now()
+    record.save(update_fields=["used_at"])
+
+    # A refresh token is always issued. Access tokens last an hour, and without a refresh the
+    # person would be sent back to the consent page every hour of a working day.
+    issued, access, refresh = AccessToken.issue(
+        client=client, user=record.user, scope=record.scope,
+        audience=oauth.canonical_resource(), with_refresh=True)
+    return _token_response(issued, access, refresh)
+
+
+def _token_from_refresh(request):
+    client = _client_from(request)
+    if client is None:
+        return _error("invalid_client", "Unknown client, or the secret does not match.",
+                      status=401)
+
+    presented = request.POST.get("refresh_token", "")
+    existing = AccessToken.objects.filter(refresh_hash=oauth.hash_token(presented), client=client
+                                          ).select_related("user").first()
+    if existing is None or existing.revoked_at is not None:
+        return _error("invalid_grant", "Unknown refresh token.")
+    if existing.refresh_expires and timezone.now() >= existing.refresh_expires:
+        return _error("invalid_grant", "The refresh token has expired.")
+
+    requested = request.POST.get("scope", "")
+    # A refresh may narrow the scope but never widen it.
+    scope = oauth.normalise_scope(requested, allowed=existing.scope) if requested else existing.scope
+    resource = request.POST.get("resource", "") or existing.audience
+    if not oauth.resource_matches(resource):
+        return _error("invalid_target", "The resource parameter does not name this server.")
+
+    # Rotation: the old pair dies with the new one's birth, as required for public clients.
+    existing.revoke()
+    issued, access, refresh = AccessToken.issue(
+        client=client, user=existing.user, scope=scope, audience=oauth.canonical_resource())
+    return _token_response(issued, access, refresh)
+
+
+def _token_response(issued, access: str, refresh: str):
+    body = {
+        "access_token": access,
+        "token_type": "Bearer",
+        "expires_in": int(oauth.ACCESS_TOKEN_LIFETIME.total_seconds()),
+        "scope": issued.scope,
+    }
+    if refresh:
+        body["refresh_token"] = refresh
+    response = JsonResponse(body)
+    response["Cache-Control"] = "no-store"
+    response["Pragma"] = "no-cache"
+    return response
+
+
+@csrf_exempt
+@require_POST
+def revoke(request):
+    """RFC 7009. Always answers 200: whether a token existed is not the caller's business."""
+    presented = request.POST.get("token", "")
+    if presented:
+        digest = oauth.hash_token(presented)
+        AccessToken.objects.filter(access_hash=digest, revoked_at__isnull=True).update(
+            revoked_at=timezone.now())
+        AccessToken.objects.filter(refresh_hash=digest, revoked_at__isnull=True).update(
+            revoked_at=timezone.now())
+    response = HttpResponse(status=200)
+    response["Cache-Control"] = "no-store"
+    return response
