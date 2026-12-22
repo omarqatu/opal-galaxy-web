@@ -86,19 +86,32 @@ def _forbidden(scope: str):
 
 @csrf_exempt
 def endpoint(request):
-    """The single MCP endpoint. POST carries JSON-RPC; GET says how to connect."""
-    if request.method == "GET":
-        # A browser or a curious person. Not an SSE stream: this server never opens one.
-        return JsonResponse({
-            "server": SERVER_INFO,
-            "protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
-            "transport": "streamable-http",
-            "authorization": f"{oauth.issuer()}/.well-known/oauth-protected-resource",
-            "note": "POST JSON-RPC 2.0 here with an OAuth bearer token.",
-        })
+    """The single MCP endpoint. JSON-RPC by POST; GET is refused, because there is no stream."""
+    if request.method in ("GET", "HEAD"):
+        # Streamable HTTP makes the GET stream optional: a server MAY answer GET by opening an
+        # SSE stream, and one that does not MUST answer 405. This server never opens a stream --
+        # every method it implements returns a single JSON object -- so 405 is the honest answer
+        # and the one the specification requires.
+        #
+        # It matters beyond conformance: a client that sees 200 here reasonably concludes a
+        # stream is available and waits for events that will never arrive. Saying "not allowed"
+        # is what tells it to use POST and get on with it.
+        response = JsonResponse(
+            {"error": "method_not_allowed",
+             "error_description": "This MCP server does not provide an SSE stream. Send "
+                                  "JSON-RPC 2.0 requests by POST to this URL.",
+             "server": SERVER_INFO,
+             "protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
+             "transport": "streamable-http",
+             "authorization": f"{oauth.issuer()}/.well-known/oauth-protected-resource"},
+            status=405)
+        response["Allow"] = "POST"
+        response["Cache-Control"] = "no-store"
+        return response
+
     if request.method != "POST":
         response = HttpResponse(status=405)
-        response["Allow"] = "GET, POST"
+        response["Allow"] = "POST"
         return response
 
     version = request.headers.get("MCP-Protocol-Version", PROTOCOL_VERSION)
