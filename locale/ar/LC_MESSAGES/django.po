@@ -190,7 +190,7 @@ msgstr "مسودة"
 msgid "View full gallery"
 msgstr "عرض المعرض كاملاً"
 
-msgid "Media"
+msgid "Gallery"
 msgstr "الوسائط"
 
 msgid "All photos"
