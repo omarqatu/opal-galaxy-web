@@ -1,0 +1,40 @@
+{% load i18n opal wagtailimages_tags %}
+{% comment %}
+Brand video, between the hero and the equipment categories. Rendered only when an editor has switched
+it on and the assets it needs are in place; otherwise nothing at all reaches the page.
+
+The children of the grid are in the phone's reading order (eyebrow, heading, poster, text, link); the
+desktop's two columns are made by placing them, so what a screen reader follows and what the eye
+follows stay the same on every screen.
+
+No video file is named in a src here. The player's addresses travel as JSON and are only turned into
+a source element when the visitor presses play — see static/js/site.js.
+{% endcomment %}
+{% if page.brand_video_ready %}
+<section id="brand-video" class="section section--white brand-video" aria-labelledby="brand-video-heading">
+  <div class="container brand-video__grid">
+    {% if page|tr:"video_eyebrow" %}<p class="brand-video__eyebrow"><span class="brand-video__rule" aria-hidden="true"></span>{{ page|tr:"video_eyebrow" }}</p>{% endif %}
+    <h2 id="brand-video-heading" class="brand-video__heading">{{ page|tr:"video_title_a" }} <span class="brand-video__heading-b">{{ page|tr:"video_title_b" }}</span></h2>
+
+    <figure class="brand-video__media">
+      {% comment %}Without JavaScript this is a plain link to the file, like the gallery's photo
+      links. With JavaScript it opens the player, and takes a button's role and keys.{% endcomment %}
+      <a class="brand-video__poster" href="{{ page.brand_video_fallback }}" data-video-open
+         aria-label="{{ page|tr:'video_play_label' }}">
+        {% image page.video_poster fill-760x428 format-webp as poster1 %}
+        {% image page.video_poster fill-1520x856 format-webp as poster2 %}
+        <img src="{{ poster1.url }}" srcset="{{ poster1.url }} {{ poster1.width }}w, {{ poster2.url }} {{ poster2.width }}w"
+             sizes="(max-width:860px) 100vw, 57vw" alt="" width="{{ poster1.width }}" height="{{ poster1.height }}"
+             loading="lazy" decoding="async">
+        <span class="brand-video__play" aria-hidden="true">{% include "includes/icons/play.svg" %}</span>
+        {% if page.brand_video_badge %}<span class="brand-video__badge ltr" data-video-badge aria-hidden="true">{{ page.brand_video_badge }}</span>{% endif %}
+      </a>
+    </figure>
+
+    <p class="brand-video__text">{{ page|tr:"video_text" }}</p>
+    <a class="link-arrow brand-video__cta" href="#products">{{ page|tr:"video_cta" }}{% include "includes/icons/arrow-down.svg" %}</a>
+  </div>
+  {{ page.brand_video_config|json_script:"brand-video-data" }}
+</section>
+{% include "includes/video_dialog.html" %}
+{% endif %}

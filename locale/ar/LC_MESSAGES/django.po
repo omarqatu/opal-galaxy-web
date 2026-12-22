@@ -287,6 +287,18 @@ msgstr "مفتوح الآن"
 msgid "Closed now"
 msgstr "مغلق الآن"
 
+msgid "Loading video…"
+msgstr "جارٍ تحميل الفيديو…"
+
+msgid "The video could not be loaded. Please try again."
+msgstr "تعذّر تحميل الفيديو. يرجى المحاولة مرة أخرى."
+
+msgid "Try again"
+msgstr "إعادة المحاولة"
+
+msgid "Close video"
+msgstr "إغلاق الفيديو"
+
 msgid "Upload batches"
 msgstr "دفعات الرفع"
 

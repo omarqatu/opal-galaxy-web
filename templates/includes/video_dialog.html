@@ -1,0 +1,20 @@
+{% load i18n opal %}
+{% comment %}
+The player. A native dialog: focus is held inside it, Escape closes it, and the browser's own video
+controls do the playing, seeking, volume and full screen. The video element has no source until a
+visitor presses play, and the source is taken away again when the window closes, so nothing is
+downloaded, decoded or left playing behind it. Fixed labels come from Django's own translations.
+{% endcomment %}
+<dialog class="vmodal" id="brand-video-dialog" aria-label="{{ page|tr:'video_dialog_title' }}"
+        data-msg-loading="{% translate 'Loading video…' %}"
+        data-msg-error="{% translate 'The video could not be loaded. Please try again.' %}">
+  <div class="vmodal__frame">
+    <video class="vmodal__video" controls playsinline preload="none" data-video-player
+           title="{{ page|tr:'video_dialog_title' }}"></video>
+    <p class="vmodal__note" data-video-note role="status" hidden></p>
+    <button type="button" class="vmodal__retry" data-video-retry hidden>{% translate "Try again" %}</button>
+  </div>
+  <button type="button" class="vmodal__close" data-video-close aria-label="{% translate 'Close video' %}">
+    <span aria-hidden="true">&times;</span>
+  </button>
+</dialog>

@@ -23,6 +23,7 @@ from django.conf import settings
 from catalog import preview
 from catalog.models import Brand, ProductCategory, bi
 from .i18n import current_lang, tr
+from .video import media_problem, mmss, video_url
 
 
 # ---------------------------------------------------------------- settings
@@ -637,6 +638,77 @@ class HomePage(RoutablePageMixin, Page):
     faq_page = models.ForeignKey("wagtailcore.Page", null=True, blank=True, on_delete=models.SET_NULL,
                                  related_name="+", help_text="Empty: no button is shown")
 
+    # ---- brand video, between the hero and the equipment categories ----
+    # Off until an editor turns it on, and off on every page that existed before these fields did.
+    video_enabled = models.BooleanField(default=False, verbose_name="Show the brand video section",
+                                        help_text="Off: the section is not rendered at all. Needs a poster "
+                                                  "and at least one video.")
+    video_eyebrow_en = models.CharField(max_length=120, blank=True, default="DISCOVER OPAL GALAXY",
+                                        verbose_name="Eyebrow (EN)",
+                                        help_text="Small line above the heading; shown in capitals in English only")
+    video_eyebrow_ar = models.CharField(max_length=120, blank=True, default="تعرّف على أوبال جالاكسي",
+                                        verbose_name="Eyebrow (AR)")
+    video_title_a_en = models.CharField(max_length=120, blank=True, default="Cooling solutions.",
+                                        verbose_name="Heading, first part (EN)",
+                                        help_text="First part of the heading, in navy")
+    video_title_a_ar = models.CharField(max_length=120, blank=True, default="حلول تكييف.",
+                                        verbose_name="Heading, first part (AR)")
+    video_title_b_en = models.CharField(max_length=120, blank=True, default="Delivered at scale.",
+                                        verbose_name="Heading, second part (EN)",
+                                        help_text="Second part of the heading, in the accent colour")
+    video_title_b_ar = models.CharField(max_length=120, blank=True, default="بحجم مشاريعكم.",
+                                        verbose_name="Heading, second part (AR)")
+    video_text_en = models.TextField(blank=True, verbose_name="Description (EN)",
+                                     default="From individual AC units to large-scale HVAC projects, "
+                                                         "see how we support contractors and businesses "
+                                                         "across the UAE.")
+    video_text_ar = models.TextField(blank=True, verbose_name="Description (AR)",
+                                     default="من أجهزة التكييف الفردية إلى أنظمة التكييف المركزية "
+                                                         "للمشاريع الكبرى، اكتشف كيف ندعم المقاولين والشركات "
+                                                         "في مختلف أنحاء الإمارات.")
+    video_cta_en = models.CharField(max_length=80, blank=True, default="Explore our equipment",
+                                    verbose_name="Link text (EN)",
+                                    help_text="Link text to the equipment categories below")
+    video_cta_ar = models.CharField(max_length=80, blank=True, default="استكشف منتجاتنا",
+                                    verbose_name="Link text (AR)")
+    video_play_label_en = models.CharField(max_length=160, blank=True,
+                                           default="Play the Opal Galaxy introduction video",
+                                           verbose_name="Play button label (EN)",
+                                           help_text="Read out by screen readers; not shown on screen")
+    video_play_label_ar = models.CharField(max_length=160, blank=True,
+                                           default="تشغيل الفيديو التعريفي لشركة أوبال جالاكسي",
+                                           verbose_name="Play button label (AR)")
+    video_dialog_title_en = models.CharField(max_length=160, blank=True, default="Discover Opal Galaxy",
+                                             verbose_name="Video window title (EN)",
+                                             help_text="Name of the video window; separate from the play button")
+    video_dialog_title_ar = models.CharField(max_length=160, blank=True, default="تعرّف على أوبال جالاكسي",
+                                             verbose_name="Video window title (AR)")
+    video_poster = models.ForeignKey("wagtailimages.Image", null=True, blank=True, on_delete=models.SET_NULL,
+                                     related_name="+", verbose_name="Poster image",
+                                     help_text="Landscape 16:9, used on every screen")
+    video_landscape = models.ForeignKey("wagtaildocs.Document", null=True, blank=True, on_delete=models.SET_NULL,
+                                        related_name="+", verbose_name="Landscape video (MP4)",
+                                        help_text="16:9 file, used on desktop, tablets and landscape phones")
+    video_seconds_landscape = models.PositiveSmallIntegerField(default=0, verbose_name="Landscape length (seconds)",
+                                                               help_text="Shown on the poster, e.g. 46 → 0:46. "
+                                                                         "0 hides the badge.")
+    video_portrait = models.ForeignKey("wagtaildocs.Document", null=True, blank=True, on_delete=models.SET_NULL,
+                                       related_name="+", verbose_name="Portrait video (MP4)",
+                                       help_text="Optional 9:16 file for phones held upright")
+    video_seconds_portrait = models.PositiveSmallIntegerField(default=0, verbose_name="Portrait length (seconds)")
+    video_landscape_captions_en = models.ForeignKey("wagtaildocs.Document", null=True, blank=True,
+                                                    on_delete=models.SET_NULL, related_name="+",
+                                                    verbose_name="Landscape captions, English (WebVTT)")
+    video_landscape_captions_ar = models.ForeignKey("wagtaildocs.Document", null=True, blank=True,
+                                                    on_delete=models.SET_NULL, related_name="+",
+                                                    verbose_name="Landscape subtitles, Arabic (WebVTT)")
+    video_portrait_captions_en = models.ForeignKey("wagtaildocs.Document", null=True, blank=True,
+                                                   on_delete=models.SET_NULL, related_name="+",
+                                                   verbose_name="Portrait captions, English (WebVTT)")
+    video_portrait_captions_ar = models.ForeignKey("wagtaildocs.Document", null=True, blank=True,
+                                                   on_delete=models.SET_NULL, related_name="+",
+                                                   verbose_name="Portrait subtitles, Arabic (WebVTT)")
+
     content_panels = Page.content_panels + [
         MultiFieldPanel([bi("hero_eyebrow"), bi("hero_title"), bi("hero_lead"), FieldPanel("hero_image"),
                          FieldPanel("hero_image_mobile"), bi("hero_alt"),
@@ -662,6 +734,16 @@ class HomePage(RoutablePageMixin, Page):
         MultiFieldPanel([bi("faq_title"), bi("faq_lead"), bi("faq_cta"), FieldPanel("faq_page")],
                         heading="FAQ section"),
         InlinePanel("faqs", heading="Questions", label="Question"),
+        MultiFieldPanel([
+            FieldPanel("video_enabled"),
+            bi_named("video_eyebrow"), bi_named("video_title_a"), bi_named("video_title_b"),
+            bi_named("video_text"), bi_named("video_cta"),
+            bi_named("video_play_label"), bi_named("video_dialog_title"),
+            FieldPanel("video_poster"),
+            FieldRowPanel([FieldPanel("video_landscape"), FieldPanel("video_seconds_landscape")]),
+            FieldRowPanel([FieldPanel("video_portrait"), FieldPanel("video_seconds_portrait")]),
+            bi_named("video_landscape_captions"), bi_named("video_portrait_captions"),
+        ], heading="Homepage brand video"),
     ]
     promote_panels = Page.promote_panels + [
         MultiFieldPanel([bi("seo_title"), bi("meta_description")], heading="Bilingual SEO"),
@@ -685,6 +767,90 @@ class HomePage(RoutablePageMixin, Page):
 
     def about_paragraphs(self):
         return [p.strip() for p in tr(self, "about_text").split("\n\n") if p.strip()]
+
+    # ---------------------------------------------------------- brand video
+    # Phones held upright get the portrait cut; everything else gets the landscape one. 640 px is the
+    # repository's own phone breakpoint, so the choice follows the rest of the stylesheets.
+    VIDEO_MOBILE_QUERY = "(max-width: 640px) and (orientation: portrait)"
+
+    @property
+    def brand_video_ready(self):
+        """Enabled, with a poster and at least one video. Anything less renders no section at all."""
+        return bool(self.video_enabled and self.video_poster_id
+                    and (self.video_landscape_id or self.video_portrait_id))
+
+    def brand_video_documents(self):
+        """Every document the section may hand out: the videos and their caption files."""
+        names = ("video_landscape", "video_portrait", "video_landscape_captions_en",
+                 "video_landscape_captions_ar", "video_portrait_captions_en", "video_portrait_captions_ar")
+        return [doc for doc in (getattr(self, name) for name in names) if doc is not None]
+
+    def _video_variant(self, key, lang):
+        """One playable variant: its address, its badge, and the caption tracks for this language."""
+        document = getattr(self, f"video_{key}")
+        if document is None:
+            return None
+        tracks = []
+        for code in ("en", "ar"):
+            captions = getattr(self, f"video_{key}_captions_{code}")
+            if captions is None:
+                continue
+            tracks.append({
+                # The narration is English, so an English file is a caption track and Arabic is a subtitle track.
+                "kind": "captions" if code == "en" else "subtitles",
+                "src": video_url(captions), "srclang": code,
+                "label": "English" if code == "en" else "العربية",
+                "default": code == lang,
+            })
+        seconds = getattr(self, f"video_seconds_{key}")
+        return {"src": video_url(document), "type": "video/mp4", "badge": mmss(seconds),
+                "seconds": seconds, "portrait": key == "portrait", "tracks": tracks}
+
+    def brand_video_config(self):
+        """What the player needs, printed once as JSON. No file is named in a src until a visitor asks."""
+        lang = current_lang()
+        return {"mobileQuery": self.VIDEO_MOBILE_QUERY,
+                "landscape": self._video_variant("landscape", lang),
+                "portrait": self._video_variant("portrait", lang)}
+
+    def brand_video_fallback(self):
+        """Where the play button points without JavaScript: the landscape cut, or the only one there is."""
+        document = self.video_landscape or self.video_portrait
+        return video_url(document)
+
+    def brand_video_badge(self):
+        """The badge printed on the server: the landscape length, or the portrait one when it is alone."""
+        if self.video_landscape_id:
+            return mmss(self.video_seconds_landscape)
+        return mmss(self.video_seconds_portrait)
+
+    def clean(self):
+        """A section cannot be switched on half-built: the editor is told exactly what is missing."""
+        super().clean()
+        if not self.video_enabled:
+            return
+        errors = {}
+        if not self.video_poster_id:
+            errors["video_poster"] = "Choose a 16:9 poster image before turning the section on."
+        if not (self.video_landscape_id or self.video_portrait_id):
+            errors["video_landscape"] = ("Choose at least one video. A landscape file alone, a portrait file "
+                                         "alone, or both: with both, phones held upright get the portrait cut.")
+        for name, label in (("video_title_a", "first part of the heading"), ("video_title_b", "second part"),
+                            ("video_text", "description"), ("video_cta", "link text"),
+                            ("video_play_label", "play button label"), ("video_dialog_title", "window title")):
+            if not (getattr(self, f"{name}_en") or "").strip():
+                errors[f"{name}_en"] = f"English {label} is needed: English is the fallback for both languages."
+        for name in ("video_landscape", "video_portrait"):
+            problem = media_problem(getattr(self, name), "video")
+            if problem:
+                errors[name] = problem
+        for name in ("video_landscape_captions_en", "video_landscape_captions_ar",
+                     "video_portrait_captions_en", "video_portrait_captions_ar"):
+            problem = media_problem(getattr(self, name), "captions")
+            if problem:
+                errors[name] = problem
+        if errors:
+            raise ValidationError(errors)
 
     @path("")
     def home(self, request):

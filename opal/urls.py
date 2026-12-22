@@ -5,7 +5,7 @@ from wagtail import urls as wagtail_urls
 from wagtail.admin import urls as wagtailadmin_urls
 from wagtail.documents import urls as wagtaildocs_urls
 
-from core import views
+from core import video, views
 from sitemcp import oauth_views as mcp_oauth
 from sitemcp import server as mcp_server
 
@@ -17,6 +17,8 @@ urlpatterns = [
     path("robots.txt", views.robots_txt),
     path("sitemap.xml", views.sitemap_xml),
     path("health", views.health),
+    # The home page brand video: only the published assets, with byte-range support (core/video.py).
+    path("video/<int:pk>/<str:filename>", video.brand_video, name="brand_video"),
 
     # The MCP server, and the OAuth metadata a client needs to find before it can authorize.
     # These are deliberately outside i18n_patterns: they are machine endpoints with fixed paths,
