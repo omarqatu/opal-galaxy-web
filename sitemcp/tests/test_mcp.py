@@ -35,8 +35,9 @@ class McpTestCase(BatchTestCase):
             body["id"] = request_id
         if params is not None:
             body["params"] = params
-        extra = {"HTTP_ACCEPT": "application/json, text/event-stream",
-                 "HTTP_MCP_PROTOCOL_VERSION": protocol}
+        extra = {"HTTP_ACCEPT": "application/json, text/event-stream"}
+        if protocol:
+            extra["HTTP_MCP_PROTOCOL_VERSION"] = protocol
         token = self.access if access is None else access
         if token:
             extra["HTTP_AUTHORIZATION"] = f"Bearer {token}"
@@ -387,3 +388,63 @@ class NoPublicationThroughToolsTests(McpTestCase):
             for forbidden in ("approved_for_publication", "featured", "show_on_homepage",
                               "publish", "approve"):
                 self.assertNotIn(forbidden, properties, tool["name"])
+
+
+class ProtocolNegotiationTests(McpTestCase):
+    """A real Claude client could not connect: it asks for a protocol version newer than any
+    this server knows, and the server answered 400 instead of negotiating.
+
+    Agreement belongs inside initialize -- the client names what it wants, the server answers
+    with what it will use, and the client decides whether that will do. Refusing the handshake
+    is refusing to negotiate at all, and a client asking for something newer is the normal case
+    as the protocol moves on, not an error.
+    """
+
+    def test_a_newer_version_than_we_know_still_connects(self):
+        response = self.rpc("initialize", {"protocolVersion": "2026-07-28"},
+                            access="", protocol="2026-07-28")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["result"]["protocolVersion"], "2025-06-18")
+
+    def test_initialize_ignores_the_header_entirely(self):
+        """The header is for the requests that follow, once a version has been agreed."""
+        for header in ("2026-07-28", "not-a-version", "", "2099-01-01"):
+            response = self.rpc("initialize", {"protocolVersion": "2025-06-18"},
+                                access="", protocol=header)
+            self.assertEqual(response.status_code, 200, header)
+
+    def test_a_version_we_know_is_the_one_we_answer_with(self):
+        for asked in ("2025-06-18", "2025-03-26"):
+            response = self.rpc("initialize", {"protocolVersion": asked}, access="",
+                                protocol=asked)
+            self.assertEqual(response.json()["result"]["protocolVersion"], asked, asked)
+
+    def test_initialize_without_a_version_still_works(self):
+        response = self.rpc("initialize", {}, access="", protocol="")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["result"]["protocolVersion"], "2025-06-18")
+
+    def test_a_nonsense_version_in_the_body_falls_back_rather_than_failing(self):
+        for asked in (None, 7, [], {"a": 1}, "tomorrow"):
+            response = self.rpc("initialize", {"protocolVersion": asked}, access="", protocol="")
+            self.assertEqual(response.status_code, 200, asked)
+            self.assertEqual(response.json()["result"]["protocolVersion"], "2025-06-18")
+
+    def test_negotiate_in_isolation(self):
+        from sitemcp.server import negotiate
+        self.assertEqual(negotiate("2025-06-18"), "2025-06-18")
+        self.assertEqual(negotiate("2025-03-26"), "2025-03-26")
+        self.assertEqual(negotiate("2026-07-28"), "2025-06-18")
+        self.assertEqual(negotiate(None), "2025-06-18")
+
+    # -- after initialize, the header still matters -----------------------
+    def test_an_unknown_header_version_is_still_refused_on_other_methods(self):
+        response = self.rpc("tools/list", protocol="2026-07-28")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"], "unsupported_protocol_version")
+
+    def test_a_known_header_version_still_works(self):
+        self.assertEqual(self.rpc("tools/list", protocol="2025-06-18").status_code, 200)
+
+    def test_no_header_at_all_still_works(self):
+        self.assertEqual(self.rpc("tools/list", protocol="").status_code, 200)
