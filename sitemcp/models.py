@@ -44,6 +44,22 @@ class BatchFull(Exception):
     """The batch already holds as many photographs as it may."""
 
 
+class StaleEdit(Exception):
+    """Someone changed this photograph since the caller last read it.
+
+    Carries the version actually found, so a caller can re-read and retry against it rather than
+    guess.
+    """
+
+    def __init__(self, message: str, current_version: str = ""):
+        super().__init__(message)
+        self.current_version = current_version
+
+
+#: Distinguishes "do not touch the category" from "set the category to nothing".
+_UNSET = object()
+
+
 def _token() -> str:
     return secrets.token_urlsafe(32)
 
@@ -389,6 +405,44 @@ class PhotoBatchItem(models.Model):
     def is_publishable(self) -> tuple[bool, str]:
         blockers = self.publication_blockers()
         return (not blockers), (" ".join(blockers) if blockers else "")
+
+    @classmethod
+    @transaction.atomic
+    def apply_edit(cls, item_pk: int, expected_version: str | None, changes: dict,
+                   *, category=_UNSET, allow_statuses=None):
+        """Write metadata to one item, checking its version under a lock.
+
+        Reading the version and then writing it are two steps, and between them another reviewer
+        or another MCP call can land. Doing both inside one transaction, against a locked row,
+        is what makes "refuse if it changed" actually hold rather than merely usually hold.
+
+        Returns the saved item, or raises StaleEdit naming the version it actually found.
+        """
+        locked = (cls.objects.select_for_update(of=("self",))
+                  .select_related("batch", "category").get(pk=item_pk))
+        if allow_statuses is not None and locked.status not in allow_statuses:
+            raise StaleEdit(f"This photograph is now {locked.status}.", locked.fingerprint())
+        if expected_version and expected_version != locked.fingerprint():
+            raise StaleEdit(
+                "This photograph was changed by someone else since you read it.",
+                locked.fingerprint())
+
+        before = locked.metadata()
+        for name, value in changes.items():
+            setattr(locked, name, value)
+        if category is not _UNSET:
+            locked.category = category
+        if locked.metadata() != before or (category is not _UNSET
+                                           and locked.category != before.get("category")):
+            locked.mark_human_edited()
+        if locked.status == cls.FAILED and not locked.metadata_problems():
+            # Written by hand and complete: the explicit transition to ready. Nothing publishes
+            # straight from failed.
+            locked.status = cls.READY
+            locked.error = ""
+            locked.metadata_source = locked.metadata_source or "manual"
+        locked.save()
+        return locked
 
     def mark_human_edited(self) -> None:
         """A person has written this text. Background processing leaves it alone from now on."""

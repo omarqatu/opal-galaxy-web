@@ -26,7 +26,8 @@ from django.views.decorators.http import require_POST
 from core.models import GalleryCategory
 
 from . import i18n, privacy, storage
-from .models import MAX_ITEMS_PER_BATCH, BatchFull, PhotoBatch, PhotoBatchItem
+from .models import (MAX_ITEMS_PER_BATCH, BatchFull, PhotoBatch, PhotoBatchItem,
+                     StaleEdit)
 
 
 def can_upload(user) -> bool:
@@ -280,45 +281,30 @@ def review(request, batch_uuid):
 def _save_metadata(request, batch) -> list[str]:
     """Apply the edits from the review form. Whatever a person typed wins over any suggestion.
 
-    Each row carries the fingerprint its fields had when the form was rendered. If the stored row
-    no longer matches, somebody else -- another reviewer, or an MCP tool -- has changed it since,
-    and this form is showing stale text. Saving it would silently undo their work, so that row is
-    skipped and reported instead.
+    Each row carries the fingerprint its fields had when the form was rendered. The check and the
+    write happen together, under a lock on that row, so a reviewer who loads the page a moment
+    before someone else saves cannot overwrite them -- the two steps being separate is exactly
+    what would let that through.
     """
     if not batch.is_open:
         return []
     categories = {str(c.pk): c for c in GalleryCategory.objects.all()}
     stale = []
-    for item in batch.items.select_related("batch", "category").exclude(
-            status=PhotoBatchItem.APPROVED):
+    for item in batch.items.exclude(status=PhotoBatchItem.APPROVED).only("pk", "uuid",
+                                                                         "original_name"):
         prefix = f"item-{item.uuid}-"
         if f"{prefix}present" not in request.POST:
             continue
-
-        seen = request.POST.get(f"{prefix}version", "")
-        before = item.metadata()
-        proposed = {name: request.POST.get(prefix + name, "").strip()[:limit]
-                    for name, limit in (("title_en", 120), ("title_ar", 120), ("alt_en", 200),
-                                        ("alt_ar", 200), ("caption_en", 200),
-                                        ("caption_ar", 200))}
-        proposed_category = categories.get(request.POST.get(prefix + "category", ""))
-        unchanged = (proposed == before and proposed_category == item.category)
-        if seen and seen != item.fingerprint() and not unchanged:
+        changes = {name: request.POST.get(prefix + name, "").strip()[:limit]
+                   for name, limit in (("title_en", 120), ("title_ar", 120), ("alt_en", 200),
+                                       ("alt_ar", 200), ("caption_en", 200),
+                                       ("caption_ar", 200))}
+        try:
+            PhotoBatchItem.apply_edit(
+                item.pk, request.POST.get(f"{prefix}version", ""), changes,
+                category=categories.get(request.POST.get(prefix + "category", "")))
+        except StaleEdit:
             stale.append(item.original_name)
-            continue
-
-        for name, value in proposed.items():
-            setattr(item, name, value)
-        item.category = proposed_category
-        if item.metadata() != before:
-            item.mark_human_edited()
-        if item.status == PhotoBatchItem.FAILED and not item.metadata_problems():
-            # Written by hand, and complete. This is the explicit transition to ready: "ready"
-            # has to mean the same thing wherever it is read, so nothing publishes from failed.
-            item.status = PhotoBatchItem.READY
-            item.error = ""
-            item.metadata_source = item.metadata_source or "manual"
-        item.save()
     return stale
 
 

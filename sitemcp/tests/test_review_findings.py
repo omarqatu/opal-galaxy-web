@@ -15,7 +15,7 @@ from django.test import TestCase, TransactionTestCase, override_settings
 from django.urls import reverse
 
 from core.models import FieldPhoto, GalleryCategory
-from sitemcp import ai, storage
+from sitemcp import ai, storage, tools
 from sitemcp.models import MAX_ITEMS_PER_BATCH, PhotoBatch, PhotoBatchItem, PublicationRecord
 from sitemcp.oauth import AccessToken, OAuthClient
 from sitemcp.tests.test_batches import BatchTestCase, photo_bytes, upload_file
@@ -922,6 +922,7 @@ class ReadyOnlyPublicationTests(BatchTestCase):
                              title_en="", title_ar="", alt_en="", alt_ar="")
         self.tool("opal_gallery_update_metadata", {
             "batch_id": str(self.batch.uuid), "item_id": str(item.uuid),
+            "version": item.fingerprint(),
             "title_en": "Ducted fan coil unit", "title_ar": "وحدة ملف مروحي",
             "alt_en": "A ducted fan coil unit above a false ceiling.",
             "alt_ar": "وحدة ملف مروحي فوق سقف مستعار."})
@@ -1041,3 +1042,143 @@ class StaleEditTests(BatchTestCase):
             content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {self.access}")
         item = response.json()["result"]["structuredContent"]["items"][0]
         self.assertEqual(item["version"], self.item.fingerprint())
+
+
+# ================================= fourth review: atomic, version-checked edits
+@override_settings(SITE_BASE_URL=BASE)
+class AtomicEditTests(BatchTestCase):
+    """Checking the version and writing it have to be one step. Two steps leave a window, and a
+    window is all a second reviewer needs to have their work erased."""
+
+    def setUp(self):
+        super().setUp()
+        self.batch.confirm_privacy(self.uploader)
+        self.item = self.add_item()
+        self.oauth_client, _ = OAuthClient.register(name="c", redirect_uris=["https://x/cb"])
+        _t, self.access, _r = AccessToken.issue(
+            client=self.oauth_client, user=self.approver,
+            scope="gallery:read gallery:write", audience=f"{BASE}/mcp")
+
+    def tool(self, arguments):
+        response = self.client.post(
+            "/mcp", data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                     "params": {"name": "opal_gallery_update_metadata",
+                                                "arguments": arguments}}),
+            content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {self.access}")
+        return response.json()["result"]
+
+    # -- the version is required -----------------------------------------
+    def test_an_mcp_edit_without_a_version_is_refused(self):
+        result = self.tool({"batch_id": str(self.batch.uuid), "item_id": str(self.item.uuid),
+                            "title_en": "No version given"})
+        self.assertTrue(result["isError"])
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.title_en, "Rooftop unit")
+
+    def test_the_tool_declares_the_version_as_required(self):
+        tool = next(t for t in tools.TOOLS if t["name"] == "opal_gallery_update_metadata")
+        self.assertIn("version", tool["inputSchema"]["required"])
+
+    def test_the_refusal_tells_the_caller_the_current_version(self):
+        result = self.tool({"batch_id": str(self.batch.uuid), "item_id": str(self.item.uuid),
+                            "version": "0" * 32, "title_en": "Stale"})
+        self.assertTrue(result["isError"])
+        self.assertIn(self.item.fingerprint(), result["content"][0]["text"])
+
+    # -- the check and the write are one step ----------------------------
+    def test_apply_edit_refuses_a_stale_version(self):
+        version = self.item.fingerprint()
+        PhotoBatchItem.objects.filter(pk=self.item.pk).update(title_en="Theirs")
+        from sitemcp.models import StaleEdit
+        with self.assertRaises(StaleEdit) as clash:
+            PhotoBatchItem.apply_edit(self.item.pk, version, {"title_en": "Mine"})
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.title_en, "Theirs")
+        self.assertEqual(clash.exception.current_version, self.item.fingerprint())
+
+    def test_apply_edit_accepts_the_current_version(self):
+        saved = PhotoBatchItem.apply_edit(self.item.pk, self.item.fingerprint(),
+                                          {"title_en": "Mine, and current"})
+        self.assertEqual(saved.title_en, "Mine, and current")
+
+    def test_apply_edit_without_a_version_still_writes(self):
+        """The model allows it; the callers are what require a version. Keeps the method usable
+        from a migration or a shell without inventing a fingerprint."""
+        saved = PhotoBatchItem.apply_edit(self.item.pk, "", {"title_en": "No version"})
+        self.assertEqual(saved.title_en, "No version")
+
+    def test_clearing_a_category_differs_from_leaving_it_alone(self):
+        self.assertIsNotNone(self.item.category)
+        left_alone = PhotoBatchItem.apply_edit(self.item.pk, "", {"title_en": "x" * 5})
+        self.assertIsNotNone(left_alone.category)
+        cleared = PhotoBatchItem.apply_edit(self.item.pk, "", {}, category=None)
+        self.assertIsNone(cleared.category)
+
+    def test_a_browser_edit_and_an_mcp_edit_cannot_both_win(self):
+        version = self.item.fingerprint()
+        ok = self.tool({"batch_id": str(self.batch.uuid), "item_id": str(self.item.uuid),
+                        "version": version, "title_en": "Written through MCP"})
+        self.assertFalse(ok.get("isError"), ok)
+
+        prefix = f"item-{self.item.uuid}-"
+        response = self.client.post(reverse("sitemcp_review", args=[self.batch.uuid]), {
+            "action": "save", f"{prefix}present": "1", f"{prefix}version": version,
+            f"{prefix}title_en": "Written in the browser", f"{prefix}title_ar": "في المتصفح",
+            f"{prefix}alt_en": "A description from the browser.",
+            f"{prefix}alt_ar": "وصف من المتصفح."}, follow=True)
+        self.client.force_login(self.approver)
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.title_en, "Written through MCP")
+
+    def test_the_edit_is_applied_under_a_lock(self):
+        """Asserted on the query itself: without FOR UPDATE the check is advisory."""
+        from django.test.utils import CaptureQueriesContext
+        from django.db import connection
+        with CaptureQueriesContext(connection) as queries:
+            PhotoBatchItem.apply_edit(self.item.pk, self.item.fingerprint(),
+                                      {"title_en": "Locked write"})
+        self.assertTrue(any("FOR UPDATE" in q["sql"] for q in queries.captured_queries),
+                        "apply_edit must take the row before checking its version")
+
+
+class ConcurrentEditTests(ConcurrencyTests):
+    """Real threads against the real method."""
+
+    def test_simultaneous_edits_from_the_same_version_do_not_both_win(self):
+        item = self.make_item((60, 120, 180))
+        version = item.fingerprint()
+        from sitemcp.models import StaleEdit
+
+        def worker(index):
+            try:
+                PhotoBatchItem.apply_edit(item.pk, version,
+                                          {"title_en": f"Written by worker {index}"})
+                return "written"
+            except StaleEdit:
+                return "refused"
+
+        results, errors = self.run_together(worker, 5)
+        self.assertFalse(errors, errors)
+        self.assertEqual(results.count("written"), 1, results)
+        item.refresh_from_db()
+        self.assertTrue(item.title_en.startswith("Written by worker"))
+
+    def test_each_edit_reading_first_then_writing_keeps_them_all(self):
+        """Callers that re-read the current version before writing all succeed in some order --
+        the point is that nobody's work vanishes without being told."""
+        item = self.make_item((180, 60, 120))
+
+        def worker(index):
+            for _attempt in range(10):
+                current = PhotoBatchItem.objects.get(pk=item.pk).fingerprint()
+                try:
+                    PhotoBatchItem.apply_edit(item.pk, current,
+                                              {"caption_en": f"from {index}"})
+                    return "written"
+                except Exception:
+                    continue
+            return "gave up"
+
+        results, errors = self.run_together(worker, 4)
+        self.assertFalse(errors, errors)
+        self.assertEqual(results.count("written"), 4, results)

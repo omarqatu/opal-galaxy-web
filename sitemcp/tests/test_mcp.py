@@ -250,6 +250,7 @@ class ToolBehaviourTests(McpTestCase):
         item = self.add_item()
         result = self.structured("opal_gallery_update_metadata", {
             "batch_id": str(self.batch.uuid), "item_id": str(item.uuid),
+            "version": item.fingerprint(),
             "title_en": "Packaged rooftop unit", "title_ar": "وحدة سطح مجمّعة"})
         self.assertEqual(result["item"]["suggested"]["title_en"], "Packaged rooftop unit")
         self.assertIn("Nothing is published", result["note"])
@@ -261,7 +262,7 @@ class ToolBehaviourTests(McpTestCase):
         item = self.add_item()
         result = self.call("opal_gallery_update_metadata", {
             "batch_id": str(self.batch.uuid), "item_id": str(item.uuid),
-            "category": "invented-by-a-model"})
+            "version": item.fingerprint(), "category": "invented-by-a-model"})
         self.assertTrue(result["isError"])
         self.assertIn("No gallery category", result["content"][0]["text"])
         from core.models import GalleryCategory
@@ -272,7 +273,8 @@ class ToolBehaviourTests(McpTestCase):
         item = self.add_item()
         item.publish(self.approver)
         result = self.call("opal_gallery_update_metadata", {
-            "batch_id": str(self.batch.uuid), "item_id": str(item.uuid), "title_en": "Changed"})
+            "batch_id": str(self.batch.uuid), "item_id": str(item.uuid),
+            "version": item.fingerprint(), "title_en": "Changed"})
         self.assertTrue(result["isError"])
         self.assertEqual(FieldPhoto.objects.get().title_en, "Rooftop unit")
 
@@ -281,7 +283,7 @@ class ToolBehaviourTests(McpTestCase):
         item = self.add_item()
         result = self.structured("opal_gallery_update_metadata", {
             "batch_id": str(self.batch.uuid), "item_id": str(item.uuid),
-            "title_en": "x" * 500})
+            "version": item.fingerprint(), "title_en": "x" * 500})
         self.assertEqual(len(result["item"]["suggested"]["title_en"]), 120)
 
     def test_review_returns_the_link_and_says_there_is_no_publishing_tool(self):
