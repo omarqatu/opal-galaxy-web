@@ -473,3 +473,31 @@ class OriginAndTransportTests(BatchTestCase):
         self.assertEqual(oauth_module.ACCESS_TOKEN_LIFETIME.total_seconds(), 3600)
         self.assertEqual(oauth_module.REFRESH_TOKEN_LIFETIME.days, 30)
         self.assertEqual(oauth_module.AUTHORIZATION_CODE_LIFETIME.total_seconds(), 300)
+
+
+class IssuerConfigurationTests(TestCase):
+    """SITE_BASE_URL is the OAuth issuer and the base of the canonical resource. If it is unset
+    or wrong, discovery fails and every token's audience stops matching -- quietly, as a 401 on
+    an endpoint that otherwise looks fine. Worth asserting rather than discovering on staging."""
+
+    @override_settings(SITE_BASE_URL="")
+    def test_an_unset_issuer_matches_nothing(self):
+        self.assertFalse(oauth.resource_matches("https://new.opal-galaxy.com/mcp"))
+        self.assertFalse(oauth.resource_matches("/mcp"))
+
+    @override_settings(SITE_BASE_URL="https://new.opal-galaxy.com/")
+    def test_a_trailing_slash_in_the_setting_does_not_change_the_resource(self):
+        self.assertEqual(oauth.canonical_resource(), "https://new.opal-galaxy.com/mcp")
+        self.assertTrue(oauth.resource_matches("https://new.opal-galaxy.com/mcp"))
+
+    @override_settings(SITE_BASE_URL="https://new.opal-galaxy.com")
+    def test_a_token_for_one_issuer_does_not_work_under_another(self):
+        from sitemcp.oauth import AccessToken, OAuthClient
+        from django.contrib.auth import get_user_model
+        user = get_user_model().objects.create_user("issuer-test", password="x" * 14)
+        client, _ = OAuthClient.register(name="c", redirect_uris=["https://x/cb"])
+        _t, access, _r = AccessToken.issue(client=client, user=user, scope="gallery:read",
+                                           audience="https://new.opal-galaxy.com/mcp")
+        self.assertIsNotNone(oauth.authenticate(f"Bearer {access}")[0])
+        with override_settings(SITE_BASE_URL="https://somewhere-else.example.com"):
+            self.assertIsNone(oauth.authenticate(f"Bearer {access}")[0])

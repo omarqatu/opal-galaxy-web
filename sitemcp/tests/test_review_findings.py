@@ -211,6 +211,10 @@ class PlaceholderTests(BatchTestCase):
 
 
 # ===================================================================== finding 3
+# These call the MCP endpoint, so the issuer has to be pinned: without it SITE_BASE_URL is
+# whatever the environment happens to set, the token audience stops matching, and every tool
+# call comes back 401. CI sets no SITE_BASE_URL, which is how this was found.
+@override_settings(SITE_BASE_URL=BASE)
 class BatchLifecycleTests(BatchTestCase):
     """A closed batch was frozen for uploads only. Everything else still worked."""
 
@@ -878,6 +882,7 @@ class PlaceholderCaptionTests(BatchTestCase):
             self.assertNotIn("Placeholder", photo.caption_en)
 
 
+@override_settings(SITE_BASE_URL=BASE)
 class ReadyOnlyPublicationTests(BatchTestCase):
     def setUp(self):
         super().setUp()
@@ -933,6 +938,7 @@ class ReadyOnlyPublicationTests(BatchTestCase):
         self.assertEqual(FieldPhoto.objects.count(), 1)
 
 
+@override_settings(SITE_BASE_URL=BASE)
 class StaleEditTests(BatchTestCase):
     """The confirmation fingerprint protected publication. Saving was still last-write-wins."""
 

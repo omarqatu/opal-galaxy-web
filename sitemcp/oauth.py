@@ -72,6 +72,12 @@ def resource_matches(value: str) -> bool:
     """
     if not value:
         return False
+    if not issuer():
+        # No issuer configured means no identity to check against: canonical_resource() would
+        # degrade to "/mcp" and a token claiming that audience would sail through. Refusing
+        # everything turns a deployment mistake into a visible 401 instead of a silent
+        # acceptance of tokens meant for somewhere else.
+        return False
     wanted, given = urlparse(canonical_resource()), urlparse(value)
     return (wanted.scheme == given.scheme.lower()
             and wanted.netloc.lower() == given.netloc.lower()
