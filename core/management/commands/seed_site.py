@@ -1,7 +1,7 @@
 """Load a client's content from seed/<name>.json into an empty site.
 
 Idempotent: does nothing if a HomePage already exists, unless --force is given
-(--force replaces catalogue, home and service content; quote requests and the contact numbers are kept).
+(--force replaces catalogue, home and service content; quote requests and the contact settings are kept).
 """
 import json
 import re
@@ -16,7 +16,13 @@ from wagtail.models import Page, Site
 
 from catalog.models import Brand, KnowItem, ProductCategory, Supply
 from core.models import (CompanySettings, ContactNumbers, ContractorPoint, FaqItem, FieldPhoto, HomeFact, HomePage,
-                         InstallStep, ServiceItem, ServicePage)
+                         InstallStep, ServiceItem, ServicePage, WorkingHours)
+
+# Everything a re-seed must carry across untouched.
+KEPT_CONTACT = ("whatsapp_number", "call_number", "whatsapp_enabled", "email", "address_en", "address_ar",
+                "google_maps_url", "hours_short_en", "hours_short_ar", "working_hours_note_en",
+                "working_hours_note_ar", "schedule_changed_at", "summary_reviewed_at")
+KEPT_HOURS = ("weekday", "is_closed", "opens_at", "closes_at", "opens_at_2", "closes_at_2", "sort_order")
 
 
 def bi(obj, field, value):
@@ -50,17 +56,19 @@ class Command(BaseCommand):
             self.stdout.write("Site already seeded — skipping (use --force to reload).")
             return
         data = json.loads(path.read_text(encoding="utf-8"))
-        # --force deletes the home page, and with it the site record the public numbers hang on.
-        # Remember them, so a re-seed never loses numbers entered in the admin.
-        kept = ContactNumbers.objects.filter(site__is_default_site=True).values(
-            "whatsapp_number", "call_number", "whatsapp_enabled").first()
+        # --force deletes the home page, and with it the site record the contact settings hang on.
+        # Remember every field of them, so a re-seed never loses what was entered in the admin.
+        # The weekly schedule hangs on the same record and is remembered with it.
+        kept = ContactNumbers.objects.filter(site__is_default_site=True).values(*KEPT_CONTACT).first()
+        kept_hours = list(WorkingHours.objects.filter(settings__site__is_default_site=True)
+                          .values(*KEPT_HOURS)) if kept else []
 
         # Company settings
         c = data["company"]
         cs = CompanySettings.load()
-        for f in ("legal_name", "short_name", "phone", "phone_display", "whatsapp", "email", "address", "domain_label"):
+        for f in ("legal_name", "short_name", "domain_label"):
             setattr(cs, f, c.get(f, ""))
-        for f in ("tagline", "hours_short", "hours_full", "licence", "footer_about", "quote_reply"):
+        for f in ("tagline", "licence", "footer_about", "quote_reply"):
             bi(cs, f, c.get(f))
         cs.save()
 
@@ -136,14 +144,23 @@ class Command(BaseCommand):
         else:
             Site.objects.create(hostname="localhost", port=80, root_page=home, is_default_site=True,
                                 site_name=data["company"]["legal_name"])
-        # The public numbers (Settings → أرقام التواصل): filled once, never overwritten by a re-seed.
+        # Settings → إعدادات التواصل · Contact settings: filled once from the seed file, then left
+        # alone. A re-seed puts back exactly what was there, the weekly schedule included.
         numbers = ContactNumbers.current()
         if numbers.site_id and kept:
             ContactNumbers.objects.filter(pk=numbers.pk).update(**kept)
+            for row in kept_hours:
+                WorkingHours.objects.update_or_create(settings_id=numbers.pk, weekday=row.pop("weekday"),
+                                                      defaults=row)
         elif numbers.site_id and not (numbers.whatsapp_number or numbers.call_number):
             numbers.whatsapp_number = re.sub(r"\D", "", c.get("whatsapp", ""))
             numbers.call_number = re.sub(r"\D", "", c.get("phone", ""))
-            numbers.full_clean()
+            numbers.email = c.get("email", "")
+            numbers.address_en = c.get("address", "")
+            bi(numbers, "hours_short", c.get("hours_short"))
+            # No working hours are seeded: the seed file's two hours texts contradict each other,
+            # so the weekly schedule is left for an editor to enter (see core/0018).
+            numbers.full_clean(exclude=["site"])
             numbers.save()
         # seed/opal.json holds the original content; bring it to the current copy exactly the way an
         # existing site gets it (the guarded content migrations).

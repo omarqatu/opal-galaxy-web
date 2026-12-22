@@ -149,12 +149,21 @@ Coolify's schedule field does not accept the `CRON_TZ=` prefix, use the UTC equi
 4. The privacy policy should mention what the form now stores (IP address, browser, visit source). The text
    is Opal's and was not changed.
 
-## Contact numbers, WhatsApp and call buttons
-- **One source.** The public WhatsApp and call numbers live in the admin under **Settings → أرقام التواصل**
-  (`ContactNumbers`): `9715` followed by eight digits. Every button, link and shown number reads them there; the
-  shown number (`+971 5X XXX XXXX`) is derived from the stored one. «تفعيل زر الواتساب» off hides every WhatsApp
-  button. The old `phone`, `phone_display` and `whatsapp` columns of Company details are kept in the database
-  but are no longer edited or read.
+## Contact settings, WhatsApp and call buttons
+- **One source.** Every public contact detail lives in the admin under **Settings → إعدادات التواصل ·
+  Contact settings** (`ContactNumbers`), in two tabs: *Contact details* (call number, WhatsApp number and
+  its switch, email, address EN/AR, Google Maps link) and *Working hours* (a one-line bilingual summary, the
+  weekly schedule, and notes). Every button, link and shown value reads them there. Numbers are digits only
+  in international format, no `+` and no leading zero — `971541981593` for a mobile, `97143551234` for a
+  landline — and the shown number (`+971 5X XXX XXXX`) is derived from the stored one. «تفعيل زر الواتساب»
+  off hides every WhatsApp button. A value left empty hides its row, icon and all.
+- **Working hours.** The footer shows the written summary alone. The contact page shows the weekly schedule
+  when one has been entered, with today marked and an open/closed line; until then it shows nothing, and the
+  site never says it is closed on a guess. Entering or changing a shift asks you to review the summary — the
+  two are independent on purpose. See [`docs/contact-settings-transition.md`](docs/contact-settings-transition.md).
+- **Company details** keeps the legal name, tagline, licence, footer about text and social links. The contact
+  columns it used to hold were moved in `core 0017`–`0019`; the five with no new home are archived under
+  `DATA_DIR/archive` and rollback reads them from there.
 - **Who can edit.** Members of the **Admin** group (created by migration `core 0015`; add users to it under
   Settings → Users) and superusers. The dashboard shows both numbers with an *Edit* link.
 - **After changing a number: purge the Cloudflare cache** (Cloudflare → Caching → Purge everything). The site

@@ -117,10 +117,10 @@
     {% if page.about_page and page.about_page.live and page.about_cta_en %}<a class="link-arrow" href="{% lurl page.about_page.slug|slugpath %}">{{ page|tr:"about_cta" }}{% include "includes/icons/arrow.svg" %}</a>{% endif %}
   </div>
   <dl class="kv">
-    <dt>{% translate "Address" %}</dt><dd><span class="ltr">{{ s.address }}</span></dd>
-    <dt>{% translate "Business hours" %}</dt><dd>{{ s|tr:"hours_full" }}</dd>
+    {% if contact.address %}<dt>{% translate "Address" %}</dt><dd>{% if contact.maps_link %}<a class="{{ contact.address_dir_class }}" href="{{ contact.maps_link }}" rel="noopener" target="_blank">{{ contact.address }}</a>{% else %}<span class="{{ contact.address_dir_class }}">{{ contact.address }}</span>{% endif %}</dd>{% endif %}
+    {% if contact.hours_summary %}<dt>{% translate "Business hours" %}</dt><dd>{% if contact_url and contact.hours_known %}<a href="{{ contact_url }}#working-hours">{{ contact.hours_summary }}</a>{% else %}{{ contact.hours_summary }}{% endif %}</dd>{% endif %}
     {% if contact.call_tel %}<dt>{% if contact.same_number %}{% translate "Phone / WhatsApp" %}{% else %}{% translate "Telephone" %}{% endif %}</dt><dd><a class="ltr" {% call_attrs %}>{{ contact.call_display }}</a></dd>{% endif %}
-    {% if s.email %}<dt>{% translate "Email" %}</dt><dd><a class="ltr" href="mailto:{{ s.email }}">{{ s.email }}</a></dd>{% endif %}
+    {% if contact.email %}<dt>{% translate "Email" %}</dt><dd><a class="ltr" href="{{ contact.mailto_link }}">{{ contact.email }}</a></dd>{% endif %}
     {% if s.licence_en %}<dt>{% translate "Licence" %}</dt><dd>{{ s|tr:"licence" }}</dd>{% endif %}
   </dl>
 </div></section>

@@ -7,7 +7,7 @@
       {% if contact.whatsapp_on %}<a class="btn btn-wa" {% wa_attrs %}>{% include "includes/wa.svg" %}<span>{{ t|tr:"quote_whatsapp" }}</span></a>{% endif %}
       <dl class="quote__contacts">
         {% if contact.call_tel %}<dt>{% if contact.same_number %}{% translate "Phone / WhatsApp" %}{% else %}{% translate "Telephone" %}{% endif %}</dt><dd><a class="ltr" {% call_attrs %}>{{ contact.call_display }}</a></dd>{% endif %}
-        {% if s.email %}<dt>{{ t|tr:"quote_email_label" }}</dt><dd><a class="ltr" href="mailto:{{ s.email }}">{{ s.email }}</a></dd>{% endif %}
+        {% if contact.email %}<dt>{{ t|tr:"quote_email_label" }}</dt><dd><a class="ltr" href="{{ contact.mailto_link }}">{{ contact.email }}</a></dd>{% endif %}
       </dl>
     </div>
     {% lead_state as lf %}{% with v=lf.values %}

@@ -223,9 +223,14 @@ def apply_content(apps, schema_editor):
         rev.content = content
         rev.save()
 
-    # Company email (approved correction).
+    # Company email (approved correction). It lived on Company details when this migration was
+    # written and moved to the contact settings in core 0017-0019, so correct wherever it is now.
+    # (seed_site replays this function against the live models, not this migration's state.)
     CompanySettings = apps.get_model("core", "CompanySettings")
-    CompanySettings.objects.filter(email=OLD_EMAIL).update(email=NEW_EMAIL)
+    if any(f.name == "email" for f in CompanySettings._meta.get_fields()):
+        CompanySettings.objects.filter(email=OLD_EMAIL).update(email=NEW_EMAIL)
+    else:
+        apps.get_model("core", "ContactNumbers").objects.filter(email=OLD_EMAIL).update(email=NEW_EMAIL)
 
 
 class Migration(migrations.Migration):

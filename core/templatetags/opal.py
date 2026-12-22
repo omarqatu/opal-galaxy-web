@@ -1,3 +1,5 @@
+import json
+
 from django import template
 from django.template import TemplateDoesNotExist
 from django.template.loader import get_template
@@ -290,3 +292,49 @@ def lead_state(context):
     return {"status": status, "errors": errors, "invalid": invalid, "values": values,
             "lead_event": lead_event, "duplicate_message": message("duplicate"),
             "turnstile_site_key": "" if settings.TURNSTILE_BYPASS else settings.TURNSTILE_SITE_KEY}
+
+
+# ---------------------------------------------------------------- structured data
+# One LocalBusiness for the whole website. Its @id is derived from the canonical address, so every
+# page names the same entity and search engines never see two competing businesses.
+def _ld_value(contact, company, base_url):
+    """The LocalBusiness object, with every empty value left out rather than published as blank."""
+    data = {"@context": "https://schema.org", "@type": "LocalBusiness",
+            "@id": f"{base_url}/#localbusiness", "url": f"{base_url}/"}
+    if getattr(company, "legal_name", ""):
+        data["name"] = company.legal_name
+    if contact.call_tel:
+        data["telephone"] = contact.call_tel
+    if contact.email:
+        data["email"] = contact.email
+    address = contact.address
+    if address:
+        # streetAddress only: the stored value is one line, and no part of it is split or guessed.
+        data["address"] = {"@type": "PostalAddress", "streetAddress": address}
+    if contact.maps_link:
+        data["hasMap"] = contact.maps_link
+    # Built from the weekly schedule alone. The editorial summary is prose and is never parsed,
+    # so a site with no schedule entered publishes no opening hours at all.
+    spec = contact.opening_hours_specification()
+    if spec:
+        data["openingHoursSpecification"] = spec
+    return data
+
+
+@register.simple_tag(takes_context=True)
+def local_business_jsonld(context):
+    """The contents of <script type="application/ld+json">, already escaped.
+
+    The three characters that could end the script element early or open another one are written as
+    JSON escapes, so a value typed into the admin can never become markup."""
+    contact = context.get("contact")
+    if contact is None:
+        return ""
+    from core.models import CompanySettings
+    try:
+        company = CompanySettings.load()
+    except Exception:  # noqa: BLE001 — structured data must never take a page down
+        company = None
+    base_url = context.get("site_base_url") or ""
+    payload = json.dumps(_ld_value(contact, company, base_url), ensure_ascii=False, separators=(",", ":"))
+    return mark_safe(payload.replace("<", "\\u003C").replace(">", "\\u003E").replace("&", "\\u0026"))
