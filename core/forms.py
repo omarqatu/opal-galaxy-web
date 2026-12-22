@@ -29,7 +29,14 @@ _URL = re.compile(
     re.IGNORECASE)
 
 CUSTOMER_TYPES = ("contractor", "company", "owner")
-EMIRATES = ("Dubai", "Sharjah", "Ajman", "Abu Dhabi", "Other")
+# All seven emirates, the four Opal sells into most kept at the front, then an explicit last entry
+# for a customer who is not in the country at all — the quote form takes a mobile number from any
+# country, so a request from abroad is to be expected and should say so rather than pick an emirate.
+# "Other" is gone: it meant "an emirate that is not one of the four listed", which the three added
+# emirates now cover. Rows already stored as "Other" keep that value; it is not the same answer as
+# "Outside the UAE" and must not be read as one.
+EMIRATES = ("Dubai", "Sharjah", "Ajman", "Abu Dhabi", "Umm Al Quwain", "Ras Al Khaimah", "Fujairah",
+            "Outside the UAE")
 REF_CODE = re.compile(r"^[A-HJ-NP-Z2-9]{4,5}$")
 SESSION_ID = re.compile(r"^[A-Za-z0-9-]{8,36}$")
 
