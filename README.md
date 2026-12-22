@@ -92,9 +92,16 @@ One form (`templates/includes/contact.html`, form class `core/forms.py: LeadForm
 it posts to `/quote/`. Admin: **Leads** (read-only, filters by date, status and UTM, CSV export), for the Admin
 group and superusers.
 
-- **Only the phone is required**, a UAE mobile in any usual spelling (Arabic-Indic digits too), stored as
-  `9715XXXXXXXX`. Everything is validated on the server; notes or names containing a link are refused; after
-  an error the visitor gets the form back with everything they typed.
+- **Only the phone is required**, a valid mobile number from any country, in any usual spelling
+  (Arabic-Indic digits too), stored as digits in international format with no plus sign —
+  `971501234567`, `966501234567`. A number written without a country code is read as a UAE one, so
+  `050 123 4567` keeps working exactly as before; anyone abroad writes their own code. Validity is decided
+  by `phonenumbers` (Google's libphonenumber), which knows each country's mobile ranges, so landlines and
+  numbers outside a real range are refused. The library is pinned exactly in `requirements.txt`: every
+  release carries new numbering-plan data, so moving to one is a deliberate change the tests should see.
+  Everything is validated on the server; notes or names containing a link are refused; after an error the
+  visitor gets the form back with everything they typed.
+  This is separate from the **company's own** numbers under Contact settings, which have their own rule.
 - **What is stored** (`Lead`): the form fields, the visitor's own product/brand selection, and separately
   `page_product`/`page_brand`, which the server derives from the page the form was sent from (never from a
   hidden field). Also the first-touch attribution (landing URL, referrer, UTM, gclid), page URL, IP, user

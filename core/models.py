@@ -1093,7 +1093,9 @@ class Lead(Attribution):
                             help_text="Sent to the webhook as the Idempotency-Key")
     created_at = models.DateTimeField(default=timezone.now)
     name = models.CharField(max_length=120, blank=True)
-    phone = models.CharField(max_length=40, help_text="UAE mobile, stored as 9715XXXXXXXX")
+    phone = models.CharField(max_length=40,
+                             help_text="Mobile number, stored as digits in international format with "
+                                       "no plus sign, e.g. 971501234567 or 966501234567")
     customer_type = models.CharField(max_length=20, blank=True)
     # product and brand are what the customer chose in the form; page_product and page_brand are what
     # the page they sent it from is about, worked out on the server from the page address.

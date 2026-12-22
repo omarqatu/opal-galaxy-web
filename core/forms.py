@@ -4,7 +4,9 @@ Only the phone number is required. Everything is validated here, on the server: 
 checks are a convenience, and hidden fields are treated like any other text a stranger typed."""
 import re
 
+import phonenumbers
 from django import forms
+from phonenumbers import NumberParseException, PhoneNumberFormat, PhoneNumberType
 
 from catalog.models import Brand, ProductCategory
 from . import i18n
@@ -13,7 +15,13 @@ from .models import Attribution, Lead
 # Arabic-Indic (٠-٩) and Eastern Arabic-Indic (۰-۹) digits, as phone keyboards in the region type them.
 _DIGITS = {ord(c): str(i) for digits in ("٠١٢٣٤٥٦٧٨٩", "۰۱۲۳۴۵۶۷۸۹") for i, c in enumerate(digits)}
 _PHONE_PUNCTUATION = re.compile(r"[\s\-().‎‏‪-‮⁦-⁩]+")
-_UAE_MOBILE = re.compile(r"^(?:\+|00)?(?:971)?0?(5\d{8})$")
+# Where a number carries no country code it is read as a UAE one, so a visitor in Dubai keeps
+# typing 050 123 4567 exactly as before. Anyone abroad writes the country code.
+DEFAULT_REGION = "AE"
+# FIXED_LINE_OR_MOBILE is a real mobile in the many countries whose plan does not separate the two
+# (the United States among them); leaving it out would refuse every mobile number there.
+_MOBILE_TYPES = frozenset({PhoneNumberType.MOBILE, PhoneNumberType.FIXED_LINE_OR_MOBILE})
+_LETTER = re.compile(r"[A-Za-z]")
 _CONTROL = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f]+")
 _URL = re.compile(
     r"(?:https?|ftp)\s*:|www\.|"
@@ -26,8 +34,10 @@ REF_CODE = re.compile(r"^[A-HJ-NP-Z2-9]{4,5}$")
 SESSION_ID = re.compile(r"^[A-Za-z0-9-]{8,36}$")
 
 MESSAGES = {
-    "phone": {"en": "Please enter a valid UAE mobile number, for example 050 123 4567.",
-              "ar": "يُرجى إدخال رقم هاتف متحرك إماراتي صحيح، مثل 0501234567."},
+    "phone": {"en": "Please enter a valid mobile number, for example 050 123 4567, or with its "
+                    "country code, such as +966 50 123 4567.",
+              "ar": "يُرجى إدخال رقم هاتف متحرك صحيح، مثل 0501234567، أو مع رمز الدولة "
+                    "مثل ‎+966501234567."},
     "link": {"en": "Please remove web links from your message.",
              "ar": "يُرجى حذف الروابط الإلكترونية من الرسالة."},
     "long": {"en": "This text is too long. Please shorten it.",
@@ -55,10 +65,38 @@ def to_ascii_digits(value):
     return str(value or "").translate(_DIGITS)
 
 
-def normalize_uae_mobile(value):
-    """'050 123 4567', '+971 50 123 4567', '٠٥٠١٢٣٤٥٦٧', '00971501234567' → '971501234567'. Anything else → ''."""
-    match = _UAE_MOBILE.match(_PHONE_PUNCTUATION.sub("", to_ascii_digits(value)))
-    return "971" + match.group(1) if match else ""
+def normalize_mobile(value):
+    """Any valid mobile number, written any usual way, as digits in international format.
+
+    '050 123 4567', '+971 (0)50 123 4567', '٠٥٠١٢٣٤٥٦٧', '00971501234567' → '971501234567';
+    '+966 50 123 4567' → '966501234567'. Anything that is not a valid mobile number → ''.
+
+    The stored shape did not change when foreign numbers were allowed in: still digits only, no
+    plus sign, country code first, exactly as the UAE numbers were already kept."""
+    raw = to_ascii_digits(value)
+    if _LETTER.search(raw):
+        # No real number carries letters, and libphonenumber would otherwise read '0501234567 ext 5'
+        # as a number with an extension and quietly drop the tail.
+        return ""
+    digits = _PHONE_PUNCTUATION.sub("", raw)
+    if not digits:
+        return ""
+    # First as written, which is how the library recognises a trunk zero and a '(0)' after the
+    # country code; then, for a number given with the country code but no plus sign, as one.
+    candidates = [(raw, DEFAULT_REGION)]
+    if digits.isdigit():
+        candidates.append(("+" + digits, None))
+    for text, region in candidates:
+        try:
+            parsed = phonenumbers.parse(text, region)
+        except NumberParseException:
+            continue
+        if not phonenumbers.is_valid_number(parsed):
+            continue
+        if phonenumbers.number_type(parsed) not in _MOBILE_TYPES:
+            continue
+        return phonenumbers.format_number(parsed, PhoneNumberFormat.E164).lstrip("+")
+    return ""
 
 
 def clean_line(value, limit):
@@ -88,7 +126,7 @@ class LeadForm(forms.Form):
             field.error_messages["required"] = message("phone", self.lang)
 
     def clean_phone(self):
-        phone = normalize_uae_mobile(self.cleaned_data["phone"])
+        phone = normalize_mobile(self.cleaned_data["phone"])
         if not phone:
             raise forms.ValidationError(message("phone", self.lang))
         return phone
