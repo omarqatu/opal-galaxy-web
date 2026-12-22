@@ -65,6 +65,7 @@ TRUSTED_PROXY_NETS = tuple(
 INSTALLED_APPS = [
     "core",
     "catalog",
+    "sitemcp",
     "wagtail.contrib.forms",
     "wagtail.contrib.redirects",
     "wagtail.contrib.settings",
@@ -152,6 +153,15 @@ WAGTAIL_SITE_NAME = "Opal Galaxy"
 WAGTAILADMIN_BASE_URL = SITE_BASE_URL or "http://localhost:8000"
 WAGTAIL_I18N_ENABLED = False
 WAGTAILIMAGES_FORMAT_CONVERSIONS = {"jpeg": "webp", "png": "webp"}
+
+# ---------------------------------------------------------------- AI-assisted gallery metadata
+# Which provider suggests bilingual metadata for uploaded photographs. "mock" writes clearly
+# labelled placeholder text with no network call, so staging work is never blocked on API access.
+OPAL_AI_PROVIDER = os.environ.get("OPAL_AI_PROVIDER", "mock")
+OPAL_AI_MODEL = os.environ.get("OPAL_AI_MODEL", "")
+# Sending Opal's photographs to a third party needs Opal's written approval. Until this is on, the
+# Gemini provider refuses to run; it is deliberately not something a default can turn on.
+OPAL_AI_EXTERNAL_PROCESSING = env_bool("OPAL_AI_EXTERNAL_PROCESSING", False)
 DATA_UPLOAD_MAX_NUMBER_FIELDS = 10000
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

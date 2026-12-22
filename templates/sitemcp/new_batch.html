@@ -1,0 +1,14 @@
+{% extends "wagtailadmin/base.html" %}
+{% load wagtailadmin_tags %}
+{% block titletag %}New upload batch{% endblock %}
+{% block content %}
+{% include "wagtailadmin/shared/header.html" with title="New upload batch" icon="upload" %}
+<div class="nice-padding">
+  <form method="post">{% csrf_token %}
+    <p><label for="title">An optional label, so you can find this batch again</label></p>
+    <p><input type="text" id="title" name="title" maxlength="120" style="max-width:32rem"
+              placeholder="e.g. Jebel Ali rooftop, December"></p>
+    <p><button type="submit" class="button button-primary">Create the batch</button></p>
+  </form>
+</div>
+{% endblock %}

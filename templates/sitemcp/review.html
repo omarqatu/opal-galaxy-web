@@ -1,0 +1,110 @@
+{% extends "wagtailadmin/base.html" %}
+{% load wagtailadmin_tags %}
+{% block titletag %}Review photographs{% endblock %}
+{% block content %}
+{% include "wagtailadmin/shared/header.html" with title="Review photographs" icon="image" subtitle=batch %}
+<div class="nice-padding">
+
+<p class="help-block help-info">
+  {{ counts.total }} photograph(s): {{ counts.ready }} ready, {{ counts.pending }} being described,
+  {{ counts.failed }} failed, {{ counts.approved }} published, {{ counts.rejected }} rejected.
+  {% if batch.privacy_confirmed_at %}
+    Privacy confirmed by {{ batch.privacy_confirmed_by }} on
+    {{ batch.privacy_confirmed_at|date:"j M Y, H:i" }}.
+  {% endif %}
+</p>
+
+<div class="help-block help-warning">
+  <p>These photographs have <strong>not</strong> been checked automatically for faces, vehicle
+     plates or personal information. Look at each one before you publish it.</p>
+</div>
+
+{% if not items %}
+  <p>Nothing in this batch yet. <a href="{% url 'sitemcp_upload' batch.uuid %}">Upload photographs</a>.</p>
+{% else %}
+<form method="post">{% csrf_token %}
+
+  {% for item in items %}
+  <section style="border:1px solid #ddd;border-radius:8px;padding:1rem;margin-bottom:1rem;
+                  display:flex;gap:1rem;flex-wrap:wrap">
+    <input type="hidden" name="item-{{ item.uuid }}-present" value="1">
+
+    <div style="flex:0 0 240px">
+      {% if item.status != "approved" %}
+        <img src="{% url 'sitemcp_item_file' batch.uuid item.uuid %}" alt="{{ item.alt_en }}"
+             style="width:240px;height:180px;object-fit:cover;border-radius:4px">
+      {% endif %}
+      <p class="help-block">
+        {{ item.original_name }}<br>
+        {{ item.width }}&times;{{ item.height }}<br>
+        <strong>{{ item.get_status_display }}</strong>
+        {% if item.metadata_source %}<br>suggested by {{ item.metadata_source }}{% endif %}
+      </p>
+      {% if item.status != "approved" %}
+        <label><input type="checkbox" name="selected" value="{{ item.uuid }}"> Select</label>
+      {% else %}
+        <p class="help-block">Published.</p>
+      {% endif %}
+      {% if item.error %}<p class="help-block help-critical">{{ item.error }}</p>{% endif %}
+    </div>
+
+    <div style="flex:1 1 20rem;min-width:18rem">
+      {% if item.status == "approved" %}
+        <p><strong>{{ item.title_en }}</strong> &middot; <span dir="rtl">{{ item.title_ar }}</span></p>
+        <p class="help-block">{{ item.caption_en }}</p>
+      {% else %}
+        <p><label>Title (EN)<br>
+          <input type="text" name="item-{{ item.uuid }}-title_en" value="{{ item.title_en }}"
+                 maxlength="120" style="width:100%"></label></p>
+        <p><label>العنوان (AR)<br>
+          <input type="text" name="item-{{ item.uuid }}-title_ar" value="{{ item.title_ar }}"
+                 maxlength="120" dir="rtl" lang="ar" style="width:100%"></label></p>
+        <p><label>Alt text (EN)<br>
+          <input type="text" name="item-{{ item.uuid }}-alt_en" value="{{ item.alt_en }}"
+                 maxlength="200" style="width:100%"></label></p>
+        <p><label>النص البديل (AR)<br>
+          <input type="text" name="item-{{ item.uuid }}-alt_ar" value="{{ item.alt_ar }}"
+                 maxlength="200" dir="rtl" lang="ar" style="width:100%"></label></p>
+        <p><label>Caption (EN)<br>
+          <input type="text" name="item-{{ item.uuid }}-caption_en" value="{{ item.caption_en }}"
+                 maxlength="200" style="width:100%"></label></p>
+        <p><label>التعليق (AR)<br>
+          <input type="text" name="item-{{ item.uuid }}-caption_ar" value="{{ item.caption_ar }}"
+                 maxlength="200" dir="rtl" lang="ar" style="width:100%"></label></p>
+        <p><label>Category<br>
+          <select name="item-{{ item.uuid }}-category">
+            <option value="">No category</option>
+            {% for category in categories %}
+              <option value="{{ category.pk }}"
+                {% if item.category_id == category.pk %}selected{% endif %}>{{ category.name_en }}</option>
+            {% endfor %}
+          </select></label></p>
+      {% endif %}
+    </div>
+  </section>
+  {% endfor %}
+
+  <p>
+    <button type="submit" name="action" value="save" class="button">Save changes</button>
+    {% if can_approve %}
+      <button type="submit" name="action" value="approve" class="button button-primary">
+        Publish selected</button>
+      <button type="submit" name="action" value="approve_all" class="button button-primary">
+        Publish all ready</button>
+    {% endif %}
+    <button type="submit" name="action" value="reject" class="button">Reject selected</button>
+    <button type="submit" name="action" value="retry" class="button">Retry failed</button>
+    <button type="submit" name="action" value="remove" class="button button-secondary">
+      Remove selected</button>
+    <button type="submit" name="action" value="finish" class="button button-secondary">
+      Close batch</button>
+  </p>
+
+  {% if not can_approve %}
+    <p class="help-block">You can edit and reject, but publishing needs the
+       &ldquo;approve field photos&rdquo; permission.</p>
+  {% endif %}
+</form>
+{% endif %}
+</div>
+{% endblock %}

@@ -1,0 +1,152 @@
+{% extends "wagtailadmin/base.html" %}
+{% load wagtailadmin_tags %}
+{% block titletag %}Upload photographs{% endblock %}
+{% block content %}
+{% include "wagtailadmin/shared/header.html" with title="Upload photographs" icon="upload" subtitle=batch %}
+<div class="nice-padding">
+
+{% if expired %}
+  <div class="help-block help-critical"><p>This upload link has expired. Start a new batch.</p></div>
+
+{% elif not batch.privacy_confirmed_at %}
+  {# The notice comes first, and nothing can be uploaded until it is confirmed. The check is
+     repeated on the server for every single file, so this page is a courtesy, not the control. #}
+  <div class="help-block help-warning">
+    <p><strong>Photographs are not checked automatically.</strong> Nothing on this site looks for
+       faces, vehicle plates or personal information in what you upload.</p>
+  </div>
+
+  <form method="post" style="max-width:48rem">{% csrf_token %}
+    <input type="hidden" name="action" value="confirm-privacy">
+
+    <section lang="en" dir="ltr">
+      <h2>Before you upload</h2>
+      {% for paragraph in notice.notice_en|linebreaks %}{{ paragraph }}{% endfor %}
+    </section>
+
+    <section lang="ar" dir="rtl" style="margin-top:1.5rem">
+      <h2>قبل الرفع</h2>
+      {{ notice.notice_ar|linebreaks }}
+    </section>
+
+    <p style="margin-top:1.5rem">
+      <label>
+        <input type="checkbox" name="confirm" value="yes" required>
+        <span lang="en" dir="ltr">{{ notice.confirmation_en }}</span>
+      </label>
+    </p>
+    <p><span lang="ar" dir="rtl">{{ notice.confirmation_ar }}</span></p>
+
+    <p><button type="submit" class="button button-primary">Confirm and continue</button></p>
+  </form>
+
+{% else %}
+  <p class="help-block help-info">
+    Confirmed by {{ batch.privacy_confirmed_by }} on
+    {{ batch.privacy_confirmed_at|date:"j M Y, H:i" }} (notice {{ batch.privacy_notice_version }}).
+    Up to {{ max_items }} photographs, {{ max_mb }} MB each.
+  </p>
+
+  <div id="drop" tabindex="0" role="button"
+       style="border:2px dashed #999;border-radius:8px;padding:2rem;text-align:center;cursor:pointer">
+    <p><strong>Drag photographs here</strong>, or tap to choose them.</p>
+    <p class="help-block">JPEG, PNG or WebP.</p>
+    <input type="file" id="picker" accept="image/jpeg,image/png,image/webp" multiple hidden>
+  </div>
+
+  <ul id="queue" class="listing" style="margin-top:1rem;list-style:none;padding:0"></ul>
+
+  <p style="margin-top:1.5rem">
+    <a class="button button-primary" href="{{ review_url }}">Review and publish &rarr;</a>
+  </p>
+
+  <script>
+  (function () {
+    const drop = document.getElementById("drop");
+    const picker = document.getElementById("picker");
+    const queue = document.getElementById("queue");
+    const endpoint = "{% url 'sitemcp_upload_file' batch.uuid %}";
+    const csrf = document.querySelector("[name=csrfmiddlewaretoken]")
+      ? document.querySelector("[name=csrfmiddlewaretoken]").value
+      : "{{ csrf_token }}";
+    const max = {{ max_items }};
+    let done = {{ items|length }};
+
+    function row(name) {
+      const li = document.createElement("li");
+      li.style.cssText = "display:flex;gap:1rem;align-items:center;padding:.4rem 0";
+      const label = document.createElement("span");
+      label.textContent = name;
+      label.style.flex = "1";
+      const state = document.createElement("span");
+      state.textContent = "waiting";
+      const bar = document.createElement("progress");
+      bar.max = 100; bar.value = 0; bar.style.width = "8rem";
+      li.append(label, bar, state);
+      queue.append(li);
+      return { bar, state };
+    }
+
+    // One request per file: a failure belongs to that file alone, and retrying it costs nothing
+    // for the others. They go one at a time so a phone on site is not asked to push 50 at once.
+    function send(file) {
+      return new Promise(function (resolve) {
+        const ui = row(file.name);
+        if (done >= max) {
+          ui.state.textContent = "batch full";
+          ui.bar.remove();
+          return resolve();
+        }
+        const body = new FormData();
+        body.append("file", file);
+        const request = new XMLHttpRequest();
+        request.open("POST", endpoint);
+        request.setRequestHeader("X-CSRFToken", csrf);
+        request.upload.addEventListener("progress", function (event) {
+          if (event.lengthComputable) ui.bar.value = (event.loaded / event.total) * 100;
+        });
+        request.addEventListener("load", function () {
+          ui.bar.remove();
+          let answer = {};
+          try { answer = JSON.parse(request.responseText); } catch (error) { /* shown below */ }
+          if (answer.ok) { done += 1; ui.state.textContent = "uploaded"; }
+          else { ui.state.textContent = answer.error || ("failed (" + request.status + ")"); }
+          resolve();
+        });
+        request.addEventListener("error", function () {
+          ui.bar.remove();
+          ui.state.textContent = "network error - try again";
+          resolve();
+        });
+        request.send(body);
+      });
+    }
+
+    async function sendAll(files) {
+      for (const file of files) await send(file);
+    }
+
+    drop.addEventListener("click", function () { picker.click(); });
+    drop.addEventListener("keydown", function (event) {
+      if (event.key === "Enter" || event.key === " ") { event.preventDefault(); picker.click(); }
+    });
+    picker.addEventListener("change", function () { sendAll(Array.from(picker.files)); });
+    ["dragenter", "dragover"].forEach(function (name) {
+      drop.addEventListener(name, function (event) {
+        event.preventDefault(); drop.style.borderColor = "#0b0";
+      });
+    });
+    ["dragleave", "drop"].forEach(function (name) {
+      drop.addEventListener(name, function (event) {
+        event.preventDefault(); drop.style.borderColor = "#999";
+      });
+    });
+    drop.addEventListener("drop", function (event) {
+      sendAll(Array.from(event.dataTransfer.files));
+    });
+  })();
+  </script>
+  <form style="display:none">{% csrf_token %}</form>
+{% endif %}
+</div>
+{% endblock %}

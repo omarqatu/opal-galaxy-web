@@ -233,10 +233,24 @@ class FormOnEveryPageTests(TestCase):
             yield "/ar" + path, "ar", expected
 
     def test_there_is_one_form_template_and_one_form_per_page(self):
+        """Exactly one form template on the public site, and exactly one form on every page.
+
+        Admin templates are excluded: they are behind the Wagtail login and are never part of a
+        page a visitor sees, so a form in one says nothing about the public site. They are
+        recognised by extending the Wagtail admin base rather than by directory, so a new admin
+        template cannot slip past this by living somewhere unexpected.
+        """
         import pathlib
         templates = pathlib.Path(settings.BASE_DIR / "templates")
-        with_form = [str(p.relative_to(templates)) for p in templates.rglob("*.html") if "<form" in p.read_text()
-                     and "core/admin" not in str(p)]
+
+        def is_admin_template(text, path):
+            return "wagtailadmin/base.html" in text or "core/admin" in str(path)
+
+        with_form = []
+        for template in templates.rglob("*.html"):
+            text = template.read_text()
+            if "<form" in text and not is_admin_template(text, template):
+                with_form.append(str(template.relative_to(templates)))
         self.assertEqual(with_form, ["includes/contact.html"])
         for path, _lang, _expected in self.both_languages():
             html = self.client.get(path).content.decode()
