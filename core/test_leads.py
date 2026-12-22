@@ -26,7 +26,7 @@ from django.utils import timezone
 
 from catalog.models import Brand, ProductCategory
 from core import leads
-from core.forms import MESSAGES, LeadForm, hidden_fields, normalize_mobile
+from core.forms import EMIRATES, MESSAGES, LeadForm, hidden_fields, normalize_mobile
 from core.models import ClickLog, ContactNumbers, DuplicateAttempt, Lead
 
 BROWSER = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
@@ -300,6 +300,37 @@ class FormOnEveryPageTests(TestCase):
                      "utm_campaign", "utm_term", "utm_content", "gclid", "ref_code", "session_id"):
             self.assertIn(name, hidden)
         self.assertEqual((form.data["type"], form.data["emirate"], form.data["install"]), ("contractor", "Dubai", "no"))
+
+    def test_the_emirate_list_is_the_seven_emirates_and_outside_the_uae(self):
+        html = self.client.get("/").content.decode()
+        select = html.split('<select name="emirate">')[1].split("</select>")[0]
+        self.assertEqual(re.findall(r'value="([^"]*)"', select), list(EMIRATES))
+        self.assertEqual(list(EMIRATES), ["Dubai", "Sharjah", "Ajman", "Abu Dhabi", "Umm Al Quwain",
+                                          "Ras Al Khaimah", "Fujairah", "Outside the UAE"])
+        self.assertNotIn('value="Other"', select)      # it meant "an emirate not listed"; all seven are listed now
+
+    def test_every_emirate_is_shown_in_arabic_on_the_arabic_form(self):
+        select = (self.client.get("/ar/").content.decode()
+                  .split('<select name="emirate">')[1].split("</select>")[0])
+        for label in ("دبي", "الشارقة", "عجمان", "أبوظبي", "أم القيوين", "رأس الخيمة", "الفجيرة",
+                      "خارج الإمارات"):
+            self.assertIn(">" + label + "<", select)
+
+    def test_an_emirate_the_form_does_not_offer_is_dropped(self):
+        """Including "Other", which the form no longer offers: it is not stored on a new request."""
+        for typed in ("Other", "Mars", "dubai", ""):
+            form = LeadForm({"phone": "0501234567", "emirate": typed})
+            self.assertTrue(form.is_valid(), form.errors)
+            self.assertEqual(form.lead_fields()["emirate"], "", typed)
+        form = LeadForm({"phone": "0501234567", "emirate": "Ras Al Khaimah"})
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.lead_fields()["emirate"], "Ras Al Khaimah")
+
+    def test_a_request_already_stored_as_other_keeps_that_answer(self):
+        """"Other" meant "an emirate not in the list", never "outside the UAE": it is left as it was."""
+        saved = lead(emirate="Other")
+        saved.refresh_from_db()
+        self.assertEqual(saved.emirate, "Other")
 
     def test_script_adds_no_validation_of_its_own(self):
         js = (settings.BASE_DIR / "static/js/site.js").read_text()
