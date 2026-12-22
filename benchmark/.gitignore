@@ -1,6 +1,7 @@
 # Evaluation imagery and run outputs never enter the repository.
 datasets/*
 !datasets/README.md
+!datasets/ANNOTATION.md
 runs/
 *.key
 .env

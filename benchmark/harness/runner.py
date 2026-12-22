@@ -27,6 +27,7 @@ from .metrics import COVERAGE_PASS, MATCH_IOU, ImageOutcome, ObjectOutcome, \
 from .pipeline import PipelineSettings
 from .providers.base import NON_REDACTED_KINDS
 from .redact import load_oriented
+from .store import ResultStore
 
 #: Kept as an alias: the settings object is now shared with the pipeline.
 RunSettings = PipelineSettings
@@ -51,7 +52,16 @@ def _bind(provider, objects) -> None:
 
 def evaluate_image(image: EvaluationImage, provider, settings: PipelineSettings, *,
                    pass2_provider=None, model_name: str = "",
-                   ledger: BudgetLedger | None = None) -> ImageOutcome:
+                   ledger: BudgetLedger | None = None,
+                   store: ResultStore | None = None) -> ImageOutcome:
+    # Checked before anything is called, so a resumed image costs nothing
+    # rather than being re-requested and thrown away.
+    if store is not None:
+        done = store.get(model_name or getattr(provider, "name", "?"),
+                         settings.strategy, image.image_id)
+        if done is not None:
+            return done
+
     objects = truth_for(image)
     _bind(provider, objects)
     if pass2_provider is not None:
@@ -63,7 +73,10 @@ def evaluate_image(image: EvaluationImage, provider, settings: PipelineSettings,
         ledger=ledger or NullLedger(), model_name=model_name,
         image_ref=image.image_id)
 
-    return _score(image, result, settings, model_name=model_name)
+    outcome = _score(image, result, settings, model_name=model_name)
+    if store is not None:
+        store.add(outcome)
+    return outcome
 
 
 def _score(image: EvaluationImage, result: pipeline_module.PipelineResult,
@@ -113,20 +126,34 @@ def replace_strategy(settings: PipelineSettings, strategy: str) -> PipelineSetti
 
 def run_matrix(images: list[EvaluationImage], provider_factory, *, strategies: list[str],
                settings: PipelineSettings | None = None, pass2_factory=None,
-               model_name: str = "",
-               ledger: BudgetLedger | None = None) -> dict[str, list[ImageOutcome]]:
-    """One list of outcomes per strategy, over the same images and provider."""
+               model_name: str = "", ledger: BudgetLedger | None = None,
+               store: ResultStore | None = None,
+               on_stop=None) -> dict[str, list[ImageOutcome]]:
+    """One list of outcomes per strategy, over the same images and provider.
+
+    If the budget stops the run, whatever was completed is returned rather than
+    discarded: the partial report is what the spend actually bought.
+    """
+    from .ledger import BudgetExceeded
+
     base = settings or PipelineSettings()
     results: dict[str, list[ImageOutcome]] = {}
     for strategy in strategies:
         run_settings = replace_strategy(base, strategy)
         provider = provider_factory()
         pass2 = pass2_factory(provider) if pass2_factory else None
-        results[strategy] = [
-            evaluate_image(image, provider, run_settings, pass2_provider=pass2,
-                           model_name=model_name or getattr(provider, "name", "?"),
-                           ledger=ledger)
-            for image in images]
+        collected: list[ImageOutcome] = []
+        results[strategy] = collected
+        for image in images:
+            try:
+                collected.append(evaluate_image(
+                    image, provider, run_settings, pass2_provider=pass2,
+                    model_name=model_name or getattr(provider, "name", "?"),
+                    ledger=ledger, store=store))
+            except BudgetExceeded as stop:
+                if on_stop is not None:
+                    on_stop(stop, strategy, image.image_id)
+                return results
     return results
 
 

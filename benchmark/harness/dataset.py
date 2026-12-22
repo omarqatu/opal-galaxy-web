@@ -35,18 +35,40 @@ class EvaluationImage:
     objects: list[GroundTruthObject]
     width: int
     height: int
-    #: "dev" or "heldout". Entries without one count as development data, so a
-    #: manifest written without splits in mind never silently contributes to a
-    #: held-out result.
-    split: str = "dev"
+    #: "dev" or "heldout". Required, with no default on purpose: an earlier
+    #: version gave it a default to silence a constructor error, and every
+    #: image then reported as "dev" however the manifest labelled it --
+    #: including held-out ones. A missing argument must fail loudly here.
+    split: str
 
     @property
     def is_clean_control(self) -> bool:
         return not [o for o in self.objects if o.kind != "person"]
 
 
+VALID_SPLITS = ("dev", "heldout")
+
+
 class DatasetError(ValueError):
     pass
+
+
+def _split_of(entry: dict, manifest_path) -> str:
+    """The entry's split, validated.
+
+    An entry with no split counts as development data -- the safe default,
+    since it means a manifest written without splits in mind never silently
+    contributes to a held-out result. An entry with an *unrecognised* split is
+    an error rather than a silent demotion to dev, because "held_out" or
+    "holdout" quietly becoming dev is precisely how held-out data leaks into a
+    development run.
+    """
+    split = entry.get("split", "dev")
+    if split not in VALID_SPLITS:
+        raise DatasetError(
+            f"{manifest_path}: image {entry.get('image_id')} has split {split!r}; "
+            f"expected one of {list(VALID_SPLITS)}.")
+    return split
 
 
 def load(manifest_path: str | Path, *, split: str | None = None) -> list[EvaluationImage]:
@@ -91,7 +113,8 @@ def load(manifest_path: str | Path, *, split: str | None = None) -> list[Evaluat
         images.append(EvaluationImage(
             image_id=entry["image_id"], path=path, tier=entry.get("tier", "A"),
             provenance=entry["provenance"], licence=entry.get("licence", ""),
-            objects=objects, width=width, height=height))
+            objects=objects, width=width, height=height,
+            split=_split_of(entry, manifest_path)))
 
     return images
 

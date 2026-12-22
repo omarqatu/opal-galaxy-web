@@ -194,6 +194,7 @@ class Pass2Provider(SimulatedProvider):
             detections.append(Detection(obj["kind"], obj["box"], confidence=0.8))
 
         return ProviderResult(detections=detections, uncertain=self.uncertain,
+                              people_present=False,
                               tokens_in=(width * height) // 2000 + 300, tokens_out=90,
                               seconds=time.perf_counter() - started)
 

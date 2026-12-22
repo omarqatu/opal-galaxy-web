@@ -58,8 +58,10 @@ class Detection:
 @dataclass
 class ProviderResult:
     detections: list[Detection] = field(default_factory=list)
-    people_present: bool = False
-    uncertain: bool = False
+    #: None means the provider did not say. Unknown is not false: the pipeline
+    #: routes an image to a human rather than assume the reassuring answer.
+    people_present: bool | None = None
+    uncertain: bool | None = None
     tokens_in: int | None = 0
     tokens_out: int | None = 0
     thinking_tokens: int = 0
@@ -71,8 +73,10 @@ class ProviderResult:
     #: rather than dropped quietly, because a malformed *sensitive* detection
     #: means something was seen and not located, which must reach a human.
     malformed: int = 0
-    #: True when the response itself could not be parsed into the expected shape.
+    #: True when the response itself could not be parsed or failed validation.
     malformed_response: bool = False
+    #: Why it failed, for the report and for the manual-review reason.
+    malformed_reason: str = ""
 
 
 def validate_detection(kind: str, box, confidence, width: int, height: int,

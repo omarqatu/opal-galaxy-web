@@ -58,18 +58,26 @@ a detector. See `PROTOCOL.md` §4a.
 | `harness/providers/` | `fake` (offline), `gemini` (written, never yet executed), `local_yunet` (optional) |
 | `tools/make_fixtures.py` | Synthetic fixtures that test the harness, not any model |
 | `tools/annotate.py` | Local ground-truth annotation tool (loopback only, stdlib only) |
+| `tools/pilot.py` | The pilot run, with its approved scope enforced |
+| `tools/collect.py` | Register licensed non-client images into the evaluation set |
+| `tools/make_pilot_set.py` | 40 synthetic scenario fixtures (plumbing only, not photographs) |
+| `harness/store.py` | Incremental results; resume without re-billing |
+| `harness/providers/schema.py` | Strict response validation: unknown is never false |
 | `tools/measure_memory.py` | Peak memory at 12, 24 and 48 MP |
 | `tests/check_harness.py` | Geometry, redaction, metrics, leak reporting |
 | `tests/check_isolation.py` | Ground-truth isolation, verification safety, budget enforcement, build-context isolation |
+| `tests/check_pilot.py` | Strict validation, pilot scope, resume, dataset splits |
 | `tests/check_annotator.py` | The annotation tool, driven over HTTP end to end |
 
 ## Self-tests
 
-128 assertions across three suites, offline, in a few seconds. Most force a
+200 assertions across four suites, offline, in a few seconds. Most force a
 failure and assert that it is reported — a benchmark that can only show green is
 worthless. Among them: a detector that sees nothing must produce leaks; changing
 the answer key must not change a single routing decision; a second pass that
 says "uncertain" must not clear an image; a stray pixel outside the mask must be
 caught; an EXIF-rotated image must land its boxes in the right place; a
 perfectly correlated second pass must report 0% recovery; a run must stop at its
-spending ceiling; and no benchmark file may enter the Docker build context.
+spending ceiling; no benchmark file may enter the Docker build context; `{"detections": []}` with
+no `people_present` or `uncertain` must be rejected rather than read as a clean
+result; and a resumed run must not pay again for work already done.

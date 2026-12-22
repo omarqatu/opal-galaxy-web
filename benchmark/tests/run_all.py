@@ -14,7 +14,7 @@ from pathlib import Path
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]))
 
-SUITES = ("check_harness", "check_isolation", "check_annotator")
+SUITES = ("check_harness", "check_isolation", "check_pilot", "check_annotator")
 
 
 def main() -> int:

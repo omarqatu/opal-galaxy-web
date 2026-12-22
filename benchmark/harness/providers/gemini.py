@@ -23,6 +23,7 @@ from PIL import Image
 
 from ..guards import assert_paid_execution_approved
 from .base import SENSITIVE_KINDS, ProviderResult, TileGeometry, validate_detection
+from .schema import validate_entry, validate_response
 
 DETECTION_SCHEMA = {
     "type": "object",
@@ -147,57 +148,56 @@ class GeminiProvider:
         try:
             payload = json.loads(response.text)
         except (json.JSONDecodeError, TypeError, AttributeError) as exc:
-            return ProviderResult(error="", malformed_response=True, seconds=elapsed,
-                                  tokens_in=tokens_in, tokens_out=tokens_out,
+            return ProviderResult(malformed_response=True,
+                                  malformed_reason=f"response was not JSON: {exc}",
+                                  seconds=elapsed, tokens_in=tokens_in, tokens_out=tokens_out,
                                   thinking_tokens=thinking,
-                                  raw={"text": getattr(response, "text", ""),
-                                       "parse_error": str(exc)})
-        if not isinstance(payload, dict):
-            return ProviderResult(malformed_response=True, seconds=elapsed,
-                                  tokens_in=tokens_in, tokens_out=tokens_out,
-                                  thinking_tokens=thinking, raw={"payload": payload})
+                                  raw={"text": getattr(response, "text", "")})
 
-        width, height = tile.size
-        detections = []
-        malformed = 0
-        raw_detections = payload.get("detections")
-        if raw_detections is None:
-            # The schema requires the key. Its absence is a malformed response,
-            # not an empty result: "no detections" and "no answer" must never
-            # be collapsed, because one clears an image and the other cannot.
-            return ProviderResult(malformed_response=True, seconds=elapsed,
-                                  tokens_in=tokens_in, tokens_out=tokens_out,
-                                  thinking_tokens=thinking, raw=payload)
-        if not isinstance(raw_detections, list):
-            return ProviderResult(malformed_response=True, seconds=elapsed,
-                                  tokens_in=tokens_in, tokens_out=tokens_out,
-                                  thinking_tokens=thinking, raw=payload)
+        return parse_payload(payload, *tile.size, tokens_in=tokens_in,
+                             tokens_out=tokens_out, thinking=thinking, seconds=elapsed)
 
-        for entry in raw_detections:
-            if not isinstance(entry, dict):
-                malformed += 1
-                continue
-            box = entry.get("box_2d")
-            kind = entry.get("kind", "other_pii")
-            if not (isinstance(box, (list, tuple)) and len(box) == 4):
-                malformed += 1
-                continue
-            try:
-                pixels = boxes_to_pixels([float(v) for v in box], width, height)
-            except (TypeError, ValueError):
-                malformed += 1
-                continue
-            detection = validate_detection(kind, pixels, entry.get("confidence", 0.0),
-                                           width, height)
-            if detection is None:
-                malformed += 1
-                continue
-            detection.note = str(entry.get("note", ""))[:120]
-            detections.append(detection)
 
-        return ProviderResult(
-            detections=detections, malformed=malformed,
-            people_present=bool(payload.get("people_present", False)),
-            uncertain=bool(payload.get("uncertain", False)),
-            tokens_in=tokens_in, tokens_out=tokens_out, thinking_tokens=thinking,
-            seconds=elapsed, raw=payload)
+def parse_payload(payload, width: int, height: int, *, tokens_in=None, tokens_out=None,
+                  thinking: int = 0, seconds: float = 0.0) -> ProviderResult:
+    """Turn a decoded response into a ProviderResult, strictly.
+
+    Module-level and free of the SDK on purpose: this is the code path that
+    decides whether an image can be cleared, so it must be testable directly,
+    without a network call and without google-genai installed.
+    """
+    checked = validate_response(payload)
+    if not checked.ok:
+        # people_present and uncertain stay unknown here. They are NOT defaulted
+        # to False: an absent safety field once read as "certain, nobody there",
+        # which is the most reassuring possible reading of a response that said
+        # neither, and an image could be cleared on the strength of it.
+        return ProviderResult(malformed_response=True, malformed_reason=checked.reason,
+                              seconds=seconds, tokens_in=tokens_in, tokens_out=tokens_out,
+                              thinking_tokens=thinking, raw=payload)
+
+    detections = []
+    malformed = 0
+    reasons: list[str] = []
+    for entry in checked.entries:
+        usable, reason = validate_entry(entry)
+        if usable is None:
+            malformed += 1
+            if reason not in reasons:
+                reasons.append(reason)
+            continue
+        pixels = boxes_to_pixels(usable["box_2d"], width, height)
+        detection = validate_detection(usable["kind"], pixels, usable["confidence"],
+                                       width, height)
+        if detection is None:
+            malformed += 1
+            continue
+        detection.note = usable["note"]
+        detections.append(detection)
+
+    return ProviderResult(
+        detections=detections, malformed=malformed,
+        malformed_reason="; ".join(reasons[:3]),
+        people_present=checked.people_present, uncertain=checked.uncertain,
+        tokens_in=tokens_in, tokens_out=tokens_out, thinking_tokens=thinking,
+        seconds=seconds, raw=payload)

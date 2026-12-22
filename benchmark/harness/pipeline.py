@@ -61,6 +61,9 @@ class PipelineSettings:
     #: A malformed sensitive detection means the model saw something and failed
     #: to locate it. Never ignored.
     flag_on_malformed: bool = True
+    #: A provider that did not state people_present / uncertain has told us
+    #: nothing about them. Unknown is not false.
+    flag_on_unknown_safety_fields: bool = True
     #: Pass 2 finding anything on the redacted image is a residual.
     flag_on_pass2_detection: bool = True
 
@@ -73,6 +76,7 @@ class PipelineSettings:
 class PipelineResult:
     detections: list[Detection] = field(default_factory=list)
     redacted: Image.Image | None = None
+    safety_fields_unknown: bool = False
     mask: np.ndarray | None = None
     pixels_changed_outside: int = 0
     needs_manual_review: bool = False
@@ -174,11 +178,14 @@ def analyse(image: Image.Image, provider, settings: PipelineSettings | None = No
             result.seconds = time.perf_counter() - started
             return result
 
-        result.people_present = result.people_present or call.people_present
-        result.uncertain = result.uncertain or call.uncertain
+        if call.people_present is None or call.uncertain is None:
+            result.safety_fields_unknown = True
+        result.people_present = result.people_present or bool(call.people_present)
+        result.uncertain = result.uncertain or bool(call.uncertain)
         result.malformed += call.malformed
         if call.malformed_response:
-            result.flag("analysis response could not be parsed")
+            result.flag("analysis response failed validation"
+                        + (f": {call.malformed_reason}" if call.malformed_reason else ""))
 
         for detection in call.detections:
             collected.append(Detection(detection.kind, tile.to_original(detection.box),
@@ -213,6 +220,9 @@ def _apply_routing_rules(result: PipelineResult, image: Image.Image,
 
     if settings.flag_on_uncertain and result.uncertain:
         result.flag("detector reported uncertainty")
+    if settings.flag_on_unknown_safety_fields and result.safety_fields_unknown:
+        result.flag("detector did not state people_present / uncertain; "
+                    "unknown is not false")
     if settings.flag_on_malformed and result.malformed:
         result.flag(f"{result.malformed} malformed detection(s) could not be located")
     if len(redactable) > settings.max_detections:
@@ -289,12 +299,18 @@ def _verify(result: PipelineResult, redacted: Image.Image, pass2_provider,
             result.flag(f"verification call failed: {call.error}")
             return
         if call.malformed_response:
-            result.flag("verification response could not be parsed")
+            result.flag("verification response failed validation"
+                        + (f": {call.malformed_reason}" if call.malformed_reason else ""))
         if call.malformed:
             result.malformed += call.malformed
             result.flag(f"{call.malformed} malformed detection(s) in verification")
         if call.uncertain:
             result.flag("verification pass reported uncertainty")
+        if (settings.flag_on_unknown_safety_fields
+                and (call.uncertain is None or call.people_present is None)):
+            result.safety_fields_unknown = True
+            result.flag("verification pass did not state people_present / uncertain; "
+                        "unknown is not false")
 
         for detection in call.detections:
             if detection.kind in NON_REDACTED_KINDS:

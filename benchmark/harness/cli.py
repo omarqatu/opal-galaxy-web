@@ -37,8 +37,13 @@ def build_parser() -> argparse.ArgumentParser:
     parser.add_argument("--budget-approved", default=None,
                         help="YYYY-MM-DD:<approver>; required for a billing provider")
     parser.add_argument("--estimate-only", action="store_true")
-    parser.add_argument("--images", type=int, default=200,
-                        help="image count for --estimate-only")
+    parser.add_argument("--estimate-images", type=int, default=200, dest="estimate_images",
+                        help="image count for --estimate-only. Affects the ESTIMATE "
+                             "only; it never limits a real run. Use --limit for that, "
+                             "or benchmark/tools/pilot.py, which enforces the pilot "
+                             "scope rather than describing it.")
+    parser.add_argument("--limit", type=int, default=None,
+                        help="evaluate at most this many images from the manifest")
     parser.add_argument("--pass2-correlation", type=float, default=0.85,
                         help="offline only: how much pass 2 shares pass 1's blind spots")
     parser.add_argument("--max-usd", type=float, default=None,
@@ -60,7 +65,7 @@ def main(argv=None) -> int:
 
     if arguments.estimate_only:
         estimate = estimate_run(
-            images=arguments.images,
+            images=arguments.estimate_images,
             models=[CANDIDATE_MODELS["cheap"], CANDIDATE_MODELS["strong"],
                     CANDIDATE_MODELS["detection_reference"], CANDIDATE_MODELS["local"]],
             strategies=arguments.strategies,
@@ -75,6 +80,9 @@ def main(argv=None) -> int:
 
     images = dataset.load(arguments.manifest,
                           split="heldout" if arguments.heldout else "dev")
+    if arguments.limit is not None:
+        images = images[:arguments.limit]
+        print(f"limited to {len(images)} image(s)")
     summary = dataset.describe(images)
 
     if arguments.provider == "fake":
