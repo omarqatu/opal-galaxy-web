@@ -40,7 +40,7 @@
   <ul class="explore__links">
     <li><a class="explore__link" href="{{ home_url }}#brands"><span>{{ t|tr:"nav_brands" }}</span><span class="icon-dir" aria-hidden="true">{% include "includes/icons/arrow.svg" %}</span></a></li>
     {% for sp in service_pages %}<li><a class="explore__link" href="{% lurl sp.slug|slugpath %}"><span>{{ sp|tr:"title" }}</span><span class="icon-dir" aria-hidden="true">{% include "includes/icons/arrow.svg" %}</span></a></li>{% endfor %}
-    {% if gallery_url %}<li><a class="explore__link" href="{{ gallery_url }}"><span>{% translate "Media" %}</span><span class="icon-dir" aria-hidden="true">{% include "includes/icons/arrow.svg" %}</span></a></li>{% endif %}
+    {% if gallery_url %}<li><a class="explore__link" href="{{ gallery_url }}"><span>{% translate "Gallery" %}</span><span class="icon-dir" aria-hidden="true">{% include "includes/icons/arrow.svg" %}</span></a></li>{% endif %}
   </ul>
 </div></section>
 {% else %}

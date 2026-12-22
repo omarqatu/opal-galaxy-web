@@ -1359,19 +1359,19 @@ class FieldGalleryPageTests(TestCase):
         en, ar = self.client.get("/").content.decode(), self.client.get("/ar/").content.decode()
         self.assertIn('<a class="link-arrow" href="/gallery/">View full gallery', en)
         self.assertIn('<a class="link-arrow" href="/ar/gallery/">عرض المعرض كاملاً', ar)
-        # Header: a direct Media link just before Contact, no About item; footer: About and Media in the Company column.
+        # Header: a direct Gallery link just before Contact, no About item; footer: About and Gallery in the Company column.
         header = en.split("<header")[1].split("</header>")[0]
-        self.assertIn('<li><a href="/gallery/">Media</a></li>', header)
+        self.assertIn('<li><a href="/gallery/">Gallery</a></li>', header)
         self.assertEqual(header.count('href="/gallery/"'), 1)
         self.assertNotIn('href="/about/"', header)
         self.assertLess(header.index('href="/#contractors"'), header.index('href="/gallery/"'))
         self.assertLess(header.index('href="/gallery/"'), header.index('href="/contact/"'))
         self.assertEqual(header.count("nav-drop"), 3)
         footer = en.split('<footer')[1]
-        self.assertIn('<a href="/gallery/">Media</a>', footer)
+        self.assertIn('<a href="/gallery/">Gallery</a>', footer)
         self.assertIn('href="/about/"', footer)
         self.assertIn('<li><a href="/ar/gallery/">الوسائط</a></li>', ar.split("<header")[1].split("</header>")[0])
-        self.assertIn('<a href="/gallery/" aria-current="page">Media</a>',
+        self.assertIn('<a href="/gallery/" aria-current="page">Gallery</a>',
                       self.client.get("/gallery/").content.decode().split("<header")[1].split("</header>")[0])
         self.assertIn("/gallery/", self.client.get("/sitemap.xml").content.decode())
         self.assertEqual(self.client.get("/gallery/").status_code, 200)
@@ -1380,10 +1380,10 @@ class FieldGalleryPageTests(TestCase):
         self.assertIn('dir="rtl"', page.content.decode())
         self.assertIn("معرض الصور الميدانية", page.content.decode())
 
-    def test_header_order_is_products_brands_services_contractors_media_contact(self):
+    def test_header_order_is_products_brands_services_contractors_gallery_contact(self):
         import re
         self.make_page()
-        for path, labels in (("/", ["Products", "Brands", "Services", "Contractors", "Media", "Contact"]),
+        for path, labels in (("/", ["Products", "Brands", "Services", "Contractors", "Gallery", "Contact"]),
                              ("/ar/", None)):
             header = self.client.get(path).content.decode().split("<header")[1].split("</header>")[0]
             menu = header.split('id="menu"')[1].split('class="menu__foot"')[0]
@@ -1397,10 +1397,10 @@ class FieldGalleryPageTests(TestCase):
             for needle in ('class="lang"', 'tool-btn--call', 'tool-btn--wa', 'nav-quote', 'id="burger"', 'class="logo"'):
                 self.assertIn(needle, header)
 
-    def test_without_a_gallery_page_the_header_has_no_media_or_about_item(self):
+    def test_without_a_gallery_page_the_header_has_no_gallery_or_about_item(self):
         html = self.client.get("/").content.decode()
         header = html.split("<header")[1].split("</header>")[0]
-        self.assertNotIn("Media", header)
+        self.assertNotIn(">Gallery<", header)
         self.assertNotIn('href="/about/"', header)
         self.assertEqual(header.count("nav-drop"), 3)
         self.assertIn('href="/about/"', html.split("<footer")[1])       # About stays reachable from the footer
