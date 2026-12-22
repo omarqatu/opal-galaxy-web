@@ -1,0 +1,8 @@
+{% load i18n %}{% spaceless %}
+{% if status == "pending" %}{% translate "Being described" %}
+{% elif status == "ready" %}{% translate "Ready to review" %}
+{% elif status == "failed" %}{% translate "Needs text written by hand" %}
+{% elif status == "approved" %}{% translate "Published" %}
+{% elif status == "rejected" %}{% translate "Rejected" %}
+{% else %}{{ status }}{% endif %}
+{% endspaceless %}
