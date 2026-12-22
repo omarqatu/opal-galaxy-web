@@ -188,13 +188,19 @@ def review(request, batch_uuid):
             return redirect(reverse("sitemcp_review", args=[batch.uuid]))
 
         if action == "save":
-            _save_metadata(request, batch)
+            stale = _save_metadata(request, batch)
             messages.success(request, _("Changes saved."))
+            _report_stale(request, stale)
 
         elif action in ("approve", "approve_all"):
             if not can_approve(request.user):
                 raise PermissionDenied
-            _save_metadata(request, batch)
+            stale = _save_metadata(request, batch)
+            if stale:
+                # Do not walk someone into a confirmation screen built from text this form did
+                # not have. Send them back to look at what changed.
+                _report_stale(request, stale)
+                return redirect(reverse("sitemcp_review", args=[batch.uuid]))
             return _confirmation_page(request, batch, selected,
                                       everything=(action == "approve_all"))
 
@@ -260,7 +266,8 @@ def review(request, batch_uuid):
     return render(request, "sitemcp/review.html", {
         **i18n.context(request),
         "batch": batch,
-        "entries": [{"item": item, "blockers": item.publication_blockers()}
+        "entries": [{"item": item, "blockers": item.publication_blockers(),
+                     "version": item.fingerprint()}
                     for item in batch.items.select_related("category", "published_photo", "batch")],
         "items": items,
         "categories": list(GalleryCategory.objects.all().order_by("sort_order", "name_en")),
@@ -270,28 +277,56 @@ def review(request, batch_uuid):
     })
 
 
-def _save_metadata(request, batch) -> None:
-    """Apply the edits from the review form. Whatever a person typed wins over any suggestion."""
+def _save_metadata(request, batch) -> list[str]:
+    """Apply the edits from the review form. Whatever a person typed wins over any suggestion.
+
+    Each row carries the fingerprint its fields had when the form was rendered. If the stored row
+    no longer matches, somebody else -- another reviewer, or an MCP tool -- has changed it since,
+    and this form is showing stale text. Saving it would silently undo their work, so that row is
+    skipped and reported instead.
+    """
     if not batch.is_open:
-        return
+        return []
     categories = {str(c.pk): c for c in GalleryCategory.objects.all()}
-    for item in batch.items.exclude(status=PhotoBatchItem.APPROVED):
+    stale = []
+    for item in batch.items.select_related("batch", "category").exclude(
+            status=PhotoBatchItem.APPROVED):
         prefix = f"item-{item.uuid}-"
         if f"{prefix}present" not in request.POST:
             continue
+
+        seen = request.POST.get(f"{prefix}version", "")
         before = item.metadata()
-        for name, limit in (("title_en", 120), ("title_ar", 120), ("alt_en", 200),
-                            ("alt_ar", 200), ("caption_en", 200), ("caption_ar", 200)):
-            setattr(item, name, request.POST.get(prefix + name, "").strip()[:limit])
-        item.category = categories.get(request.POST.get(prefix + "category", ""))
+        proposed = {name: request.POST.get(prefix + name, "").strip()[:limit]
+                    for name, limit in (("title_en", 120), ("title_ar", 120), ("alt_en", 200),
+                                        ("alt_ar", 200), ("caption_en", 200),
+                                        ("caption_ar", 200))}
+        proposed_category = categories.get(request.POST.get(prefix + "category", ""))
+        unchanged = (proposed == before and proposed_category == item.category)
+        if seen and seen != item.fingerprint() and not unchanged:
+            stale.append(item.original_name)
+            continue
+
+        for name, value in proposed.items():
+            setattr(item, name, value)
+        item.category = proposed_category
         if item.metadata() != before:
             item.mark_human_edited()
         if item.status == PhotoBatchItem.FAILED and not item.metadata_problems():
-            # A person filled it in by hand; that is as good as a successful description.
+            # Written by hand, and complete. This is the explicit transition to ready: "ready"
+            # has to mean the same thing wherever it is read, so nothing publishes from failed.
             item.status = PhotoBatchItem.READY
             item.error = ""
             item.metadata_source = item.metadata_source or "manual"
         item.save()
+    return stale
+
+
+def _report_stale(request, stale: list[str]) -> None:
+    for name in stale:
+        messages.error(request, _(
+            "%(name)s was changed by someone else while this page was open, so your edits to it "
+            "were not saved. Reload and look at it again.") % {"name": name})
 
 
 def _confirmation_page(request, batch, selected, *, everything: bool):

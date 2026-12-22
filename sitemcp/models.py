@@ -298,6 +298,10 @@ class PhotoBatchItem(models.Model):
     # empty or placeholder alt attribute is worse than none -- it tells a screen reader the image
     # has been described when it has not.
     REQUIRED_FOR_PUBLICATION = ("title_en", "title_ar", "alt_en", "alt_ar")
+    #: Optional to have, but not optional to fake. A caption is published verbatim under the
+    #: photograph, so generated filler in one is as public as filler in a title -- it is only the
+    #: *absence* of a caption that is acceptable, not a stand-in for one.
+    OPTIONAL_FOR_PUBLICATION = ("caption_en", "caption_ar")
     MINIMUM_TITLE = 3
     MINIMUM_ALT = 10
 
@@ -345,6 +349,15 @@ class PhotoBatchItem(models.Model):
                 # Otherwise the English gets pasted into the Arabic field and the site ships
                 # a page that claims to be bilingual and is not.
                 problems.append(_("%(field)s contains no Arabic.") % {"field": label})
+
+        optional_labels = {"caption_en": _("English caption"),
+                           "caption_ar": _("Arabic caption")}
+        for field in self.OPTIONAL_FOR_PUBLICATION:
+            if self.is_placeholder(field):
+                problems.append(
+                    _("%(field)s is still the generated placeholder. Clear it or write a real "
+                      "one; a caption is optional, but filler is not.")
+                    % {"field": optional_labels[field]})
         return problems
 
     def publication_blockers(self) -> list[str]:
@@ -359,17 +372,18 @@ class PhotoBatchItem(models.Model):
         elif self.status == self.PENDING:
             blockers.append(_("Still being described."))
         elif self.status == self.FAILED:
-            # A failed description is not a failed photograph. It becomes publishable the moment
-            # someone writes the text themselves, which is why this is not a hard stop on its own.
-            blockers.append(_("Description failed; the text has to be written by hand."))
+            # A failed description is not a failed photograph: writing the text by hand moves the
+            # item to ready, and the save paths do that explicitly. Until then it is not
+            # publishable, so that "ready" means the same thing wherever it is read.
+            blockers.append(_("Description failed. Write the text and save it: the photograph "
+                              "becomes ready once the text is complete."))
+        elif self.status != self.READY:
+            blockers.append(_("Only a photograph marked ready can be published."))
         if not self.batch.privacy_confirmed_at:
             blockers.append(_("The batch has no privacy confirmation."))
         if not self.stored_name or not self.path.exists():
             blockers.append(_("The uploaded file is no longer in private storage."))
         blockers.extend(self.metadata_problems())
-        # A FAILED item whose text is complete is publishable; drop the soft stop in that case.
-        if self.status == self.FAILED and len(blockers) == 1:
-            return []
         return blockers
 
     def is_publishable(self) -> tuple[bool, str]:
@@ -404,15 +418,21 @@ class PhotoBatchItem(models.Model):
         from core.models import FieldPhoto, field_gallery_collection
         from .storage import open_item
 
+        # The batch first, then the item -- the same order accept_item takes them in, so the two
+        # can never deadlock against each other. Locking the batch is what makes a cancellation
+        # racing this call resolve one way or the other instead of both appearing to win.
+        batch = PhotoBatch.objects.select_for_update().get(pk=self.batch_id)
+
         # Re-read under the lock, and re-check everything against *that* row rather than against
         # the copy this request started with. Between the review page rendering and this call, the
         # batch may have been cancelled, the item rejected, or the text emptied -- and the stale
         # copy in memory would still say it was fine.
-        # of=("self",) locks this row only. Without it, select_related("category") makes a LEFT
-        # OUTER JOIN -- category is nullable -- and PostgreSQL refuses FOR UPDATE on the nullable
-        # side of an outer join. Locking the item is all that is wanted here in any case.
+        # of=("self",) locks the item row only. Without it, select_related("category") makes a
+        # LEFT OUTER JOIN -- category is nullable -- and PostgreSQL refuses FOR UPDATE on the
+        # nullable side of an outer join.
         locked = (PhotoBatchItem.objects.select_for_update(of=("self",))
-                  .select_related("batch", "category").get(pk=self.pk))
+                  .select_related("category").get(pk=self.pk))
+        locked.batch = batch
         if locked.published_photo_id:
             return locked.published_photo
 

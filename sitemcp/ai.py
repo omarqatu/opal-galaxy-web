@@ -114,8 +114,10 @@ class MockProvider:
             alt_en=f"[Placeholder] A {shape} field photograph. Replace this with a description "
                    "of what the photograph actually shows.",
             alt_ar="[نص مبدئي] صورة من الموقع. استبدل هذا النص بوصف لما تُظهره الصورة فعلاً.",
-            caption_en="[Placeholder] Edit or clear before publishing.",
-            caption_ar="[نص مبدئي] يُرجى تعديله أو مسحه قبل النشر.",
+            # No caption at all. A caption is optional, so the honest stand-in for one is
+            # nothing -- filler here would be published verbatim under the photograph.
+            caption_en="",
+            caption_ar="",
             category_slug="",          # never guess a category
             source=self.name, placeholder=True,
             warnings=["Simulated text, not a description of this photograph. It cannot be "

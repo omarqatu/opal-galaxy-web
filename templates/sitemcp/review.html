@@ -35,6 +35,11 @@
   <section style="border:1px solid #ddd;border-radius:8px;padding:1rem;margin-bottom:1rem;
                   display:flex;gap:1rem;flex-wrap:wrap">
     <input type="hidden" name="item-{{ item.uuid }}-present" value="1">
+    {% comment %}
+      What this row's fields looked like when the page was rendered. If the stored row has moved
+      on, the save is refused for that row rather than quietly undoing whoever changed it.
+    {% endcomment %}
+    <input type="hidden" name="item-{{ item.uuid }}-version" value="{{ entry.version }}">
 
     <div style="flex:1 1 15rem;max-width:22rem">
       {% if item.stored_name %}

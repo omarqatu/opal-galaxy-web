@@ -91,11 +91,11 @@ tools, the review page and any future caller all meet the same rule.
 A photograph may be published when:
 
 * its batch is open, and the privacy confirmation has been given;
-* it is not already published, rejected, or still being described;
+* it is **ready** — not pending, failed, rejected or already published;
 * the uploaded file is still in private storage;
 * it has a **title and alt text in both languages**, each long enough to be a description
   (3 characters for a title, 10 for alt text);
-* no required field still holds **placeholder text** from the mock provider;
+* no field holds **placeholder text** from the mock provider — captions included;
 * the Arabic fields actually contain Arabic.
 
 Captions are optional — a photograph can stand without one. Titles and alt text are not. Alt text
@@ -104,8 +104,15 @@ worse than an empty one: it tells a screen reader the image has been described w
 The Arabic check exists because without it the English gets pasted across and the site ships a page
 that claims to be bilingual and is not.
 
+Captions are optional to *have* but not optional to *fake*: a caption is published verbatim under
+the photograph, so generated filler there is as public as filler in a title. The mock writes no
+caption at all, and a caption left over from an older placeholder blocks publication until it is
+cleared or replaced.
+
 A **failed** item is not a failed photograph. The description failed; the file is fine. Writing the
-text by hand makes it publishable, and the review page moves it to `ready` when someone does.
+text by hand and saving moves it to `ready`, and only then can it be published — "ready" has to
+mean the same thing wherever it is read, so nothing publishes straight from `failed`. Both the
+review page and `opal_gallery_update_metadata` make that transition.
 
 ## Approving
 
@@ -122,7 +129,14 @@ their text** as that screen showed them, so:
   screen nobody read.
 
 Everything is re-checked inside the publishing transaction, against the locked row — not against
-the copy the request started with.
+the copy the request started with. The batch row is locked first and the item second, the same
+order uploads take them in, so a cancellation arriving at the same moment resolves one way or the
+other and the two can never deadlock.
+
+Saving metadata is guarded the same way. Each row on the review page carries a version of the text
+it was rendered with; if the stored row has moved on — another reviewer, or an MCP tool — that row
+is skipped and reported rather than silently overwriting their work. `opal_gallery_list_items`
+returns the same version, and `opal_gallery_update_metadata` accepts it for the same purpose.
 
 It is idempotent: the row is locked, and a second call returns the `FieldPhoto` the first one made.
 Two reviewers clicking at once cannot both publish. It reuses the `FieldPhoto` that

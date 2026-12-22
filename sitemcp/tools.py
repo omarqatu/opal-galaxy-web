@@ -62,6 +62,9 @@ def _item_summary(item: PhotoBatchItem) -> dict:
         "category": item.category.slug if item.category else "",
         "published": bool(item.published_photo_id),
         "publication_blockers": item.publication_blockers(),
+        # Pass this back to opal_gallery_update_metadata to be told, rather than silently
+        # overwrite, if someone changed the photograph in between.
+        "version": item.fingerprint(),
     }
 
 
@@ -120,8 +123,9 @@ def list_items(user, *, batch_id: str, status: str = "", **_) -> dict:
     return {"batch_id": str(batch.uuid), "items": [_item_summary(i) for i in items]}
 
 
-def update_metadata(user, *, batch_id: str, item_id: str, **fields) -> dict:
+def update_metadata(user, *, batch_id: str, item_id: str, version: str = "", **fields) -> dict:
     """Edit the suggested text for one photograph. Editing is not approving."""
+    expected_version = (version or "").strip()
     batch = _batch_for(user, batch_id, owner_only=False)
     _require(can_upload(user) or can_approve(user), "This account cannot edit gallery metadata.")
     # The same gate the review page applies. A tool must not be the easy way round a rule the
@@ -131,6 +135,7 @@ def update_metadata(user, *, batch_id: str, item_id: str, **fields) -> dict:
     _require(item is not None, f"No photograph {item_id} in this batch.")
     _require(item.status != PhotoBatchItem.APPROVED,
              "This photograph has been published; edit it in the Field gallery admin instead.")
+    before_version = item.fingerprint()
 
     limits = {"title_en": 120, "title_ar": 120, "alt_en": 200, "alt_ar": 200,
               "caption_en": 200, "caption_ar": 200}
@@ -154,8 +159,17 @@ def update_metadata(user, *, batch_id: str, item_id: str, **fields) -> dict:
         changed.append("category")
 
     _require(changed, "Nothing to change.")
+    # If the caller passed the version it last saw, hold it to that: a tool editing from a stale
+    # read would undo whatever a reviewer typed in the browser a moment earlier.
+    if expected_version:
+        _require(expected_version == before_version,
+                 "This photograph changed since you last read it. Call opal_gallery_list_items "
+                 "again and re-apply your edit to the current text.")
+
     item.mark_human_edited()
     if item.status == PhotoBatchItem.FAILED and not item.metadata_problems():
+        # The explicit transition: written by hand and complete, so now it is ready. Nothing
+        # publishes straight from failed.
         item.status = PhotoBatchItem.READY
         item.error = ""
         item.metadata_source = item.metadata_source or "manual"
@@ -274,7 +288,11 @@ TOOLS = [
             "alt_en": _STRING, "alt_ar": _STRING,
             "caption_en": _STRING, "caption_ar": _STRING,
             "category": {"type": "string",
-                         "description": "A category slug from opal_gallery_categories"}},
+                         "description": "A category slug from opal_gallery_categories"},
+            "version": {"type": "string",
+                        "description": "The version from opal_gallery_list_items. Pass it to be "
+                                       "told if someone else changed this photograph since you "
+                                       "read it, instead of overwriting their work."}},
             "required": ["batch_id", "item_id"]},
         "annotations": {"title": "Edit a description", "readOnlyHint": False,
                         "destructiveHint": False, "idempotentHint": True},

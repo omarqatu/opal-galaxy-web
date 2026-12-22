@@ -46,16 +46,35 @@ class PublicationEligibilityTests(BatchTestCase):
         with self.assertRaises(ValueError):
             pending.publish(self.approver)
 
-    def test_a_failed_item_becomes_publishable_once_the_text_is_written(self):
-        """A description failure is not a photograph failure."""
+    def test_a_failed_item_becomes_publishable_once_it_is_saved_as_ready(self):
+        """A description failure is not a photograph failure -- but completing the text is not
+        enough on its own. The item has to be moved to ready, and the save path does that."""
         failed = self.add_item(status=PhotoBatchItem.FAILED, colour=(20, 20, 200),
                                title_en="", title_ar="", alt_en="", alt_ar="")
         self.assertTrue(failed.publication_blockers())
-        failed.title_en = "Rooftop condensing unit"
-        failed.title_ar = "وحدة تكثيف على السطح"
-        failed.alt_en = "A condensing unit installed on a flat roof."
-        failed.alt_ar = "وحدة تكثيف مركّبة على سطح مستوٍ."
-        failed.save()
+
+        # Complete text, but still failed: not publishable yet.
+        PhotoBatchItem.objects.filter(pk=failed.pk).update(
+            title_en="Rooftop condensing unit", title_ar="وحدة تكثيف على السطح",
+            alt_en="A condensing unit installed on a flat roof.",
+            alt_ar="وحدة تكثيف مركّبة على سطح مستوٍ.")
+        failed.refresh_from_db()
+        self.assertEqual(failed.metadata_problems(), [])
+        self.assertTrue(failed.publication_blockers())
+        with self.assertRaises(ValueError):
+            failed.publish(self.approver)
+
+        # Saving it through the review page performs the transition.
+        self.client.force_login(self.approver)
+        prefix = f"item-{failed.uuid}-"
+        self.client.post(reverse("sitemcp_review", args=[self.batch.uuid]), {
+            "action": "save", f"{prefix}present": "1",
+            f"{prefix}title_en": "Rooftop condensing unit",
+            f"{prefix}title_ar": "وحدة تكثيف على السطح",
+            f"{prefix}alt_en": "A condensing unit installed on a flat roof.",
+            f"{prefix}alt_ar": "وحدة تكثيف مركّبة على سطح مستوٍ."})
+        failed.refresh_from_db()
+        self.assertEqual(failed.status, PhotoBatchItem.READY)
         self.assertEqual(failed.publication_blockers(), [])
         failed.publish(self.approver)
         self.assertEqual(FieldPhoto.objects.count(), 1)
@@ -579,13 +598,17 @@ class ConcurrencyTests(TransactionTestCase):
         self.assertEqual(PublicationRecord.objects.count(), 1)
         self.assertEqual(len(set(results)), 1)
 
-    def test_publishing_while_the_batch_is_cancelled_does_not_both_succeed(self):
+    def test_publishing_races_a_cancellation_to_a_single_answer(self):
+        """publish() locks the batch row before the item, so a cancellation committing at the
+        same moment resolves one way or the other -- never both."""
         item = self.make_item((40, 60, 80))
 
         def worker(index):
             if index == 0:
-                PhotoBatch.objects.filter(pk=self.batch.pk).update(
-                    status=PhotoBatch.CANCELLED)
+                with transaction.atomic():
+                    batch = PhotoBatch.objects.select_for_update().get(pk=self.batch.pk)
+                    batch.status = PhotoBatch.CANCELLED
+                    batch.save(update_fields=["status"])
                 return "cancelled"
             try:
                 item.publish(self.approver)
@@ -593,12 +616,60 @@ class ConcurrencyTests(TransactionTestCase):
             except ValueError:
                 return "refused"
 
-        self.run_together(worker, 2)
-        # Whichever order they land in, the gallery and the batch must agree afterwards.
+        results, errors = self.run_together(worker, 2)
+        self.assertFalse(errors, errors)
         self.batch.refresh_from_db()
-        if not self.batch.is_open:
-            published = FieldPhoto.objects.count()
-            self.assertLessEqual(published, 1)
+        published = FieldPhoto.objects.count()
+        if "published" in results:
+            # If publication won, it must have completed properly, with its audit record.
+            self.assertEqual(published, 1)
+            self.assertEqual(PublicationRecord.objects.count(), 1)
+        else:
+            self.assertEqual(published, 0)
+        self.assertFalse(self.batch.is_open)
+
+    def test_a_cancelled_batch_never_publishes_under_concurrency(self):
+        """Cancel first, then four publishers at once: none may get through."""
+        item = self.make_item((90, 30, 120))
+        PhotoBatch.objects.filter(pk=self.batch.pk).update(status=PhotoBatch.CANCELLED)
+
+        def worker(_index):
+            try:
+                item.publish(self.approver)
+                return "published"
+            except ValueError:
+                return "refused"
+
+        results, errors = self.run_together(worker, 4)
+        self.assertFalse(errors, errors)
+        self.assertEqual(results.count("published"), 0)
+        self.assertEqual(FieldPhoto.objects.count(), 0)
+
+    def test_concurrent_saves_do_not_lose_the_newer_text(self):
+        """Two reviewers with the page open; the one holding the stale version is refused."""
+        from sitemcp.views import _save_metadata
+
+        item = self.make_item((15, 155, 25))
+        stale_version = item.fingerprint()
+        PhotoBatchItem.objects.filter(pk=item.pk).update(title_en="Theirs, saved first")
+
+        class Request:
+            """_save_metadata only reads POST.get and `in`, so a dict is a faithful stand-in."""
+
+            def __init__(self, data):
+                self.POST = data
+
+        prefix = f"item-{item.uuid}-"
+        stale = _save_metadata(Request({
+            f"{prefix}present": "1", f"{prefix}version": stale_version,
+            f"{prefix}title_en": "Mine, from an old form", f"{prefix}title_ar": "نصي",
+            f"{prefix}alt_en": "Mine, an old description.", f"{prefix}alt_ar": "وصفي القديم.",
+            f"{prefix}caption_en": "", f"{prefix}caption_ar": "", f"{prefix}category": "",
+        }), PhotoBatch.objects.get(pk=self.batch.pk))
+
+        item.refresh_from_db()
+        self.assertEqual(item.title_en, "Theirs, saved first")
+        self.assertEqual(stale, ["p.jpg"])
 
     def test_concurrent_uploads_cannot_exceed_the_batch_limit(self):
         """The count-then-insert check is not atomic on its own; the constraint has to hold."""
@@ -738,3 +809,229 @@ class TranslatedValidationTests(BatchTestCase):
     def test_the_english_text_is_unchanged(self):
         page = self.client.get(reverse("sitemcp_review", args=[self.batch.uuid]) + "?lang=en")
         self.assertContains(page, "Arabic title is empty")
+
+
+# ================================================== third review: findings 2-4
+class PlaceholderCaptionTests(BatchTestCase):
+    """A caption is optional to have, but not optional to fake: it is published verbatim under
+    the photograph, so generated filler there is as public as filler in a title."""
+
+    def setUp(self):
+        super().setUp()
+        self.batch.confirm_privacy(self.uploader)
+
+    def described(self):
+        from sitemcp import ai
+        prepared = storage.prepare(upload_file(colour=(44, 88, 132)), self.batch.uuid)
+        item = PhotoBatchItem.objects.create(batch=self.batch, original_name="p.jpg",
+                                             status=PhotoBatchItem.PENDING, **prepared)
+        ai.describe_item(item)
+        item.status = PhotoBatchItem.READY
+        item.save()
+        return item
+
+    def test_the_mock_writes_no_caption_at_all(self):
+        item = self.described()
+        self.assertEqual(item.caption_en, "")
+        self.assertEqual(item.caption_ar, "")
+
+    def test_a_placeholder_caption_blocks_publication(self):
+        """Covers items described before the mock stopped writing captions."""
+        item = self.add_item(caption_en="[Placeholder] Edit or clear before publishing.",
+                             caption_ar="[نص مبدئي] يُرجى تعديله أو مسحه قبل النشر.")
+        item.placeholder_values = {"caption_en": item.caption_en,
+                                   "caption_ar": item.caption_ar}
+        item.save()
+        problems = " ".join(item.publication_blockers())
+        self.assertIn("English caption", problems)
+        self.assertIn("Arabic caption", problems)
+        with self.assertRaises(ValueError):
+            item.publish(self.approver)
+        self.assertEqual(FieldPhoto.objects.count(), 0)
+
+    def test_clearing_the_caption_is_enough(self):
+        item = self.add_item(caption_en="[Placeholder] x", caption_ar="[نص مبدئي] س")
+        item.placeholder_values = {"caption_en": item.caption_en,
+                                   "caption_ar": item.caption_ar}
+        item.save()
+        self.assertTrue(item.publication_blockers())
+        item.caption_en = ""
+        item.caption_ar = ""
+        item.save()
+        self.assertEqual(item.publication_blockers(), [])
+
+    def test_a_genuine_caption_is_still_optional(self):
+        self.assertEqual(self.add_item(caption_en="", caption_ar="").publication_blockers(), [])
+        self.assertEqual(self.add_item(colour=(5, 6, 7), caption_en="On a rooftop.",
+                                       caption_ar="على السطح.").publication_blockers(), [])
+
+    def test_placeholder_captions_never_reach_a_published_record(self):
+        """The property that matters, asserted on the FieldPhoto itself."""
+        item = self.add_item(caption_en="[Placeholder] filler", caption_ar="[نص مبدئي] حشو")
+        item.placeholder_values = {"caption_en": item.caption_en,
+                                   "caption_ar": item.caption_ar}
+        item.save()
+        self.client.force_login(self.approver)
+        self.publish_through_page(everything=True)
+        self.assertEqual(FieldPhoto.objects.count(), 0)
+        for photo in FieldPhoto.objects.all():
+            self.assertNotIn("Placeholder", photo.caption_en)
+
+
+class ReadyOnlyPublicationTests(BatchTestCase):
+    def setUp(self):
+        super().setUp()
+        self.batch.confirm_privacy(self.uploader)
+        self.oauth_client, _ = OAuthClient.register(name="c", redirect_uris=["https://x/cb"])
+        _t, self.access, _r = AccessToken.issue(
+            client=self.oauth_client, user=self.approver,
+            scope="gallery:read gallery:write", audience=f"{BASE}/mcp")
+
+    def tool(self, name, arguments):
+        response = self.client.post(
+            "/mcp", data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                     "params": {"name": name, "arguments": arguments}}),
+            content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {self.access}")
+        return response.json()["result"]
+
+    def test_only_ready_publishes(self):
+        for status in (PhotoBatchItem.PENDING, PhotoBatchItem.FAILED, PhotoBatchItem.REJECTED):
+            item = self.add_item(status=status, colour=(hash(status) % 200, 30, 40))
+            self.assertTrue(item.publication_blockers(), status)
+            with self.assertRaises(ValueError, msg=status):
+                item.publish(self.approver)
+        self.assertEqual(FieldPhoto.objects.count(), 0)
+        ready = self.add_item(colour=(1, 2, 3))
+        self.assertEqual(ready.publication_blockers(), [])
+        ready.publish(self.approver)
+        self.assertEqual(FieldPhoto.objects.count(), 1)
+
+    def test_a_complete_failed_item_is_still_not_publishable(self):
+        """Completing the text is not the same as marking it ready."""
+        item = self.add_item(status=PhotoBatchItem.FAILED, colour=(70, 70, 10))
+        self.assertEqual(item.metadata_problems(), [])
+        self.assertTrue(item.publication_blockers())
+
+    def test_an_mcp_edit_performs_the_same_transition(self):
+        item = self.add_item(status=PhotoBatchItem.FAILED, colour=(80, 20, 20),
+                             title_en="", title_ar="", alt_en="", alt_ar="")
+        self.tool("opal_gallery_update_metadata", {
+            "batch_id": str(self.batch.uuid), "item_id": str(item.uuid),
+            "title_en": "Ducted fan coil unit", "title_ar": "وحدة ملف مروحي",
+            "alt_en": "A ducted fan coil unit above a false ceiling.",
+            "alt_ar": "وحدة ملف مروحي فوق سقف مستعار."})
+        item.refresh_from_db()
+        self.assertEqual(item.status, PhotoBatchItem.READY)
+        self.assertEqual(item.publication_blockers(), [])
+
+    def test_bulk_publication_skips_everything_that_is_not_ready(self):
+        self.add_item(status=PhotoBatchItem.FAILED, colour=(33, 33, 33))
+        self.add_item(status=PhotoBatchItem.PENDING, colour=(44, 44, 44))
+        self.add_item(colour=(55, 55, 55))
+        self.client.force_login(self.approver)
+        self.publish_through_page(everything=True)
+        self.assertEqual(FieldPhoto.objects.count(), 1)
+
+
+class StaleEditTests(BatchTestCase):
+    """The confirmation fingerprint protected publication. Saving was still last-write-wins."""
+
+    def setUp(self):
+        super().setUp()
+        self.batch.confirm_privacy(self.uploader)
+        self.item = self.add_item()
+        self.client.force_login(self.approver)
+        self.oauth_client, _ = OAuthClient.register(name="c", redirect_uris=["https://x/cb"])
+        _t, self.access, _r = AccessToken.issue(
+            client=self.oauth_client, user=self.approver,
+            scope="gallery:read gallery:write", audience=f"{BASE}/mcp")
+
+    def stale_version(self):
+        version = self.item.fingerprint()
+        PhotoBatchItem.objects.filter(pk=self.item.pk).update(
+            title_en="Written by somebody else")
+        return version
+
+    def test_the_review_page_renders_a_version_for_each_row(self):
+        page = self.client.get(reverse("sitemcp_review", args=[self.batch.uuid]))
+        self.assertContains(page, f"item-{self.item.uuid}-version")
+
+    def test_a_stale_save_does_not_overwrite_newer_text(self):
+        version = self.stale_version()
+        prefix = f"item-{self.item.uuid}-"
+        response = self.client.post(reverse("sitemcp_review", args=[self.batch.uuid]), {
+            "action": "save", f"{prefix}present": "1", f"{prefix}version": version,
+            f"{prefix}title_en": "Stale text from an old form",
+            f"{prefix}title_ar": "نص قديم", f"{prefix}alt_en": "Stale alt text here.",
+            f"{prefix}alt_ar": "نص بديل قديم."}, follow=True)
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.title_en, "Written by somebody else")
+        self.assertContains(response, "changed by someone else")
+
+    def test_a_stale_publish_attempt_stops_before_the_confirmation_screen(self):
+        version = self.stale_version()
+        prefix = f"item-{self.item.uuid}-"
+        response = self.client.post(reverse("sitemcp_review", args=[self.batch.uuid]), {
+            "action": "approve_all", f"{prefix}present": "1", f"{prefix}version": version,
+            f"{prefix}title_en": "Stale", f"{prefix}title_ar": "قديم",
+            f"{prefix}alt_en": "Stale alt text.", f"{prefix}alt_ar": "نص بديل قديم."})
+        self.assertEqual(response.status_code, 302)
+        self.assertEqual(FieldPhoto.objects.count(), 0)
+
+    def test_a_current_save_still_works(self):
+        prefix = f"item-{self.item.uuid}-"
+        self.client.post(reverse("sitemcp_review", args=[self.batch.uuid]), {
+            "action": "save", f"{prefix}present": "1",
+            f"{prefix}version": self.item.fingerprint(),
+            f"{prefix}title_en": "A corrected title", f"{prefix}title_ar": "عنوان مصحّح",
+            f"{prefix}alt_en": "A corrected description of the unit.",
+            f"{prefix}alt_ar": "وصف مصحّح للوحدة."})
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.title_en, "A corrected title")
+
+    def test_resubmitting_an_unchanged_row_is_not_treated_as_stale(self):
+        """Someone else edited a different field; this row is untouched, so saving it is a no-op
+        rather than a conflict to shout about."""
+        version = self.item.fingerprint()
+        PhotoBatchItem.objects.filter(pk=self.item.pk).update(caption_en="theirs")
+        prefix = f"item-{self.item.uuid}-"
+        self.client.post(reverse("sitemcp_review", args=[self.batch.uuid]), {
+            "action": "save", f"{prefix}present": "1", f"{prefix}version": version,
+            f"{prefix}title_en": self.item.title_en, f"{prefix}title_ar": self.item.title_ar,
+            f"{prefix}alt_en": self.item.alt_en, f"{prefix}alt_ar": self.item.alt_ar,
+            f"{prefix}caption_en": "theirs", f"{prefix}caption_ar": self.item.caption_ar,
+            f"{prefix}category": str(self.item.category_id)})
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.caption_en, "theirs")
+
+    def tool(self, arguments):
+        response = self.client.post(
+            "/mcp", data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                     "params": {"name": "opal_gallery_update_metadata",
+                                                "arguments": arguments}}),
+            content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {self.access}")
+        return response.json()["result"]
+
+    def test_an_mcp_edit_with_a_stale_version_is_refused(self):
+        version = self.stale_version()
+        result = self.tool({"batch_id": str(self.batch.uuid), "item_id": str(self.item.uuid),
+                            "version": version, "title_en": "From a stale read"})
+        self.assertTrue(result["isError"])
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.title_en, "Written by somebody else")
+
+    def test_an_mcp_edit_with_the_current_version_succeeds(self):
+        result = self.tool({"batch_id": str(self.batch.uuid), "item_id": str(self.item.uuid),
+                            "version": self.item.fingerprint(), "title_en": "Current edit"})
+        self.assertFalse(result.get("isError"), result)
+        self.item.refresh_from_db()
+        self.assertEqual(self.item.title_en, "Current edit")
+
+    def test_list_items_hands_back_a_version_to_use(self):
+        response = self.client.post(
+            "/mcp", data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                     "params": {"name": "opal_gallery_list_items",
+                                                "arguments": {"batch_id": str(self.batch.uuid)}}}),
+            content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {self.access}")
+        item = response.json()["result"]["structuredContent"]["items"][0]
+        self.assertEqual(item["version"], self.item.fingerprint())
