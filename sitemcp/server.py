@@ -1,0 +1,224 @@
+"""The MCP endpoint: JSON-RPC 2.0 over Streamable HTTP.
+
+Every method this server implements answers immediately with a single JSON object, which the
+Streamable HTTP transport explicitly allows. That means no SSE stream, no long-lived connection
+and no event loop -- it is an ordinary Django view, and it runs on the gunicorn workers the site
+already has. Nothing here needs Redis, Celery or an ASGI server.
+
+The transport rules that are easy to get wrong, and are therefore tested:
+
+* ``Accept`` must include both ``application/json`` and ``text/event-stream``; we answer JSON.
+* A notification (a request with no ``id``) gets 202 and an empty body, never a JSON-RPC result.
+* ``MCP-Protocol-Version`` is echoed, and an unsupported version is refused before anything runs.
+* An unauthenticated request gets 401 with ``WWW-Authenticate`` naming our metadata document, which
+  is how a client discovers where to authorize.
+
+Authorization is checked per request and per tool. A JSON-RPC error carries the tool's complaint;
+a transport error carries an HTTP status. Mixing those up makes clients retry things they should
+not, so they stay separate here.
+"""
+from __future__ import annotations
+
+import json
+import logging
+
+from django.http import HttpResponse, JsonResponse
+from django.utils import timezone
+from django.views.decorators.csrf import csrf_exempt
+
+from . import oauth, tools
+
+logger = logging.getLogger(__name__)
+
+PROTOCOL_VERSION = "2025-06-18"
+SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")
+
+SERVER_INFO = {"name": "opal-galaxy-site", "version": "1.0.0"}
+
+#: Shown to the client as guidance. The first 512 characters have to stand on their own, because
+#: that is all some clients read.
+INSTRUCTIONS = (
+    "Tools for the Opal Galaxy field photograph gallery. To add photographs: call "
+    "opal_gallery_create_batch, give the person the upload URL to open in a browser while signed "
+    "in, then opal_gallery_review for the link where they approve. Photographs are NOT checked "
+    "automatically for faces, vehicle plates or personal information; the person uploading must "
+    "prepare them. Nothing is published without a person approving it on the review page. Never "
+    "invent equipment brands, capacities, project locations or customer names."
+)
+
+# JSON-RPC 2.0
+PARSE_ERROR = -32700
+INVALID_REQUEST = -32600
+METHOD_NOT_FOUND = -32601
+INVALID_PARAMS = -32602
+INTERNAL_ERROR = -32603
+
+
+def _rpc_error(request_id, code: int, message: str, status: int = 200):
+    return JsonResponse({"jsonrpc": "2.0", "id": request_id,
+                         "error": {"code": code, "message": message}}, status=status)
+
+
+def _rpc_result(request_id, result):
+    response = JsonResponse({"jsonrpc": "2.0", "id": request_id, "result": result})
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+def _unauthorized(error: str = "missing_token", scope: str = ""):
+    response = JsonResponse(
+        {"error": "unauthorized",
+         "error_description": "A valid OAuth access token for this server is required."},
+        status=401)
+    response["WWW-Authenticate"] = oauth.challenge_header(error=error, scope=scope)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+def _forbidden(scope: str):
+    response = JsonResponse(
+        {"error": "insufficient_scope",
+         "error_description": f"This token does not carry the {scope} scope."}, status=403)
+    response["WWW-Authenticate"] = oauth.challenge_header(error="insufficient_scope", scope=scope)
+    response["Cache-Control"] = "no-store"
+    return response
+
+
+@csrf_exempt
+def endpoint(request):
+    """The single MCP endpoint. POST carries JSON-RPC; GET says how to connect."""
+    if request.method == "GET":
+        # A browser or a curious person. Not an SSE stream: this server never opens one.
+        return JsonResponse({
+            "server": SERVER_INFO,
+            "protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
+            "transport": "streamable-http",
+            "authorization": f"{oauth.issuer()}/.well-known/oauth-protected-resource",
+            "note": "POST JSON-RPC 2.0 here with an OAuth bearer token.",
+        })
+    if request.method != "POST":
+        response = HttpResponse(status=405)
+        response["Allow"] = "GET, POST"
+        return response
+
+    version = request.headers.get("MCP-Protocol-Version", PROTOCOL_VERSION)
+    if version not in SUPPORTED_PROTOCOL_VERSIONS:
+        return JsonResponse(
+            {"error": "unsupported_protocol_version",
+             "supported": list(SUPPORTED_PROTOCOL_VERSIONS), "requested": version}, status=400)
+
+    try:
+        payload = json.loads(request.body or b"")
+    except (json.JSONDecodeError, UnicodeDecodeError):
+        return _rpc_error(None, PARSE_ERROR, "The request body is not valid JSON.", status=400)
+
+    if isinstance(payload, list):
+        # Batching was removed from the protocol, and supporting it halfway is worse than not at
+        # all: a client would get one answer for several requests.
+        return _rpc_error(None, INVALID_REQUEST,
+                          "Batched requests are not supported; send one request per POST.",
+                          status=400)
+    if not isinstance(payload, dict):
+        return _rpc_error(None, INVALID_REQUEST, "The request must be a JSON object.", status=400)
+
+    method = payload.get("method", "")
+    request_id = payload.get("id")
+    parameters = payload.get("params") or {}
+    if not isinstance(parameters, dict):
+        return _rpc_error(request_id, INVALID_PARAMS, "params must be an object.")
+
+    is_notification = "id" not in payload
+    response = _dispatch(request, method, parameters, request_id,
+                         is_notification=is_notification, version=version)
+    if response is not None and "MCP-Protocol-Version" not in response:
+        response["MCP-Protocol-Version"] = version
+    return response
+
+
+def _dispatch(request, method, parameters, request_id, *, is_notification, version):
+    # initialize is answered without a token: a client has to be able to see what this is, and
+    # discover where to authorize, before it has anything to authorize with.
+    if method == "initialize":
+        return _rpc_result(request_id, {
+            "protocolVersion": version,
+            "capabilities": {"tools": {"listChanged": False}},
+            "serverInfo": SERVER_INFO,
+            "instructions": INSTRUCTIONS,
+        })
+
+    if is_notification:
+        # Notifications get no body at all, whatever they were. Answering one with a JSON-RPC
+        # object is a protocol violation that some clients report as a hang.
+        return HttpResponse(status=202)
+
+    if method == "ping":
+        return _rpc_result(request_id, {})
+
+    token, error = oauth.authenticate(request.headers.get("Authorization", ""))
+    if token is None:
+        return _unauthorized(error)
+    token.last_used = timezone.now()
+    token.save(update_fields=["last_used"])
+
+    if method == "tools/list":
+        if not token.has_scope("gallery:read"):
+            return _forbidden("gallery:read")
+        return _rpc_result(request_id, {"tools": tools.public_listing()})
+
+    if method == "tools/call":
+        return _call_tool(token, parameters, request_id)
+
+    if method in ("resources/list", "prompts/list"):
+        # Declared in no capability, so a well-behaved client will not ask; answered emptily
+        # anyway, because some ask regardless and an error there reads as a broken server.
+        return _rpc_result(request_id, {method.split("/")[0]: []})
+
+    return _rpc_error(request_id, METHOD_NOT_FOUND, f"Unknown method {method!r}.")
+
+
+def _call_tool(token, parameters, request_id):
+    name = parameters.get("name", "")
+    arguments = parameters.get("arguments") or {}
+    if not isinstance(arguments, dict):
+        return _rpc_error(request_id, INVALID_PARAMS, "arguments must be an object.")
+
+    tool = tools.BY_NAME.get(name)
+    if tool is None:
+        return _rpc_error(request_id, METHOD_NOT_FOUND, f"Unknown tool {name!r}.")
+    if not token.has_scope(tool["scope"]):
+        return _forbidden(tool["scope"])
+
+    # Arguments come from a model and are not to be trusted as keyword names.
+    allowed = set(tool["inputSchema"].get("properties", {}))
+    unexpected = set(arguments) - allowed
+    if unexpected:
+        return _tool_failure(request_id,
+                             f"Unexpected argument(s): {', '.join(sorted(unexpected))}.")
+    missing = set(tool["inputSchema"].get("required", [])) - set(arguments)
+    if missing:
+        return _tool_failure(request_id, f"Missing argument(s): {', '.join(sorted(missing))}.")
+
+    try:
+        result = tool["handler"](token.user, **arguments)
+    except tools.ToolError as problem:
+        # A tool's complaint is a result, not a transport error: the model should read it and try
+        # something else, not treat the connection as broken.
+        return _tool_failure(request_id, str(problem))
+    except Exception:
+        logger.exception("MCP tool %s failed", name)
+        return _rpc_error(request_id, INTERNAL_ERROR,
+                          "The tool failed. The problem has been logged.")
+
+    return _rpc_result(request_id, {
+        "content": [{"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2,
+                                                        default=str)}],
+        "structuredContent": result,
+        "isError": False,
+    })
+
+
+def _tool_failure(request_id, message: str):
+    return _rpc_result(request_id, {
+        "content": [{"type": "text", "text": message}],
+        "isError": True,
+    })

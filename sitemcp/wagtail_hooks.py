@@ -7,7 +7,7 @@ from django.urls import path, reverse
 from wagtail import hooks
 from wagtail.admin.menu import MenuItem
 
-from . import views
+from . import oauth_views, views
 
 
 @hooks.register("register_admin_urls")
@@ -21,6 +21,9 @@ def batch_urls():
         path("field-gallery/batch/<uuid:batch_uuid>/review/", views.review, name="sitemcp_review"),
         path("field-gallery/batch/<uuid:batch_uuid>/item/<uuid:item_uuid>/file/", views.item_file,
              name="sitemcp_item_file"),
+        # The consent page lives in the admin so that granting access means being signed in as the
+        # account whose permissions the token will carry.
+        path("mcp/authorize/", oauth_views.authorize, name="sitemcp_oauth_authorize"),
     ]
 
 

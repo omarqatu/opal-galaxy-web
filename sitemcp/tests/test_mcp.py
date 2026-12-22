@@ -1,0 +1,349 @@
+"""The MCP endpoint: transport rules, authorization, and what the tools will and will not do."""
+from __future__ import annotations
+
+import json
+
+from django.test import override_settings
+from django.urls import reverse
+
+from core.models import FieldPhoto
+from sitemcp import tools
+from sitemcp.models import PhotoBatch, PhotoBatchItem
+from sitemcp.oauth import AccessToken, OAuthClient
+from sitemcp.tests.test_batches import BatchTestCase
+
+BASE = "https://new.opal-galaxy.com"
+
+
+@override_settings(SITE_BASE_URL=BASE, ALLOWED_HOSTS=["*"])
+class McpTestCase(BatchTestCase):
+    def setUp(self):
+        super().setUp()
+        self.oauth_client, _ = OAuthClient.register(
+            name="Claude", redirect_uris=["https://claude.ai/api/mcp/auth_callback"])
+        self.token, self.access, _ = AccessToken.issue(
+            client=self.oauth_client, user=self.uploader,
+            scope="gallery:read gallery:write", audience=f"{BASE}/mcp")
+        self.approver_token, self.approver_access, _ = AccessToken.issue(
+            client=self.oauth_client, user=self.approver,
+            scope="gallery:read gallery:write", audience=f"{BASE}/mcp")
+
+    def rpc(self, method, params=None, *, access=None, request_id=1, headers=None,
+            protocol="2025-06-18"):
+        body = {"jsonrpc": "2.0", "method": method}
+        if request_id is not None:
+            body["id"] = request_id
+        if params is not None:
+            body["params"] = params
+        extra = {"HTTP_ACCEPT": "application/json, text/event-stream",
+                 "HTTP_MCP_PROTOCOL_VERSION": protocol}
+        token = self.access if access is None else access
+        if token:
+            extra["HTTP_AUTHORIZATION"] = f"Bearer {token}"
+        extra.update(headers or {})
+        return self.client.post("/mcp", data=json.dumps(body),
+                                content_type="application/json", **extra)
+
+    def call(self, name, arguments=None, *, access=None):
+        response = self.rpc("tools/call", {"name": name, "arguments": arguments or {}},
+                            access=access)
+        self.assertEqual(response.status_code, 200, response.content)
+        return response.json()["result"]
+
+    def structured(self, name, arguments=None, *, access=None):
+        result = self.call(name, arguments, access=access)
+        self.assertFalse(result.get("isError"), result)
+        return result["structuredContent"]
+
+
+class TransportTests(McpTestCase):
+    def test_initialize_works_without_a_token(self):
+        """A client has to see what this is, and find where to authorize, before it has a token."""
+        response = self.rpc("initialize", {"protocolVersion": "2025-06-18"}, access="")
+        self.assertEqual(response.status_code, 200)
+        result = response.json()["result"]
+        self.assertEqual(result["serverInfo"]["name"], "opal-galaxy-site")
+        self.assertIn("tools", result["capabilities"])
+
+    def test_the_instructions_warn_about_privacy_in_the_first_512_characters(self):
+        from sitemcp.server import INSTRUCTIONS
+        opening = INSTRUCTIONS[:512].lower()
+        self.assertIn("not checked automatically", opening)
+        self.assertIn("approving", opening.replace("approve", "approving"))
+
+    def test_an_unauthenticated_call_gets_401_pointing_at_the_metadata(self):
+        response = self.rpc("tools/list", access="")
+        self.assertEqual(response.status_code, 401)
+        challenge = response["WWW-Authenticate"]
+        self.assertIn("Bearer", challenge)
+        self.assertIn(f'resource_metadata="{BASE}/.well-known/oauth-protected-resource"', challenge)
+
+    def test_an_invalid_token_gets_401(self):
+        response = self.rpc("tools/list", access="not-a-real-token")
+        self.assertEqual(response.status_code, 401)
+        self.assertIn('error="invalid_token"', response["WWW-Authenticate"])
+
+    def test_a_notification_gets_202_and_no_body(self):
+        """Answering a notification with a JSON-RPC object reads to some clients as a hang."""
+        response = self.rpc("notifications/initialized", request_id=None)
+        self.assertEqual(response.status_code, 202)
+        self.assertEqual(response.content, b"")
+
+    def test_the_protocol_version_is_echoed(self):
+        response = self.rpc("ping")
+        self.assertEqual(response["MCP-Protocol-Version"], "2025-06-18")
+
+    def test_an_unsupported_protocol_version_is_refused(self):
+        response = self.rpc("ping", protocol="1999-01-01")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"], "unsupported_protocol_version")
+
+    def test_malformed_json_is_a_parse_error(self):
+        response = self.client.post("/mcp", data=b"{nope", content_type="application/json",
+                                    HTTP_AUTHORIZATION=f"Bearer {self.access}")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"]["code"], -32700)
+
+    def test_a_batched_request_is_refused_rather_than_half_answered(self):
+        response = self.client.post("/mcp", data=json.dumps([{"jsonrpc": "2.0", "method": "ping",
+                                                              "id": 1}]),
+                                    content_type="application/json",
+                                    HTTP_AUTHORIZATION=f"Bearer {self.access}")
+        self.assertEqual(response.status_code, 400)
+        self.assertEqual(response.json()["error"]["code"], -32600)
+
+    def test_an_unknown_method_is_a_method_not_found(self):
+        result = self.rpc("does/not/exist").json()
+        self.assertEqual(result["error"]["code"], -32601)
+
+    def test_get_describes_how_to_connect_without_opening_a_stream(self):
+        response = self.client.get("/mcp")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response.json()["transport"], "streamable-http")
+
+    def test_the_endpoint_is_not_language_prefixed(self):
+        """A language prefix would change the canonical resource identifier."""
+        self.assertEqual(reverse("sitemcp_endpoint"), "/mcp")
+
+
+class ScopeTests(McpTestCase):
+    def test_a_read_only_token_cannot_create_a_batch(self):
+        token, access, _ = AccessToken.issue(
+            client=self.oauth_client, user=self.uploader, scope="gallery:read",
+            audience=f"{BASE}/mcp")
+        before = PhotoBatch.objects.count()
+        response = self.rpc("tools/call",
+                            {"name": "opal_gallery_create_batch", "arguments": {}}, access=access)
+        self.assertEqual(response.status_code, 403)
+        self.assertIn('scope="gallery:write"', response["WWW-Authenticate"])
+        self.assertEqual(PhotoBatch.objects.count(), before)
+
+    def test_a_read_only_token_can_list(self):
+        token, access, _ = AccessToken.issue(
+            client=self.oauth_client, user=self.uploader, scope="gallery:read",
+            audience=f"{BASE}/mcp")
+        response = self.rpc("tools/list", access=access)
+        self.assertEqual(response.status_code, 200)
+
+
+class ToolListingTests(McpTestCase):
+    def test_every_tool_is_listed_with_a_schema(self):
+        listed = self.rpc("tools/list").json()["result"]["tools"]
+        self.assertEqual(len(listed), 7)
+        for tool in listed:
+            self.assertTrue(tool["name"].startswith("opal_gallery_"))
+            self.assertEqual(tool["inputSchema"]["type"], "object")
+            self.assertTrue(tool["description"])
+
+    def test_handlers_and_scopes_are_not_exposed(self):
+        for tool in self.rpc("tools/list").json()["result"]["tools"]:
+            self.assertNotIn("handler", tool)
+            self.assertNotIn("scope", tool)
+
+    def test_read_only_tools_are_annotated_as_such(self):
+        """ChatGPT treats a tool without readOnlyHint as a write and asks before each call."""
+        listed = {t["name"]: t for t in self.rpc("tools/list").json()["result"]["tools"]}
+        self.assertTrue(listed["opal_gallery_batch_status"]["annotations"]["readOnlyHint"])
+        self.assertTrue(listed["opal_gallery_list_items"]["annotations"]["readOnlyHint"])
+        self.assertFalse(listed["opal_gallery_create_batch"]["annotations"]["readOnlyHint"])
+
+    def test_there_is_no_tool_that_publishes(self):
+        """The design rests on this: a model must not be able to turn a sentence into a public
+        photograph of a customer's premises."""
+        names = [t["name"] for t in self.rpc("tools/list").json()["result"]["tools"]]
+        for forbidden in ("publish", "approve"):
+            self.assertFalse([n for n in names if forbidden in n], names)
+
+    def test_an_unknown_tool_is_a_method_not_found(self):
+        result = self.rpc("tools/call", {"name": "opal_gallery_publish_everything"}).json()
+        self.assertEqual(result["error"]["code"], -32601)
+
+    def test_unexpected_arguments_are_refused(self):
+        result = self.call("opal_gallery_create_batch",
+                           {"title": "ok", "approved_for_publication": True})
+        self.assertTrue(result["isError"])
+        self.assertIn("approved_for_publication", result["content"][0]["text"])
+
+    def test_missing_required_arguments_are_refused(self):
+        result = self.call("opal_gallery_batch_status", {})
+        self.assertTrue(result["isError"])
+        self.assertIn("batch_id", result["content"][0]["text"])
+
+
+class ToolBehaviourTests(McpTestCase):
+    def test_create_batch_returns_an_upload_url_and_the_notice(self):
+        result = self.structured("opal_gallery_create_batch", {"title": "Rooftops"})
+        self.assertIn("/admin/field-gallery/batch/", result["upload_url"])
+        self.assertIn("?t=", result["upload_url"])
+        self.assertEqual(result["max_photographs"], 50)
+        self.assertFalse(result["privacy_confirmed"])
+        notice = result["privacy_notice"]
+        self.assertFalse(notice["automated_privacy_inspection"])
+        self.assertIn("يرجى التأكد", notice["arabic"]["notice"])
+        self.assertIn("ready for publication", notice["english"]["notice"])
+
+    def test_create_batch_says_photographs_are_not_checked(self):
+        result = self.structured("opal_gallery_create_batch")
+        self.assertIn("NOT checked automatically", result["next_step"])
+
+    def test_an_account_without_permissions_cannot_create_a_batch(self):
+        token, access, _ = AccessToken.issue(
+            client=self.oauth_client, user=self.stranger,
+            scope="gallery:read gallery:write", audience=f"{BASE}/mcp")
+        before = PhotoBatch.objects.count()
+        result = self.call("opal_gallery_create_batch", access=access)
+        self.assertTrue(result["isError"])
+        self.assertIn("cannot upload", result["content"][0]["text"])
+        self.assertEqual(PhotoBatch.objects.count(), before)
+        self.assertFalse(PhotoBatch.objects.filter(owner=self.stranger).exists())
+
+    def test_batch_status_reports_the_missing_confirmation(self):
+        created = self.structured("opal_gallery_create_batch")
+        status = self.structured("opal_gallery_batch_status",
+                                 {"batch_id": created["batch_id"]})
+        self.assertIn("privacy confirmation", status["blocked_on"])
+
+    def test_one_user_cannot_see_another_user_s_batch(self):
+        batch, _ = PhotoBatch.start(self.stranger, "Someone else's")
+        result = self.call("opal_gallery_batch_status", {"batch_id": str(batch.uuid)})
+        self.assertTrue(result["isError"])
+        self.assertIn("No batch", result["content"][0]["text"])
+
+    def test_an_approver_can_see_a_batch_they_did_not_upload(self):
+        self.batch.confirm_privacy(self.uploader)
+        self.add_item()
+        result = self.structured("opal_gallery_batch_status", {"batch_id": str(self.batch.uuid)},
+                                 access=self.approver_access)
+        self.assertEqual(result["counts"]["total"], 1)
+
+    def test_list_items_returns_the_suggestions(self):
+        self.batch.confirm_privacy(self.uploader)
+        self.add_item()
+        result = self.structured("opal_gallery_list_items", {"batch_id": str(self.batch.uuid)})
+        item = result["items"][0]
+        self.assertEqual(item["suggested"]["title_en"], "Rooftop unit")
+        self.assertEqual(item["suggested"]["title_ar"], "وحدة على السطح")
+        self.assertFalse(item["published"])
+
+    def test_update_metadata_edits_the_suggestion_only(self):
+        self.batch.confirm_privacy(self.uploader)
+        item = self.add_item()
+        result = self.structured("opal_gallery_update_metadata", {
+            "batch_id": str(self.batch.uuid), "item_id": str(item.uuid),
+            "title_en": "Packaged rooftop unit", "title_ar": "وحدة سطح مجمّعة"})
+        self.assertEqual(result["item"]["suggested"]["title_en"], "Packaged rooftop unit")
+        self.assertIn("Nothing is published", result["note"])
+        self.assertEqual(FieldPhoto.objects.count(), 0)
+
+    def test_update_metadata_refuses_a_category_that_does_not_exist(self):
+        """The categories are Opal's. A tool may choose among them, never add one."""
+        self.batch.confirm_privacy(self.uploader)
+        item = self.add_item()
+        result = self.call("opal_gallery_update_metadata", {
+            "batch_id": str(self.batch.uuid), "item_id": str(item.uuid),
+            "category": "invented-by-a-model"})
+        self.assertTrue(result["isError"])
+        self.assertIn("No gallery category", result["content"][0]["text"])
+        from core.models import GalleryCategory
+        self.assertFalse(GalleryCategory.objects.filter(slug="invented-by-a-model").exists())
+
+    def test_update_metadata_cannot_touch_a_published_photograph(self):
+        self.batch.confirm_privacy(self.uploader)
+        item = self.add_item()
+        item.publish(self.approver)
+        result = self.call("opal_gallery_update_metadata", {
+            "batch_id": str(self.batch.uuid), "item_id": str(item.uuid), "title_en": "Changed"})
+        self.assertTrue(result["isError"])
+        self.assertEqual(FieldPhoto.objects.get().title_en, "Rooftop unit")
+
+    def test_update_metadata_truncates_rather_than_failing_on_long_text(self):
+        self.batch.confirm_privacy(self.uploader)
+        item = self.add_item()
+        result = self.structured("opal_gallery_update_metadata", {
+            "batch_id": str(self.batch.uuid), "item_id": str(item.uuid),
+            "title_en": "x" * 500})
+        self.assertEqual(len(result["item"]["suggested"]["title_en"]), 120)
+
+    def test_review_returns_the_link_and_says_there_is_no_publishing_tool(self):
+        self.batch.confirm_privacy(self.uploader)
+        self.add_item()
+        result = self.structured("opal_gallery_review", {"batch_id": str(self.batch.uuid)})
+        self.assertIn(f"{BASE}/admin/field-gallery/batch/", result["review_url"])
+        self.assertIn("no tool that publishes", result["instructions"])
+        self.assertFalse(result["caller_may_publish"])      # the uploader cannot approve
+
+    def test_review_tells_an_approver_that_they_may_publish(self):
+        self.batch.confirm_privacy(self.uploader)
+        result = self.structured("opal_gallery_review", {"batch_id": str(self.batch.uuid)},
+                                 access=self.approver_access)
+        self.assertTrue(result["caller_may_publish"])
+
+    def test_cancel_batch_closes_it_without_touching_published_photographs(self):
+        self.batch.confirm_privacy(self.uploader)
+        item = self.add_item()
+        item.publish(self.approver)
+        result = self.structured("opal_gallery_cancel_batch", {"batch_id": str(self.batch.uuid)})
+        self.assertEqual(result["status"], PhotoBatch.CANCELLED)
+        self.assertEqual(result["already_published"], 1)
+        self.assertEqual(FieldPhoto.objects.filter(approved_for_publication=True).count(), 1)
+
+    def test_cancel_batch_refuses_someone_else_s_batch(self):
+        batch, _ = PhotoBatch.start(self.stranger, "Not yours")
+        result = self.call("opal_gallery_cancel_batch", {"batch_id": str(batch.uuid)})
+        self.assertTrue(result["isError"])
+        batch.refresh_from_db()
+        self.assertEqual(batch.status, PhotoBatch.DRAFT)
+
+    def test_categories_lists_only_what_exists(self):
+        result = self.structured("opal_gallery_categories")
+        self.assertEqual([c["slug"] for c in result["categories"]], ["installations"])
+        self.assertIn("created by Opal", result["note"])
+
+
+class NoPublicationThroughToolsTests(McpTestCase):
+    """The property the whole design rests on, asserted from the outside."""
+
+    def setUp(self):
+        super().setUp()
+        self.batch.confirm_privacy(self.uploader)
+        self.item = self.add_item()
+
+    def test_no_sequence_of_tool_calls_publishes_anything(self):
+        for tool in tools.TOOLS:
+            arguments = {}
+            schema = tool["inputSchema"].get("properties", {})
+            if "batch_id" in schema:
+                arguments["batch_id"] = str(self.batch.uuid)
+            if "item_id" in schema:
+                arguments["item_id"] = str(self.item.uuid)
+            self.call(tool["name"], arguments, access=self.approver_access)
+        self.assertEqual(FieldPhoto.objects.count(), 0)
+        self.item.refresh_from_db()
+        self.assertNotEqual(self.item.status, PhotoBatchItem.APPROVED)
+
+    def test_no_tool_can_set_approved_for_publication(self):
+        for tool in tools.TOOLS:
+            properties = tool["inputSchema"].get("properties", {})
+            for forbidden in ("approved_for_publication", "featured", "show_on_homepage",
+                              "publish", "approve"):
+                self.assertNotIn(forbidden, properties, tool["name"])

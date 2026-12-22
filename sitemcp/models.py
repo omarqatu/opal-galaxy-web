@@ -20,6 +20,9 @@ from django.db import models, transaction
 from django.utils import timezone
 
 from . import privacy
+# Django finds an app's models through this module, so the OAuth tables are imported here. They
+# live in oauth.py because they belong to the authorization server, not to the gallery workflow.
+from .oauth import AccessToken, AuthorizationCode, OAuthClient  # noqa: F401
 
 #: How long an upload link stays usable. Short: it is a capability, not a page.
 UPLOAD_WINDOW = timezone.timedelta(hours=24)

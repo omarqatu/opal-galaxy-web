@@ -1,0 +1,29 @@
+{% extends "wagtailadmin/base.html" %}
+{% load wagtailadmin_tags %}
+{% block titletag %}Authorise an application{% endblock %}
+{% block content %}
+{% include "wagtailadmin/shared/header.html" with title="Authorise an application" icon="lock" %}
+<div class="nice-padding" style="max-width:40rem">
+
+  <p><strong>{{ client }}</strong> is asking to connect to the Opal Galaxy website as
+     <strong>{{ request.user }}</strong>.</p>
+
+  <h2>It would be able to</h2>
+  <ul>{% for name, description in scopes %}<li>{{ description }}</li>{% endfor %}</ul>
+
+  <h2>Using this account's permissions</h2>
+  <ul>{% for line in can_use %}<li>{{ line }}</li>{% endfor %}</ul>
+
+  <div class="help-block help-info">
+    <p>It cannot publish anything. Photographs reach the website only when you approve them
+       yourself on the review page, signed in here.</p>
+  </div>
+
+  <p class="help-block">Connecting to: {{ resource }}</p>
+
+  <form method="post" action="?{{ query }}">{% csrf_token %}
+    <button type="submit" name="decision" value="allow" class="button button-primary">Allow</button>
+    <button type="submit" name="decision" value="deny" class="button button-secondary">Decline</button>
+  </form>
+</div>
+{% endblock %}

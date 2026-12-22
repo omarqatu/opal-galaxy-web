@@ -1,0 +1,274 @@
+"""OAuth 2.1 for the MCP endpoint: this server is both the resource server and the
+authorization server.
+
+The MCP specification allows the two to be the same entity, and here they should be. The accounts
+that matter are already Wagtail's, the permissions that matter are already Django's, and putting an
+external identity provider in between would mean maintaining a second copy of both.
+
+What the specification requires of us, and where each lives:
+
+* Protected Resource Metadata, RFC 9728, at ``/.well-known/oauth-protected-resource`` -- MUST.
+* Authorization Server Metadata, RFC 8414, at ``/.well-known/oauth-authorization-server``, with an
+  ``issuer`` identical to the one used to build that URL -- MUST.
+* PKCE on every authorization, S256 only. ``plain`` is not offered.
+* Resource Indicators, RFC 8707: clients MUST send ``resource``, and we MUST reject a token that
+  was not issued for us. Both halves are here; the second is the one that matters.
+* 401 with ``WWW-Authenticate: Bearer resource_metadata="..."`` so a client can find the metadata.
+* Short-lived access tokens with refresh, and rotation of refresh tokens for public clients.
+
+Dynamic Client Registration is supported because it is what lets Claude and ChatGPT connect
+without anyone copying a client id by hand. Static clients are supported too, for the case where
+someone would rather register one deliberately.
+
+Tokens are stored hashed. A leaked database row is then not a working credential, which is the
+same reason Django does not store passwords.
+"""
+from __future__ import annotations
+
+import base64
+import hashlib
+import secrets
+from urllib.parse import urlencode, urlparse
+
+from django.conf import settings
+from django.db import models
+from django.utils import timezone
+
+#: Access tokens are short. A client that needs longer uses its refresh token.
+ACCESS_TOKEN_LIFETIME = timezone.timedelta(hours=1)
+REFRESH_TOKEN_LIFETIME = timezone.timedelta(days=30)
+AUTHORIZATION_CODE_LIFETIME = timezone.timedelta(minutes=5)
+
+#: The scopes this server understands. They mirror the permissions, rather than inventing a second
+#: vocabulary: holding a scope never grants more than the signed-in user already has.
+SCOPES = {
+    "gallery:read": "See your upload batches and their photographs",
+    "gallery:write": "Create batches and edit photograph descriptions",
+    "offline_access": "Stay signed in",
+}
+DEFAULT_SCOPES = "gallery:read gallery:write"
+
+
+def issuer() -> str:
+    """The issuer identifier. Must match the URL its metadata is served from, exactly."""
+    base = (getattr(settings, "SITE_BASE_URL", "") or "").rstrip("/")
+    return base
+
+
+def canonical_resource() -> str:
+    """The canonical URI of this MCP server, as clients must send in ``resource``.
+
+    RFC 8707 wants no fragment, and the MCP specification prefers no trailing slash.
+    """
+    return f"{issuer()}/mcp"
+
+
+def resource_matches(value: str) -> bool:
+    """Whether a ``resource`` value names this server.
+
+    Compared with a little tolerance for a trailing slash and for case in the host, because those
+    differ without meaning anything different -- and with none at all for anything else, because
+    accepting a token meant for another server is the failure this check exists to prevent.
+    """
+    if not value:
+        return False
+    wanted, given = urlparse(canonical_resource()), urlparse(value)
+    return (wanted.scheme == given.scheme.lower()
+            and wanted.netloc.lower() == given.netloc.lower()
+            and wanted.path.rstrip("/") == given.path.rstrip("/")
+            and not given.fragment)
+
+
+def hash_token(token: str) -> str:
+    """A fast hash: these are 256-bit random strings, not passwords, so stretching buys nothing."""
+    return hashlib.sha256(token.encode()).hexdigest()
+
+
+def verify_challenge(verifier: str, challenge: str, method: str = "S256") -> bool:
+    if method != "S256" or not verifier or not challenge:
+        return False
+    digest = hashlib.sha256(verifier.encode("ascii")).digest()
+    expected = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+    return secrets.compare_digest(expected, challenge)
+
+
+def normalise_scope(requested: str, *, allowed: str = DEFAULT_SCOPES) -> str:
+    """Keep only scopes we understand, and only ones the client asked for."""
+    wanted = [s for s in (requested or "").split() if s in SCOPES]
+    permitted = set(allowed.split()) | {"offline_access"}
+    return " ".join(s for s in wanted if s in permitted)
+
+
+# ---------------------------------------------------------------- models
+class OAuthClient(models.Model):
+    """A registered client. Created by dynamic registration, or by hand for a static one."""
+
+    client_id = models.CharField(max_length=64, unique=True, editable=False)
+    client_secret_hash = models.CharField(max_length=128, blank=True, editable=False,
+                                          help_text="Empty for a public client")
+    name = models.CharField(max_length=120, blank=True)
+    redirect_uris = models.JSONField(default=list)
+    scope = models.CharField(max_length=200, default=DEFAULT_SCOPES)
+    dynamically_registered = models.BooleanField(default=False)
+    created = models.DateTimeField(default=timezone.now, editable=False)
+    last_used = models.DateTimeField(null=True, blank=True, editable=False)
+
+    class Meta:
+        ordering = ["-created"]
+        verbose_name = "OAuth client"
+
+    def __str__(self):
+        return self.name or self.client_id
+
+    @property
+    def is_public(self) -> bool:
+        return not self.client_secret_hash
+
+    @classmethod
+    def register(cls, *, name: str, redirect_uris: list[str], public: bool = True,
+                 scope: str = DEFAULT_SCOPES, dynamic: bool = True) -> tuple["OAuthClient", str]:
+        secret = "" if public else secrets.token_urlsafe(32)
+        client = cls.objects.create(
+            client_id=f"opal-{secrets.token_urlsafe(18)}",
+            client_secret_hash=hash_token(secret) if secret else "",
+            name=name[:120], redirect_uris=list(redirect_uris), scope=scope,
+            dynamically_registered=dynamic)
+        return client, secret
+
+    def secret_matches(self, secret: str) -> bool:
+        if self.is_public:
+            return not secret
+        return bool(secret) and secrets.compare_digest(self.client_secret_hash, hash_token(secret))
+
+    def redirect_allowed(self, uri: str) -> bool:
+        """Exact match only. Prefix matching is how redirect_uri becomes an open redirect."""
+        return uri in self.redirect_uris
+
+
+class AuthorizationCode(models.Model):
+    """A one-time code, bound to a client, a user, a redirect, a PKCE challenge and a resource."""
+
+    code_hash = models.CharField(max_length=128, unique=True, editable=False)
+    client = models.ForeignKey(OAuthClient, on_delete=models.CASCADE, related_name="codes")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="+")
+    redirect_uri = models.CharField(max_length=500)
+    code_challenge = models.CharField(max_length=128)
+    code_challenge_method = models.CharField(max_length=10, default="S256")
+    scope = models.CharField(max_length=200, default=DEFAULT_SCOPES)
+    resource = models.CharField(max_length=500, blank=True)
+    expires = models.DateTimeField()
+    used_at = models.DateTimeField(null=True, blank=True, editable=False)
+    created = models.DateTimeField(default=timezone.now, editable=False)
+
+    class Meta:
+        ordering = ["-created"]
+
+    @classmethod
+    def issue(cls, *, client, user, redirect_uri, code_challenge, scope, resource,
+              method="S256") -> tuple["AuthorizationCode", str]:
+        code = secrets.token_urlsafe(32)
+        record = cls.objects.create(
+            code_hash=hash_token(code), client=client, user=user, redirect_uri=redirect_uri,
+            code_challenge=code_challenge, code_challenge_method=method, scope=scope,
+            resource=resource, expires=timezone.now() + AUTHORIZATION_CODE_LIFETIME)
+        return record, code
+
+    @property
+    def expired(self) -> bool:
+        return timezone.now() >= self.expires
+
+    @property
+    def spent(self) -> bool:
+        return self.used_at is not None
+
+
+class AccessToken(models.Model):
+    """An issued token pair. Both halves hashed; the audience is recorded and checked on every use."""
+
+    access_hash = models.CharField(max_length=128, unique=True, editable=False)
+    refresh_hash = models.CharField(max_length=128, blank=True, db_index=True, editable=False)
+    client = models.ForeignKey(OAuthClient, on_delete=models.CASCADE, related_name="tokens")
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="mcp_tokens")
+    scope = models.CharField(max_length=200, default=DEFAULT_SCOPES)
+    #: Who this token was issued for. A token whose audience is not us is refused, always.
+    audience = models.CharField(max_length=500)
+    expires = models.DateTimeField()
+    refresh_expires = models.DateTimeField(null=True, blank=True)
+    revoked_at = models.DateTimeField(null=True, blank=True, editable=False)
+    created = models.DateTimeField(default=timezone.now, editable=False)
+    last_used = models.DateTimeField(null=True, blank=True, editable=False)
+
+    class Meta:
+        ordering = ["-created"]
+
+    @classmethod
+    def issue(cls, *, client, user, scope, audience, with_refresh=True) -> tuple["AccessToken",
+                                                                                str, str]:
+        access = secrets.token_urlsafe(32)
+        refresh = secrets.token_urlsafe(32) if with_refresh else ""
+        now = timezone.now()
+        token = cls.objects.create(
+            access_hash=hash_token(access),
+            refresh_hash=hash_token(refresh) if refresh else "",
+            client=client, user=user, scope=scope, audience=audience,
+            expires=now + ACCESS_TOKEN_LIFETIME,
+            refresh_expires=(now + REFRESH_TOKEN_LIFETIME) if refresh else None)
+        return token, access, refresh
+
+    @property
+    def expired(self) -> bool:
+        return timezone.now() >= self.expires
+
+    @property
+    def active(self) -> bool:
+        return self.revoked_at is None and not self.expired
+
+    def revoke(self) -> None:
+        self.revoked_at = timezone.now()
+        self.save(update_fields=["revoked_at"])
+
+    def has_scope(self, scope: str) -> bool:
+        return scope in self.scope.split()
+
+
+def authenticate(authorization_header: str) -> tuple[AccessToken | None, str]:
+    """Resolve a Bearer token, or say why not.
+
+    Returns (token, error_code). The error code is the one that goes in WWW-Authenticate.
+    """
+    if not authorization_header:
+        return None, "missing_token"
+    parts = authorization_header.split(None, 1)
+    if len(parts) != 2 or parts[0].lower() != "bearer":
+        return None, "invalid_token"
+
+    token = AccessToken.objects.filter(access_hash=hash_token(parts[1].strip())
+                                       ).select_related("client", "user").first()
+    if token is None:
+        return None, "invalid_token"
+    if not token.active:
+        return None, "invalid_token"
+    # The audience check. A token issued for another server is not a token for this one, however
+    # valid it looks and whoever signed it.
+    if not resource_matches(token.audience):
+        return None, "invalid_token"
+    if not token.user.is_active:
+        return None, "invalid_token"
+    return token, ""
+
+
+def challenge_header(*, error: str = "", scope: str = "") -> str:
+    """The WWW-Authenticate value, pointing a client at our metadata."""
+    parts = [f'resource_metadata="{issuer()}/.well-known/oauth-protected-resource"']
+    if error and error != "missing_token":
+        parts.insert(0, f'error="{error}"')
+    if scope:
+        parts.append(f'scope="{scope}"')
+    return "Bearer " + ", ".join(parts)
+
+
+def redirect_with(uri: str, **parameters) -> str:
+    joiner = "&" if "?" in uri else "?"
+    return f"{uri}{joiner}{urlencode({k: v for k, v in parameters.items() if v})}"
