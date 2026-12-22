@@ -46,6 +46,19 @@ INSTRUCTIONS = (
     "invent equipment brands, capacities, project locations or customer names."
 )
 
+def negotiate(asked) -> str:
+    """The version this server will use for a session, given what the client asked for.
+
+    If we know the version they named, use it: that is what they are built for. Otherwise answer
+    with our newest, which is what the specification prescribes -- the client then decides whether
+    it can live with that, which is its call to make and not ours. A client asking for something
+    newer than we know is the normal case as the protocol moves on, not an error.
+    """
+    if isinstance(asked, str) and asked in SUPPORTED_PROTOCOL_VERSIONS:
+        return asked
+    return PROTOCOL_VERSION
+
+
 # JSON-RPC 2.0
 PARSE_ERROR = -32700
 INVALID_REQUEST = -32600
@@ -114,12 +127,6 @@ def endpoint(request):
         response["Allow"] = "POST"
         return response
 
-    version = request.headers.get("MCP-Protocol-Version", PROTOCOL_VERSION)
-    if version not in SUPPORTED_PROTOCOL_VERSIONS:
-        return JsonResponse(
-            {"error": "unsupported_protocol_version",
-             "supported": list(SUPPORTED_PROTOCOL_VERSIONS), "requested": version}, status=400)
-
     try:
         payload = json.loads(request.body or b"")
     except (json.JSONDecodeError, UnicodeDecodeError):
@@ -139,6 +146,27 @@ def endpoint(request):
     parameters = payload.get("params") or {}
     if not isinstance(parameters, dict):
         return _rpc_error(request_id, INVALID_PARAMS, "params must be an object.")
+
+    # The header check comes after the body, because it must not apply to initialize.
+    #
+    # Version agreement happens *inside* initialize: the client names the version it wants in the
+    # parameters, and the server answers with the version it will actually use. Refusing the
+    # handshake because the client asked for something newer is refusing to negotiate at all --
+    # and it is what stopped a real client connecting, since it asks for a version newer than
+    # any this server knows. The header is for the requests that follow, once a version has been
+    # agreed, and an unknown one there is still a 400.
+    header_version = request.headers.get("MCP-Protocol-Version", "")
+    if method == "initialize":
+        version = negotiate(parameters.get("protocolVersion"))
+    else:
+        version = header_version or PROTOCOL_VERSION
+        if version not in SUPPORTED_PROTOCOL_VERSIONS:
+            return JsonResponse(
+                {"error": "unsupported_protocol_version",
+                 "error_description": "Send one of the supported versions, or none at all. "
+                                      "The version is agreed during initialize.",
+                 "supported": list(SUPPORTED_PROTOCOL_VERSIONS),
+                 "requested": version}, status=400)
 
     is_notification = "id" not in payload
     response = _dispatch(request, method, parameters, request_id,
