@@ -45,8 +45,11 @@ that have no new home. The folder is **not served**: `MEDIA_ROOT` is `DATA_DIR/m
 maps `DATA_DIR/archive` to a URL. This follows the pattern of
 [`docs/field-gallery-transition.md`](field-gallery-transition.md).
 
-The migration refuses to continue if the file cannot be written, if a file of that name already
-exists, or if reading it back does not return the rows that went in. PostgreSQL runs the migration
+The file is named for the microsecond it was written, so rolling back and migrating forward again
+writes a second archive and leaves the first untouched — second-resolution names were not enough,
+because on a fast machine both runs land in the same second. The migration refuses to continue if
+the file cannot be written, if a file of that name already exists, or if reading it back does not
+return the rows that went in. PostgreSQL runs the migration
 in one transaction, so a refusal leaves the columns exactly as they were.
 
 **Rollback depends on that file.** Reversing `0019` restores the four moved values from

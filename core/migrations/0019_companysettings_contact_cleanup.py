@@ -8,8 +8,10 @@ Before anything is dropped, every value of the five columns that 0018 did *not* 
 hours_full fields and the three legacy number fields — is written to a JSON file under
 DATA_DIR/archive, the persistent volume that is backed up nightly. That folder is not served:
 MEDIA_ROOT is DATA_DIR/media, and nothing maps a URL onto DATA_DIR/archive. The file is named for
-the moment it was written and the migration refuses to overwrite one that already exists, so a
-second run never quietly replaces an earlier archive. If the file cannot be written, or cannot be
+the microsecond it was written, and the migration refuses to overwrite one that already exists, so
+a second run never quietly replaces an earlier archive: rolling back and migrating forward again
+writes a second file and leaves the first untouched. (Second-resolution names were not enough — on
+a fast machine both runs land in the same second.) If the file cannot be written, or cannot be
 read back with the same number of rows, the migration raises and, because PostgreSQL runs it in
 one transaction, no column is dropped.
 
@@ -38,7 +40,9 @@ def archive_columns(apps, schema_editor):
         return
     folder = Path(settings.DATA_DIR) / "archive"
     folder.mkdir(parents=True, exist_ok=True)
-    target = folder / f"{ARCHIVE_PREFIX}-{timezone.now():%Y%m%d-%H%M%S}.json"
+    # Microseconds, zero padded to six digits: two runs never collide, and because the width is
+    # fixed, sorting the names by text still sorts them by time (see newest_archive).
+    target = folder / f"{ARCHIVE_PREFIX}-{timezone.now():%Y%m%d-%H%M%S-%f}.json"
     if target.exists():
         raise RuntimeError(f"{target} already exists; nothing was dropped")
     payload = {"table": "core_companysettings", "columns": list(ARCHIVED), "rows": rows}

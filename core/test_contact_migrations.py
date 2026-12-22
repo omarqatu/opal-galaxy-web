@@ -146,6 +146,21 @@ class ContactSettingsMigrationTests(TransactionTestCase):
         for column in ("hours_full_en", "hours_full_ar", "phone", "phone_display", "whatsapp"):
             self.assertEqual(row[column], OLD[column])
 
+    def test_migrating_back_and_forward_again_archives_twice_and_keeps_the_first(self):
+        """The names carry microseconds for this: both runs land in the same second on a fast machine."""
+        folder = Path(self.archive.name)
+        with self.settings(DATA_DIR=folder):
+            self.start_before()
+            self.migrate(LATEST)
+            first = next(iter((folder / "archive").glob("company-contact-columns-*.json")))
+            kept = first.read_text(encoding="utf-8")
+            self.migrate(BEFORE)
+            self.migrate(LATEST)                                   # no pause: the same second
+        files = sorted((folder / "archive").glob("company-contact-columns-*.json"))
+        self.assertEqual(len(files), 2)
+        self.assertEqual(first.read_text(encoding="utf-8"), kept)  # the earlier one was not touched
+        self.assertEqual(files[-1], max(files, key=lambda f: f.stat().st_mtime))   # newest sorts last
+
     def test_the_archive_folder_is_not_a_served_path(self):
         from django.conf import settings as live
         folder = Path(live.DATA_DIR) / "archive"
@@ -161,7 +176,7 @@ class ContactSettingsMigrationTests(TransactionTestCase):
             with mock.patch.object(cleanup, "timezone") as clock:
                 clock.now.return_value = fixed
                 (folder / "archive").mkdir(parents=True, exist_ok=True)
-                (folder / "archive" / f"company-contact-columns-{fixed:%Y%m%d-%H%M%S}.json").write_text("{}")
+                (folder / "archive" / f"company-contact-columns-{fixed:%Y%m%d-%H%M%S-%f}.json").write_text("{}")
                 with self.assertRaises(RuntimeError):
                     self.migrate(LATEST)
             # nothing was dropped: the columns are still there
