@@ -12,6 +12,15 @@ JSON-RPC 2.0 over Streamable HTTP, authenticated with OAuth 2.1. Every method an
 with a single JSON object, so it runs as an ordinary Django view on the gunicorn workers the site
 already has: no SSE stream, no event loop, no Redis, no Celery, no extra service.
 
+Because there is no stream, **`GET /mcp` answers `405 Method Not Allowed`** with `Allow: POST`.
+Streamable HTTP makes the GET stream optional and requires exactly that of a server which does
+not open one. It matters beyond conformance: a client that gets 200 from GET reasonably concludes
+a stream exists and waits for events that never arrive. The 405 body still names the transport
+and the metadata document, so a person who curls it is not left guessing.
+
+The OAuth discovery endpoints are separate URLs and keep answering GET — a client cannot
+authorise without them.
+
 ## Authorization
 
 The site is both the OAuth **resource server** and the **authorization server**, which the MCP

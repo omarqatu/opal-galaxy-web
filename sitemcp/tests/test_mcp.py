@@ -116,10 +116,48 @@ class TransportTests(McpTestCase):
         result = self.rpc("does/not/exist").json()
         self.assertEqual(result["error"]["code"], -32601)
 
-    def test_get_describes_how_to_connect_without_opening_a_stream(self):
+    def test_get_is_refused_because_there_is_no_stream(self):
+        """Streamable HTTP makes the GET stream optional, and a server that does not open one
+        MUST answer 405. A 200 here would have a client waiting for events that never come."""
         response = self.client.get("/mcp")
-        self.assertEqual(response.status_code, 200)
-        self.assertEqual(response.json()["transport"], "streamable-http")
+        self.assertEqual(response.status_code, 405)
+        self.assertEqual(response["Allow"], "POST")
+
+    def test_the_refusal_still_says_where_to_authorise_and_how_to_call(self):
+        body = self.client.get("/mcp").json()
+        self.assertEqual(body["transport"], "streamable-http")
+        self.assertIn("POST", body["error_description"])
+        self.assertIn("/.well-known/oauth-protected-resource", body["authorization"])
+
+    def test_get_is_refused_with_a_token_too(self):
+        """Not an authorisation problem: there is no stream for anyone."""
+        response = self.client.get("/mcp", HTTP_AUTHORIZATION=f"Bearer {self.access}")
+        self.assertEqual(response.status_code, 405)
+
+    def test_head_is_refused_the_same_way(self):
+        response = self.client.head("/mcp")
+        self.assertEqual(response.status_code, 405)
+        self.assertEqual(response["Allow"], "POST")
+
+    def test_other_methods_are_refused(self):
+        for call in (self.client.put, self.client.delete, self.client.patch):
+            response = call("/mcp")
+            self.assertEqual(response.status_code, 405)
+            self.assertEqual(response["Allow"], "POST")
+
+    def test_post_still_works(self):
+        """The whole point of the change is that it costs POST nothing."""
+        self.assertEqual(self.rpc("tools/list").status_code, 200)
+
+    def test_the_oauth_discovery_endpoints_still_answer_get(self):
+        """They are separate URLs and must keep working: a client cannot authorise without
+        them, and they are fetched by GET."""
+        for path in ("/.well-known/oauth-protected-resource",
+                     "/.well-known/oauth-protected-resource/mcp",
+                     "/.well-known/oauth-authorization-server"):
+            response = self.client.get(path)
+            self.assertEqual(response.status_code, 200, path)
+            self.assertTrue(response.json())
 
     def test_the_endpoint_is_not_language_prefixed(self):
         """A language prefix would change the canonical resource identifier."""
