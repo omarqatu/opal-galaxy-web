@@ -141,6 +141,30 @@ save.
 
 ---
 
+## 4a. What decides, and what only measures
+
+The pipeline that decides (`harness/pipeline.py`) sees pixels, detector output
+and the redaction it actually applied. **It has no access to ground truth**, and
+no parameter through which any could arrive; the self-tests assert this by
+parsing its imports and attribute accesses.
+
+The evaluation layer (`harness/runner.py`) is the only module that opens
+annotations, and only after the decision has been made and recorded.
+
+This is not tidiness. An earlier version routed an image to manual review when
+the *annotated* smallest face was small, so a detector that saw nothing was
+rescued by the answer key and the run came back clean. Any measurement taken
+that way overstates safety. The regression test that guards it runs the same
+pixels and the same detector output under two different answer keys and requires
+byte-identical routing decisions.
+
+Manual review is therefore driven by runtime signals only: the detector
+reporting uncertainty, a failed or unparseable call, a malformed detection, a
+*detected* face near the resolution limit, a low-confidence detection, a person
+visible with no face found, a crowd above the detection limit, an image too
+small to judge, a detection the mask did not fully cover, and any residual the
+verification pass finds.
+
 ## 5. The second pass is not assumed to help
 
 Two successful responses from one model on one image are not independent
@@ -148,7 +172,14 @@ evidence. So the reported figure is **conditional**: of the objects pass 1 left
 undetected, what fraction did pass 2 find?
 
 A rate near zero means the second pass is confirming the first pass's blind spots
-and must not be counted as a safeguard in the production design. The measurement
+and must not be counted as a safeguard in the production design.
+
+Separately from that measurement, **every unresolved outcome of the second pass
+forces manual review**: a failed call, an unparseable response, a malformed
+detection, any residual found — and `uncertain`, even with no detections. An
+earlier version ignored `uncertain`, so a model answering "I am not sure" was
+read as "nothing found" and the image was cleared. The safety decision is made
+in the pipeline and never depends on how the recovery statistics come out. The measurement
 has its own known-answer test: `providers/fake.Pass2Provider` takes a
 `correlation` parameter, and the self-tests assert that correlation 1.0 reports
 0% recovery and correlation 0.0 reports 100%.
@@ -162,7 +193,7 @@ different second opinion — a local detector, a different vendor, or a human.
 ## 6. Running it
 
 ```bash
-python -m benchmark.tests.check_harness
+python -m benchmark.tests.run_all
 ```
 
 ```bash
@@ -173,11 +204,30 @@ python -m benchmark.harness.cli --manifest benchmark/datasets/fixtures/manifest.
 python -m benchmark.harness.cli --estimate-only --images 200
 ```
 
-A billing provider refuses to start without an approval token:
+A billing provider needs both an approval token **and** a spending ceiling. The
+token says spending is allowed; `--max-usd` is what actually stops the run.
 
 ```bash
-OPAL_BENCHMARK_BUDGET_APPROVAL=YYYY-MM-DD:omar python -m benchmark.harness.cli --manifest benchmark/datasets/evaluation/manifest.json --provider gemini --model gemini-3.1-flash-lite
+OPAL_BENCHMARK_BUDGET_APPROVAL=YYYY-MM-DD:omar python -m benchmark.harness.cli --manifest benchmark/datasets/evaluation/manifest.json --provider gemini --model gemini-3.1-flash-lite --max-usd 2.00 --ledger benchmark/runs/pilot/ledger.json
 ```
+
+The ledger is persistent: re-running with the same file resumes with the spend
+already incurred, rather than starting again from zero. Every attempt is charged
+— failures and retries included — a response with no usage metadata is charged
+at the estimate rather than at nothing, and an unpriced model raises instead of
+billing zero. Because a call's true cost is only known once it returns, the
+ceiling bounds the run rather than each call: no new call starts after the
+ceiling is reached, so the overshoot is at most one call, and it is reported as
+`overshoot_usd` rather than hidden.
+
+### Prices
+
+Prices are a dated schedule, not constants: **`gemini-3.6-flash` and
+`gemini-3.8-flash` double on 2027-01-01** (input $0.75 → $1.50, output $3.75 →
+$7.50). An estimate is always made as of a date, so a January run is not
+quietly priced in December. Verified against Google's pricing page on
+2026-12-22; output prices include thinking tokens, which are therefore added to
+the output count rather than priced separately.
 
 ---
 

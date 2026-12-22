@@ -1,5 +1,6 @@
 # Evaluation imagery and run outputs never enter the repository.
-datasets/
+datasets/*
+!datasets/README.md
 runs/
 *.key
 .env

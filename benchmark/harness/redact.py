@@ -32,20 +32,43 @@ class RedactionSettings:
     blur_radius_fraction: float = 0.25
 
 
-def load_oriented(path) -> Image.Image:
+#: Refuse an image larger than this. A 48 MP photograph is about 48e6 pixels;
+#: the ceiling sits above that and well below anything that would exhaust memory
+#: during tiling. Pillow's own decompression-bomb limit is separate and lower by
+#: default, so this is a second, explicit gate rather than a replacement.
+MAX_PIXELS = 80_000_000
+
+
+class ImageTooLarge(ValueError):
+    """Raised instead of attempting to process an image beyond MAX_PIXELS."""
+
+
+def load_oriented(path, *, max_pixels: int = MAX_PIXELS) -> Image.Image:
     """Open an image as it is displayed, and drop every piece of metadata.
 
-    ``exif_transpose`` rotates the pixels and removes the orientation tag;
-    re-creating the image from its own data then leaves EXIF, GPS and any
-    maker note behind entirely.
+    ``exif_transpose`` rotates the pixels and clears the orientation tag, but it
+    carries the rest of ``info`` across -- GPS coordinates included. So the
+    pixels are pasted into a genuinely new image, whose ``info`` starts empty.
+
+    The paste is done by Pillow in C. An earlier version built the destination
+    with ``putdata(list(oriented.getdata()))``, which materialises one Python
+    tuple per pixel: for a 48 MP photograph that is 48 million tuples, several
+    gigabytes, to copy an image that is 144 MB of actual pixel data. ``paste``
+    does the same work with one buffer and no Python-level objects.
     """
     with Image.open(path) as handle:
+        width, height = handle.size
+        if width * height > max_pixels:
+            raise ImageTooLarge(
+                f"{path} is {width}x{height} = {width * height:,} pixels, above the "
+                f"{max_pixels:,} limit.")
         handle.load()
         oriented = ImageOps.exif_transpose(handle)
         if oriented.mode not in ("RGB", "L"):
             oriented = oriented.convert("RGB")
         clean = Image.new(oriented.mode, oriented.size)
-        clean.putdata(list(oriented.getdata()))
+        clean.paste(oriented)
+        clean.info.clear()
         return clean
 
 

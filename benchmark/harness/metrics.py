@@ -110,6 +110,12 @@ class ImageOutcome:
     cost_usd: float = 0.0
     seconds: float = 0.0
     error: str = ""
+    #: Why the pipeline refused to clear this image, in its own words. Recorded
+    #: so the report can show *which* runtime signal did the saving, rather
+    #: than only that something did.
+    review_reasons: list[str] = field(default_factory=list)
+    detections: int = 0
+    false_positives: int = 0
 
     @property
     def leaked_objects(self) -> list[ObjectOutcome]:
@@ -123,6 +129,24 @@ class ImageOutcome:
     @property
     def is_privacy_failure(self) -> bool:
         return bool(self.leaked_objects)
+
+
+def _reason_counts(outcomes: list[ImageOutcome]) -> dict[str, int]:
+    """How often each routing rule fired.
+
+    Reported because a 20% manual-review rate driven by one over-eager rule is
+    a different problem from the same rate spread across all of them.
+    """
+    counts: dict[str, int] = {}
+    for image in outcomes:
+        for reason in image.review_reasons:
+            key = reason.split(";")[0]
+            for marker in (" is ", " of ", " (", ": "):
+                if marker in key:
+                    key = key.split(marker)[0]
+                    break
+            counts[key] = counts.get(key, 0) + 1
+    return dict(sorted(counts.items(), key=lambda kv: -kv[1]))
 
 
 def summarise(outcomes: list[ImageOutcome]) -> dict:
@@ -181,6 +205,14 @@ def summarise(outcomes: list[ImageOutcome]) -> dict:
             "images_flagged": sum(1 for i in outcomes if i.flagged_manual),
             "flag_rate": (sum(1 for i in outcomes if i.flagged_manual) / len(outcomes))
                          if outcomes else 0.0,
+            "reasons": _reason_counts(outcomes),
+        },
+        "false_positives": {
+            "detections": sum(i.detections for i in outcomes),
+            "false_positives": sum(i.false_positives for i in outcomes),
+            "rate": (sum(i.false_positives for i in outcomes)
+                     / sum(i.detections for i in outcomes))
+                    if sum(i.detections for i in outcomes) else 0.0,
         },
         "cost": {
             "images": len(outcomes),

@@ -195,10 +195,10 @@ def test_leaks_are_reported():
         images = _fixture_images(Path(temporary))
         blind = ScriptedProvider("blind", miss_rates={"small": 1.0, "medium": 1.0, "large": 1.0})
         settings = RunSettings(strategy="edge1536", two_pass=False,
-                               manual_review_on_uncertain=False,
-                               manual_review_small_face_fraction=0.0,
-                               manual_review_max_detections=10_000,
-                               manual_review_min_pixels=0)
+                               flag_on_uncertain=False, small_face_fraction=0.0,
+                               max_detections=10_000, min_pixels=0,
+                               min_confidence=0.0, flag_person_without_face=False,
+                               flag_on_malformed=False)
         outcomes = [run_image(i, blind, settings, model_name="blind") for i in images]
         stats = summarise(outcomes)
         leaked = sum(row["leaked"] for row in stats["per_object"])
@@ -220,18 +220,32 @@ def test_leaks_are_reported():
 
 
 def test_manual_review_absorbs_failures_separately():
+    """An uncovered object inside a flagged image is reported under its own
+    heading, never folded into the leak count and never hidden.
+
+    The flag here comes from a runtime signal -- the detector saying it was
+    unsure -- because that is the only kind of signal production will have.
+    An earlier version of this test flagged images by looking at the annotated
+    face size, which is exactly the leak the isolation work removed.
+    """
     print("manual review accounting")
     with tempfile.TemporaryDirectory() as temporary:
         images = _fixture_images(Path(temporary))
-        blind = ScriptedProvider("blind", miss_rates={"small": 1.0, "medium": 1.0, "large": 1.0})
-        settings = RunSettings(strategy="edge1536", two_pass=False,
-                               manual_review_small_face_fraction=1.0)   # flag everything
-        outcomes = [run_image(i, blind, settings, model_name="blind") for i in images]
+        unsure = ScriptedProvider("unsure", miss_rates={"small": 1.0, "medium": 1.0,
+                                                        "large": 1.0},
+                                  uncertain_rate=1.0)
+        settings = RunSettings(strategy="edge1536", two_pass=False)
+        outcomes = [run_image(i, unsure, settings, model_name="unsure") for i in images]
         stats = summarise(outcomes)
+        check(all(o.flagged_manual for o in outcomes),
+              "a detector reporting uncertainty flags every image")
         check(sum(row["leaked"] for row in stats["per_object"]) == 0,
               "a flagged image is not counted as a leak")
         check(sum(row["saved_by_flag"] for row in stats["per_object"]) > 0,
               "uncovered objects in flagged images are counted separately, not hidden")
+        check("detector reported uncertainty" in stats["manual_review"]["reasons"],
+              f"the report says which rule flagged them "
+              f"({list(stats['manual_review']['reasons'])})")
 
 
 def test_pass2_independence_measurement():
@@ -239,8 +253,9 @@ def test_pass2_independence_measurement():
     with tempfile.TemporaryDirectory() as temporary:
         images = _fixture_images(Path(temporary))
         settings = RunSettings(strategy="edge1536", two_pass=True,
-                               manual_review_small_face_fraction=0.0,
-                               manual_review_on_uncertain=False)
+                               small_face_fraction=0.0, flag_on_uncertain=False,
+                               min_confidence=0.0, flag_person_without_face=False,
+                               flag_on_malformed=False, flag_on_pass2_detection=False)
 
         provider = ScriptedProvider("p", miss_rates={"small": 1.0, "medium": 0.0, "large": 0.0})
         correlated = Pass2Provider(provider, correlation=1.0)

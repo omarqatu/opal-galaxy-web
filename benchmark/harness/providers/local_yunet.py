@@ -21,7 +21,7 @@ from pathlib import Path
 
 from PIL import Image
 
-from .base import Detection, ProviderResult
+from .base import Detection, ProviderResult, TileGeometry
 
 MODEL_FILENAME = "face_detection_yunet_2023mar.onnx"
 MODEL_SOURCE = ("https://github.com/opencv/opencv_zoo/raw/main/models/"
@@ -53,7 +53,8 @@ class YuNetProvider:
         self._detector = cv2.FaceDetectorYN.create(
             str(path), "", (320, 320), score_threshold, nms_threshold, 5000)
 
-    def detect(self, tile: Image.Image, *, pass_name: str = "analysis") -> ProviderResult:
+    def detect(self, tile: Image.Image, *, pass_name: str = "analysis",
+               geometry: TileGeometry | None = None) -> ProviderResult:
         import numpy as np
 
         started = time.perf_counter()

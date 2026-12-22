@@ -14,8 +14,9 @@ import json
 from pathlib import Path
 
 from . import dataset, report
-from .budget import estimate_run
+from .budget import DEFAULT_CONTINGENCY, estimate_run
 from .config import CANDIDATE_MODELS, DEFAULT_STRATEGIES
+from .ledger import BudgetExceeded, BudgetLedger, NullLedger
 from .providers.fake import Pass2Provider, ScriptedProvider
 from .redact import RedactionSettings
 from .runner import RunSettings, run_matrix
@@ -40,6 +41,17 @@ def build_parser() -> argparse.ArgumentParser:
                         help="image count for --estimate-only")
     parser.add_argument("--pass2-correlation", type=float, default=0.85,
                         help="offline only: how much pass 2 shares pass 1's blind spots")
+    parser.add_argument("--max-usd", type=float, default=None,
+                        help="hard spending ceiling for this run; required for a "
+                             "billing provider. The run stops rather than exceed it.")
+    parser.add_argument("--ledger", type=Path, default=None,
+                        help="where cumulative spend is recorded. Reusing a ledger "
+                             "resumes an interrupted run with its spend intact.")
+    parser.add_argument("--contingency", type=float, default=DEFAULT_CONTINGENCY,
+                        help="whole-cell re-run allowance, applied on top of the "
+                             "per-call retry overhead (estimates only)")
+    parser.add_argument("--heldout", action="store_true",
+                        help="evaluate the held-out split instead of development data")
     return parser
 
 
@@ -52,7 +64,8 @@ def main(argv=None) -> int:
             models=[CANDIDATE_MODELS["cheap"], CANDIDATE_MODELS["strong"],
                     CANDIDATE_MODELS["detection_reference"], CANDIDATE_MODELS["local"]],
             strategies=arguments.strategies,
-            two_pass=not arguments.no_second_pass)
+            two_pass=not arguments.no_second_pass,
+            contingency=arguments.contingency)
         print(json.dumps(estimate, indent=2))
         return 0
 
@@ -60,17 +73,26 @@ def main(argv=None) -> int:
         print("--manifest is required unless --estimate-only is given")
         return 2
 
-    images = dataset.load(arguments.manifest)
+    images = dataset.load(arguments.manifest,
+                          split="heldout" if arguments.heldout else "dev")
     summary = dataset.describe(images)
 
     if arguments.provider == "fake":
+        # Prefixed, because budget.register_offline_model rightly refuses to let
+        # a simulator take a billable model's identifier: a run that reported
+        # zero spend under a paid name would be exactly the wrong mistake.
+        simulated = f"simulated-{arguments.model}"
         def factory():
-            return ScriptedProvider(arguments.model)
+            return ScriptedProvider(simulated)
         def pass2(provider):
             return Pass2Provider(provider, correlation=arguments.pass2_correlation)
-        model_name = "fake"
+        model_name = simulated
     elif arguments.provider == "gemini":
         from .providers.gemini import GeminiProvider
+        if arguments.max_usd is None:
+            print("--max-usd is required for a billing provider: an approval token "
+                  "authorises spending but does not bound it.")
+            return 2
         def factory():
             return GeminiProvider(arguments.model, budget_approval=arguments.budget_approved)
         def pass2(provider):
@@ -86,13 +108,27 @@ def main(argv=None) -> int:
     settings = RunSettings(
         redaction=RedactionSettings(style=arguments.redaction_style, margin=arguments.margin),
         two_pass=not arguments.no_second_pass)
-    results = {model_name: run_matrix(images, factory, strategies=arguments.strategies,
-                                      settings=settings,
-                                      pass2_factory=pass2 if not arguments.no_second_pass else None,
-                                      model_name=model_name)}
+
+    if arguments.max_usd is not None:
+        ledger = BudgetLedger(arguments.ledger or (arguments.out / "ledger.json"),
+                              max_usd=arguments.max_usd, run_id=f"{model_name}")
+        print(f"Budget: ${ledger.spent_usd:.4f} already spent of ${ledger.max_usd:.4f}.")
+    else:
+        ledger = NullLedger()
+
+    try:
+        results = {model_name: run_matrix(
+            images, factory, strategies=arguments.strategies, settings=settings,
+            pass2_factory=pass2 if not arguments.no_second_pass else None,
+            model_name=model_name, ledger=ledger)}
+    except BudgetExceeded as stop:
+        print(f"\nRun stopped by the budget ceiling: {stop}")
+        print(f"Spend so far: {json.dumps(ledger.summary(), indent=2)}")
+        return 3
 
     arguments.out.mkdir(parents=True, exist_ok=True)
-    markdown = report.render(summary, results)
+    spend = ledger.summary() if arguments.max_usd is not None else None
+    markdown = report.render(summary, results, budget=spend)
     (arguments.out / "report.md").write_text(markdown, encoding="utf-8")
     report.write_json(arguments.out / "results.json", summary, results)
     print(markdown)

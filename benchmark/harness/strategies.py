@@ -50,6 +50,17 @@ class Tile:
     scale_x: float
     scale_y: float
 
+    def geometry(self, index: int = 0):
+        """Runtime description of this tile's placement.
+
+        Handed to providers so a simulated one can place simulated answers in
+        the right coordinates. It describes the cut, not the content, so it
+        carries no ground truth.
+        """
+        from .providers.base import TileGeometry
+        return TileGeometry(self.offset_x, self.offset_y, self.scale_x, self.scale_y,
+                            self.image.size[0], self.image.size[1], index)
+
     def to_original(self, box) -> tuple[float, float, float, float]:
         x1, y1, x2, y2 = box
         return (self.offset_x + x1 * self.scale_x, self.offset_y + y1 * self.scale_y,

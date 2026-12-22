@@ -12,7 +12,7 @@ Read `PROTOCOL.md` first: it defines what is measured and why.
 ## Quick start
 
 ```bash
-python -m benchmark.tests.check_harness
+python -m benchmark.tests.run_all
 ```
 
 ```bash
@@ -32,9 +32,14 @@ python -m benchmark.harness.cli --estimate-only --images 200
    false`. This stands until Opal Galaxy's written approval arrives.
 2. **No paid call without an approved budget.** A billing provider refuses to
    construct unless `OPAL_BENCHMARK_BUDGET_APPROVAL=YYYY-MM-DD:<approver>` is
-   set or `--budget-approved` is passed.
+   set or `--budget-approved` is passed — and refuses to run at all without
+   `--max-usd`, because a token authorises spending but does not bound it.
 
 Both fail closed.
+
+A third separation is structural rather than a guard: the deciding pipeline
+cannot reach ground truth, so the benchmark cannot use the answer key to rescue
+a detector. See `PROTOCOL.md` §4a.
 
 ## Layout
 
@@ -45,17 +50,26 @@ Both fail closed.
 | `harness/strategies.py` | `edge1536`, `edge3072`, `tiles4`, and Google's token model |
 | `harness/redact.py` | Pillow redaction; pixel preservation measured before lossy encoding |
 | `harness/metrics.py` | Coverage, leaks per object and per image, Wilson intervals |
-| `harness/runner.py` | The run loop |
+| `harness/pipeline.py` | The production-like pipeline. **No access to ground truth** |
+| `harness/runner.py` | The evaluation layer: scores the pipeline against ground truth |
+| `harness/ledger.py` | Persistent spend tracking; stops the run at the ceiling |
 | `harness/budget.py` | Prices (dated) and the pre-run estimate |
 | `harness/report.py` | Markdown and JSON output |
 | `harness/providers/` | `fake` (offline), `gemini` (written, never yet executed), `local_yunet` (optional) |
 | `tools/make_fixtures.py` | Synthetic fixtures that test the harness, not any model |
-| `tests/check_harness.py` | 42 self-tests, offline, about one second |
+| `tools/annotate.py` | Local ground-truth annotation tool (loopback only, stdlib only) |
+| `tools/measure_memory.py` | Peak memory at 12, 24 and 48 MP |
+| `tests/check_harness.py` | Geometry, redaction, metrics, leak reporting |
+| `tests/check_isolation.py` | Ground-truth isolation, verification safety, budget enforcement, build-context isolation |
+| `tests/check_annotator.py` | The annotation tool, driven over HTTP end to end |
 
 ## Self-tests
 
-Most of them force a failure and assert that it is reported — a benchmark that
-can only show green is worthless. Among them: a detector that sees nothing must
-produce leaks; a stray pixel outside the mask must be caught; an EXIF-rotated
-image must land its boxes in the right place; a perfectly correlated second pass
-must report 0% recovery.
+128 assertions across three suites, offline, in a few seconds. Most force a
+failure and assert that it is reported — a benchmark that can only show green is
+worthless. Among them: a detector that sees nothing must produce leaks; changing
+the answer key must not change a single routing decision; a second pass that
+says "uncertain" must not clear an image; a stray pixel outside the mask must be
+caught; an EXIF-rotated image must land its boxes in the right place; a
+perfectly correlated second pass must report 0% recovery; a run must stop at its
+spending ceiling; and no benchmark file may enter the Docker build context.

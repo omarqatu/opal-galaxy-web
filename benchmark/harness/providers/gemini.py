@@ -22,7 +22,7 @@ import time
 from PIL import Image
 
 from ..guards import assert_paid_execution_approved
-from .base import SENSITIVE_KINDS, Detection, ProviderResult
+from .base import SENSITIVE_KINDS, ProviderResult, TileGeometry, validate_detection
 
 DETECTION_SCHEMA = {
     "type": "object",
@@ -104,7 +104,8 @@ class GeminiProvider:
             ) from exc
         self._client = genai.Client(api_key=self._api_key)
 
-    def detect(self, tile: Image.Image, *, pass_name: str = "analysis") -> ProviderResult:
+    def detect(self, tile: Image.Image, *, pass_name: str = "analysis",
+               geometry: TileGeometry | None = None) -> ProviderResult:
         import io
 
         from google.genai import types
@@ -132,30 +133,71 @@ class GeminiProvider:
                                   seconds=time.perf_counter() - started)
         elapsed = time.perf_counter() - started
 
+        usage = getattr(response, "usage_metadata", None)
+        # None, not 0: the ledger must be able to tell "the provider reported no
+        # tokens" from "the provider reported nothing", and charge an estimate
+        # for the second rather than treating the call as free.
+        tokens_in = getattr(usage, "prompt_token_count", None) if usage else None
+        tokens_out = getattr(usage, "candidates_token_count", None) if usage else None
+        # Thinking is billed at the output rate and is reported separately by the
+        # SDK, so leaving it out would under-report every call on a model that
+        # reasons before answering.
+        thinking = (getattr(usage, "thoughts_token_count", 0) or 0) if usage else 0
+
         try:
             payload = json.loads(response.text)
-        except (json.JSONDecodeError, TypeError) as exc:
-            return ProviderResult(error=f"invalid JSON: {exc}", seconds=elapsed,
-                                  raw={"text": getattr(response, "text", "")})
+        except (json.JSONDecodeError, TypeError, AttributeError) as exc:
+            return ProviderResult(error="", malformed_response=True, seconds=elapsed,
+                                  tokens_in=tokens_in, tokens_out=tokens_out,
+                                  thinking_tokens=thinking,
+                                  raw={"text": getattr(response, "text", ""),
+                                       "parse_error": str(exc)})
+        if not isinstance(payload, dict):
+            return ProviderResult(malformed_response=True, seconds=elapsed,
+                                  tokens_in=tokens_in, tokens_out=tokens_out,
+                                  thinking_tokens=thinking, raw={"payload": payload})
 
         width, height = tile.size
         detections = []
-        for entry in payload.get("detections", []):
-            box = entry.get("box_2d")
-            if not (isinstance(box, list) and len(box) == 4
-                    and all(isinstance(v, (int, float)) and 0 <= v <= 1000 for v in box)):
-                continue                                 # malformed box: dropped, counted below
-            detections.append(Detection(
-                kind=entry.get("kind", "other_pii"),
-                box=boxes_to_pixels(box, width, height),
-                confidence=float(entry.get("confidence", 0.0)),
-                note=str(entry.get("note", ""))[:120]))
+        malformed = 0
+        raw_detections = payload.get("detections")
+        if raw_detections is None:
+            # The schema requires the key. Its absence is a malformed response,
+            # not an empty result: "no detections" and "no answer" must never
+            # be collapsed, because one clears an image and the other cannot.
+            return ProviderResult(malformed_response=True, seconds=elapsed,
+                                  tokens_in=tokens_in, tokens_out=tokens_out,
+                                  thinking_tokens=thinking, raw=payload)
+        if not isinstance(raw_detections, list):
+            return ProviderResult(malformed_response=True, seconds=elapsed,
+                                  tokens_in=tokens_in, tokens_out=tokens_out,
+                                  thinking_tokens=thinking, raw=payload)
 
-        usage = getattr(response, "usage_metadata", None)
+        for entry in raw_detections:
+            if not isinstance(entry, dict):
+                malformed += 1
+                continue
+            box = entry.get("box_2d")
+            kind = entry.get("kind", "other_pii")
+            if not (isinstance(box, (list, tuple)) and len(box) == 4):
+                malformed += 1
+                continue
+            try:
+                pixels = boxes_to_pixels([float(v) for v in box], width, height)
+            except (TypeError, ValueError):
+                malformed += 1
+                continue
+            detection = validate_detection(kind, pixels, entry.get("confidence", 0.0),
+                                           width, height)
+            if detection is None:
+                malformed += 1
+                continue
+            detection.note = str(entry.get("note", ""))[:120]
+            detections.append(detection)
+
         return ProviderResult(
-            detections=detections,
+            detections=detections, malformed=malformed,
             people_present=bool(payload.get("people_present", False)),
             uncertain=bool(payload.get("uncertain", False)),
-            tokens_in=getattr(usage, "prompt_token_count", 0) or 0,
-            tokens_out=getattr(usage, "candidates_token_count", 0) or 0,
+            tokens_in=tokens_in, tokens_out=tokens_out, thinking_tokens=thinking,
             seconds=elapsed, raw=payload)
