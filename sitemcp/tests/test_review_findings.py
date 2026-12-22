@@ -20,7 +20,9 @@ from sitemcp.models import MAX_ITEMS_PER_BATCH, PhotoBatch, PhotoBatchItem, Publ
 from sitemcp.oauth import AccessToken, OAuthClient
 from sitemcp.tests.test_batches import BatchTestCase, photo_bytes, upload_file
 
-BASE = "https://new.opal-galaxy.com"
+#: An arbitrary issuer for these tests, fed to override_settings. Not a claim
+#: about where the site is deployed -- see docs/staging-readiness.md.
+BASE = "https://mcp-tests.example"
 
 
 # ===================================================================== finding 1

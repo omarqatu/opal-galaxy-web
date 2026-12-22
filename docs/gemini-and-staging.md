@@ -100,19 +100,22 @@ Both are safe to run at any time, alongside the site and alongside each other.
 
 ---
 
-## Part 2 — Staging deployment checklist
+## Part 2 — Deployment checklist
+
+**There is no staging environment.** `opalgalaxy.ae` is the live, indexed site, and the
+Run workflow button deploys `main` to it. See `docs/staging-readiness.md` §0.
 
 Run these in order after deploying. Each one has an answer you can see.
 
 ### Before deploying
 
-- [ ] `SITE_BASE_URL=https://new.opal-galaxy.com` — **exact, no trailing slash**. It is the OAuth
+- [ ] `SITE_BASE_URL=https://opalgalaxy.ae` — **exact, no trailing slash**. This is the live, indexed site: there is no staging environment, see docs/staging-readiness.md. It is the OAuth
       issuer and the base of the canonical MCP resource. If it does not match what clients reach,
       discovery fails and every token is refused. If it is unset, the server now refuses all
       tokens rather than accepting ones meant for somewhere else.
 - [ ] `OPAL_AI_PROVIDER=mock` for the first deployment. Turn Gemini on separately, so that if
       something breaks you know which change did it.
-- [ ] `INDEXABLE_HOSTS` unchanged — staging stays `noindex`.
+- [ ] `INDEXABLE_HOSTS` unchanged. The live site is indexed; do not alter this.
 
 ### After deploying
 
@@ -121,21 +124,21 @@ Run these in order after deploying. Each one has an answer you can see.
 
 - [ ] **Discovery answers correctly:**
       ```bash
-      curl -s https://new.opal-galaxy.com/.well-known/oauth-protected-resource
-      curl -s https://new.opal-galaxy.com/.well-known/oauth-authorization-server
+      curl -s https://opalgalaxy.ae/.well-known/oauth-protected-resource
+      curl -s https://opalgalaxy.ae/.well-known/oauth-authorization-server
       ```
       Both must return JSON whose `issuer` and `resource` are the real staging URLs. If `issuer`
       is empty or wrong, fix `SITE_BASE_URL` before going further.
 
 - [ ] **`GET /mcp` is refused with 405**, because this server opens no SSE stream:
       ```bash
-      curl -si https://new.opal-galaxy.com/mcp | head -3
+      curl -si https://opalgalaxy.ae/mcp | head -3
       ```
       Must be `405`, with `Allow: POST`. A 200 would leave a client waiting for a stream.
 
 - [ ] **An unauthenticated MCP call is refused, and says where to authorise:**
       ```bash
-      curl -si -X POST https://new.opal-galaxy.com/mcp \
+      curl -si -X POST https://opalgalaxy.ae/mcp \
         -H 'Content-Type: application/json' \
         -d '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' | head -20
       ```
@@ -173,7 +176,7 @@ Run these in order after deploying. Each one has an answer you can see.
 ## Part 3 — Connecting Claude
 
 1. **Settings → Connectors → Add custom connector.**
-2. **URL:** `https://new.opal-galaxy.com/mcp` — the endpoint itself, including the path.
+2. **URL:** `https://opalgalaxy.ae/mcp` — the endpoint itself, including the path.
 3. **Sign-in method:** OAuth.
 4. **Client registration:** *Automatic registration (DCR)*. This server supports it, so there is
    nothing to copy by hand.
