@@ -434,7 +434,7 @@ class TrackingIsUnchangedTests(TestCase):
         self.assertIn('<body data-wa-number="97143551234">', html)
 
     def test_the_customer_phone_rules_are_untouched_by_the_company_number_rules(self):
-        from core.forms import normalize_uae_mobile
-        self.assertEqual(normalize_uae_mobile("050 123 4567"), "971501234567")
-        self.assertEqual(normalize_uae_mobile("+971 50 123 4567"), "971501234567")
-        self.assertEqual(normalize_uae_mobile("97143551234"), "")    # a landline is still not a lead phone
+        from core.forms import normalize_mobile
+        self.assertEqual(normalize_mobile("050 123 4567"), "971501234567")
+        self.assertEqual(normalize_mobile("+971 50 123 4567"), "971501234567")
+        self.assertEqual(normalize_mobile("97143551234"), "")    # a landline is still not a lead phone

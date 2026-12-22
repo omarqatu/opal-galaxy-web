@@ -26,7 +26,7 @@ from django.utils import timezone
 
 from catalog.models import Brand, ProductCategory
 from core import leads
-from core.forms import MESSAGES, LeadForm, hidden_fields, normalize_uae_mobile
+from core.forms import EMIRATES, MESSAGES, LeadForm, hidden_fields, normalize_mobile
 from core.models import ClickLog, ContactNumbers, DuplicateAttempt, Lead
 
 BROWSER = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
@@ -103,14 +103,49 @@ class PhoneNormalizationTests(SimpleTestCase):
         for typed in ("0501234567", "050 123 4567", "050-123-4567", "(050) 123.4567", "501234567", "+971501234567",
                       "+971 50 123 4567", "971501234567", "00971501234567", "+971 (0)50 123 4567", "9710501234567",
                       "٠٥٠١٢٣٤٥٦٧", "+٩٧١ ٥٠ ١٢٣ ٤٥٦٧", "۰۵۰۱۲۳۴۵۶۷", "‎+971 50 123 4567‏", "  0501234567  "):
-            self.assertEqual(normalize_uae_mobile(typed), "971501234567", typed)
-        self.assertEqual(normalize_uae_mobile("0589990001"), "971589990001")
+            self.assertEqual(normalize_mobile(typed), "971501234567", typed)
+        self.assertEqual(normalize_mobile("0589990001"), "971589990001")
 
     def test_everything_else_is_refused(self):
-        for typed in ("", "12", "050123456", "05012345678", "0401234567", "+97145551234", "+966501234567",
+        # +966501234567 was here while only UAE mobiles were taken; it is a valid Saudi mobile and is
+        # now accepted, under test_a_number_from_any_country_is_accepted_when_it_carries_its_country_code.
+        for typed in ("", "12", "050123456", "05012345678", "0401234567", "+97145551234",
                       "+15551234567", "971601234567", "abc", "050123456a", "0501234567 ext 5", "05٠١٢٣", None,
                       "0501234567;drop", "+971+501234567"):
-            self.assertEqual(normalize_uae_mobile(typed), "", typed)
+            self.assertEqual(normalize_mobile(typed), "", typed)
+
+    def test_a_number_from_any_country_is_accepted_when_it_carries_its_country_code(self):
+        for typed, expected in (("+966 50 123 4567", "966501234567"),      # Saudi Arabia
+                                ("00966501234567", "966501234567"),        # the 00 prefix
+                                ("966501234567", "966501234567"),          # no plus sign
+                                ("+20 100 123 4567", "201001234567"),      # Egypt
+                                ("+44 7400 123456", "447400123456"),       # United Kingdom
+                                ("+91 98765 43210", "919876543210"),       # India
+                                ("+1 415 555 2671", "14155552671"),        # a plan with no mobile prefix
+                                ("+٩٦٦ ٥٠ ١٢٣ ٤٥٦٧", "966501234567")):     # Arabic-Indic digits
+            self.assertEqual(normalize_mobile(typed), expected, typed)
+
+    def test_a_number_without_a_country_code_is_still_read_as_a_uae_one(self):
+        """Whoever types 050 123 4567 in Dubai must go on being understood exactly as before."""
+        self.assertEqual(normalize_mobile("0501234567"), "971501234567")
+        self.assertEqual(normalize_mobile("501234567"), "971501234567")
+
+    def test_a_foreign_landline_or_an_invented_number_is_still_refused(self):
+        for typed in ("+966 11 123 4567",      # Riyadh landline
+                      "+44 20 7946 0958",      # London landline
+                      "+20 2 2735 0000",       # Cairo landline
+                      "+966 50 000",           # too short for its plan
+                      "+966 50 1234 56789",    # too long for its plan
+                      "+999 50 123 4567",      # no such country code
+                      "+0 50 123 4567"):
+            self.assertEqual(normalize_mobile(typed), "", typed)
+
+    def test_the_stored_shape_did_not_change(self):
+        """Digits only, no plus sign, country code first — the same shape the UAE numbers had."""
+        for typed in ("+966 50 123 4567", "0501234567", "+44 7400 123456"):
+            stored = normalize_mobile(typed)
+            self.assertTrue(stored.isdigit(), stored)
+            self.assertFalse(stored.startswith(("+", "00", "0")), stored)
 
 
 class LeadFormTests(TestCase):
@@ -293,6 +328,37 @@ class FormOnEveryPageTests(TestCase):
             self.assertIn(name, hidden)
         self.assertEqual((form.data["type"], form.data["emirate"], form.data["install"]), ("contractor", "Dubai", "no"))
 
+    def test_the_emirate_list_is_the_seven_emirates_and_outside_the_uae(self):
+        html = self.client.get("/").content.decode()
+        select = html.split('<select name="emirate">')[1].split("</select>")[0]
+        self.assertEqual(re.findall(r'value="([^"]*)"', select), list(EMIRATES))
+        self.assertEqual(list(EMIRATES), ["Dubai", "Sharjah", "Ajman", "Abu Dhabi", "Umm Al Quwain",
+                                          "Ras Al Khaimah", "Fujairah", "Outside the UAE"])
+        self.assertNotIn('value="Other"', select)      # it meant "an emirate not listed"; all seven are listed now
+
+    def test_every_emirate_is_shown_in_arabic_on_the_arabic_form(self):
+        select = (self.client.get("/ar/").content.decode()
+                  .split('<select name="emirate">')[1].split("</select>")[0])
+        for label in ("دبي", "الشارقة", "عجمان", "أبوظبي", "أم القيوين", "رأس الخيمة", "الفجيرة",
+                      "خارج الإمارات"):
+            self.assertIn(">" + label + "<", select)
+
+    def test_an_emirate_the_form_does_not_offer_is_dropped(self):
+        """Including "Other", which the form no longer offers: it is not stored on a new request."""
+        for typed in ("Other", "Mars", "dubai", ""):
+            form = LeadForm({"phone": "0501234567", "emirate": typed})
+            self.assertTrue(form.is_valid(), form.errors)
+            self.assertEqual(form.lead_fields()["emirate"], "", typed)
+        form = LeadForm({"phone": "0501234567", "emirate": "Ras Al Khaimah"})
+        self.assertTrue(form.is_valid(), form.errors)
+        self.assertEqual(form.lead_fields()["emirate"], "Ras Al Khaimah")
+
+    def test_a_request_already_stored_as_other_keeps_that_answer(self):
+        """"Other" meant "an emirate not in the list", never "outside the UAE": it is left as it was."""
+        saved = lead(emirate="Other")
+        saved.refresh_from_db()
+        self.assertEqual(saved.emirate, "Other")
+
     def test_script_adds_no_validation_of_its_own(self):
         js = (settings.BASE_DIR / "static/js/site.js").read_text()
         for word in ("checkValidity", "setCustomValidity", "reportValidity", "noValidate", ".required"):
@@ -405,7 +471,8 @@ class FormMessagesTests(TestCase):
     def test_messages_are_in_the_language_of_the_form(self):
         r = self.client.post("/quote/", {"phone": "12", "notes": "www.spam.example", "lang": "ar", "source_page": "/ar/"}, follow=True)
         html = self.form_html(r)
-        self.assertIn("يُرجى إدخال رقم هاتف متحرك إماراتي صحيح، مثل 0501234567.", html)
+        self.assertIn("يُرجى إدخال رقم هاتف متحرك صحيح، مثل 0501234567، "
+                      "أو مع رمز الدولة مثل ‎+966501234567.", html)
         self.assertIn("يُرجى حذف الروابط الإلكترونية من الرسالة.", html)
         self.assertEqual(read_form('<form id="quote"' + html + "</form>").data["notes"], "www.spam.example")
 

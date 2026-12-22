@@ -118,6 +118,18 @@ msgstr "عجمان"
 msgid "Abu Dhabi"
 msgstr "أبوظبي"
 
+msgid "Umm Al Quwain"
+msgstr "أم القيوين"
+
+msgid "Ras Al Khaimah"
+msgstr "رأس الخيمة"
+
+msgid "Fujairah"
+msgstr "الفجيرة"
+
+msgid "Outside the UAE"
+msgstr "خارج الإمارات"
+
 msgid "Other"
 msgstr "أخرى"
 
