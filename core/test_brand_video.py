@@ -338,7 +338,9 @@ class Delivery(BrandVideoBase):
         self.landscape.save()
         self.assertEqual(self.client.get(self.url).status_code, 404)
 
-    def test_draft_assets_are_hidden_from_the_public_and_visible_to_a_reviewer(self):
+    def test_draft_assets_are_hidden_from_the_public(self):
+        """Who may fetch a draft asset is settled in DraftPreviewPermissions; here only that an
+        unpublished file is not public, and that admin access on its own does not open it."""
         draft_only = a_document("draft-cut.mp4")
         page = HomePage.objects.first()
         page.video_portrait = draft_only
@@ -346,11 +348,11 @@ class Delivery(BrandVideoBase):
         url = f"/video/{draft_only.pk}/{draft_only.filename}"
         self.assertEqual(self.client.get(url).status_code, 404)
 
-        user = get_user_model().objects.create_user("reviewer", password="x" * 14)
         from django.contrib.auth.models import Permission
+        user = get_user_model().objects.create_user("reviewer", password="x" * 14)
         user.user_permissions.add(Permission.objects.get(codename="access_admin"))
         self.client.force_login(user)
-        self.assertEqual(self.client.get(url).status_code, 200)
+        self.assertEqual(self.client.get(url).status_code, 404)
 
 
 class RangeParsing(TestCase):
@@ -401,3 +403,146 @@ class UnrelatedMediaUnchanged(BrandVideoBase):
 
     def test_original_images_are_still_admin_only(self):
         self.assertEqual(self.client.get(f"/media/{self.poster.file.name}").status_code, 404)
+
+
+class CachePrivacy(BrandVideoBase):
+    """Who a response depended on decides how it may be cached. A file that anyone can fetch gets a
+    public lifetime; anything that was handed over because of who asked must not be stored at all,
+    and must never be reused for the next visitor by a shared cache."""
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+        self.url = f"/video/{self.landscape.pk}/{self.landscape.filename}"
+
+    def editor(self, username="editor"):
+        """A user who may edit the home page, the way Wagtail grants it: a group with admin access
+        and an edit permission on that page."""
+        from django.contrib.auth.models import Group, Permission
+        from wagtail.models import GroupPagePermission
+        user = get_user_model().objects.create_user(username, password="x" * 14)
+        group = Group.objects.create(name=f"{username}s")
+        group.permissions.add(Permission.objects.get(codename="access_admin"))
+        GroupPagePermission.objects.create(group=group, page=self.page,
+                                           permission=Permission.objects.get(
+                                               content_type__app_label="wagtailcore", codename="change_page"))
+        user.groups.add(group)
+        return user
+
+    def admin_without_page_rights(self):
+        from django.contrib.auth.models import Permission
+        user = get_user_model().objects.create_user("bystander", password="x" * 14)
+        user.user_permissions.add(Permission.objects.get(codename="access_admin"))
+        return user
+
+    # ---- published, public ----
+    def test_published_video_is_publicly_cacheable(self):
+        for method in (self.client.get, self.client.head):
+            response = method(self.url)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response["Cache-Control"], "public, max-age=86400")
+
+    def test_published_captions_are_publicly_cacheable(self):
+        captions = a_document("public.vtt", VTT)
+        self.enable(video_landscape_captions_en=captions)
+        response = self.client.get(f"/video/{captions.pk}/{captions.filename}")
+        self.assertEqual(response["Cache-Control"], "public, max-age=86400")
+
+    def test_partial_responses_carry_the_same_rule(self):
+        response = self.client.get(self.url, headers={"range": "bytes=0-9"})
+        self.assertEqual(response.status_code, 206)
+        self.assertEqual(response["Cache-Control"], "public, max-age=86400")
+
+    # ---- draft only ----
+    def test_draft_asset_is_never_stored_and_never_shared(self):
+        draft_only = a_document("draft-cut.mp4")
+        self.page.video_portrait = draft_only
+        self.page.save_revision()                       # draft, not published
+        url = f"/video/{draft_only.pk}/{draft_only.filename}"
+        self.client.force_login(self.editor())
+        for method in (self.client.get, self.client.head):
+            response = method(url)
+            self.assertEqual(response.status_code, 200)
+            self.assertEqual(response["Cache-Control"], "private, no-store")
+            self.assertIn("cookie", response["Vary"].lower())
+        response = self.client.get(url, headers={"range": "bytes=0-9"})
+        self.assertEqual(response.status_code, 206)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+
+    def test_restricted_collection_response_is_never_stored(self):
+        restricted = Collection.get_first_root_node().add_child(name="Restricted cache")
+        CollectionViewRestriction.objects.create(collection=restricted,
+                                                 restriction_type=CollectionViewRestriction.LOGIN)
+        self.landscape.collection = restricted
+        self.landscape.save()
+        self.assertEqual(self.client.get(self.url).status_code, 404)        # anonymous: nothing
+        self.client.force_login(self.editor("logged-in"))
+        response = self.client.get(self.url)
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(response["Cache-Control"], "private, no-store")    # depended on the login
+        self.assertIn("cookie", response["Vary"].lower())
+
+    def test_unsatisfiable_range_on_a_private_asset_is_also_private(self):
+        draft_only = a_document("draft-range.mp4")
+        self.page.video_portrait = draft_only
+        self.page.save_revision()
+        self.client.force_login(self.editor())
+        response = self.client.get(f"/video/{draft_only.pk}/{draft_only.filename}",
+                                   headers={"range": "bytes=99999999-"})
+        self.assertEqual(response.status_code, 416)
+        self.assertEqual(response["Cache-Control"], "private, no-store")
+
+
+class DraftPreviewPermissions(BrandVideoBase):
+    """Reaching an unpublished asset takes the right to edit that page — not merely a way in."""
+
+    def setUp(self):
+        super().setUp()
+        self.enable()
+        self.draft_only = a_document("unpublished.mp4")
+        self.page.video_portrait = self.draft_only
+        self.page.save_revision()
+        self.url = f"/video/{self.draft_only.pk}/{self.draft_only.filename}"
+
+    def test_anonymous_visitor_is_refused(self):
+        self.assertEqual(self.client.get(self.url).status_code, 404)
+
+    def test_admin_user_without_rights_on_the_home_page_is_refused(self):
+        from django.contrib.auth.models import Permission
+        user = get_user_model().objects.create_user("bystander", password="x" * 14)
+        user.user_permissions.add(Permission.objects.get(codename="access_admin"))
+        self.client.force_login(user)
+        self.assertEqual(self.client.get(self.url).status_code, 404)
+
+    def test_an_editor_of_the_home_page_may_fetch_it(self):
+        from django.contrib.auth.models import Group, Permission
+        from wagtail.models import GroupPagePermission
+        user = get_user_model().objects.create_user("home-editor", password="x" * 14)
+        group = Group.objects.create(name="Home editors")
+        group.permissions.add(Permission.objects.get(codename="access_admin"))
+        GroupPagePermission.objects.create(group=group, page=self.page,
+                                           permission=Permission.objects.get(
+                                               content_type__app_label="wagtailcore", codename="change_page"))
+        user.groups.add(group)
+        self.client.force_login(user)
+        self.assertEqual(self.client.get(self.url).status_code, 200)
+
+    def test_a_restricted_collection_still_applies_to_an_editor(self):
+        restricted = Collection.get_first_root_node().add_child(name="Locked")
+        CollectionViewRestriction.objects.create(collection=restricted,
+                                                 restriction_type=CollectionViewRestriction.PASSWORD,
+                                                 password="not-this-one")
+        self.draft_only.collection = restricted
+        self.draft_only.save()
+        from django.contrib.auth.models import Group, Permission
+        from wagtail.models import GroupPagePermission
+        user = get_user_model().objects.create_user("editor2", password="x" * 14)
+        group = Group.objects.create(name="Editors two")
+        group.permissions.add(Permission.objects.get(codename="access_admin"))
+        GroupPagePermission.objects.create(group=group, page=self.page,
+                                           permission=Permission.objects.get(
+                                               content_type__app_label="wagtailcore", codename="change_page"))
+        user.groups.add(group)
+        self.client.force_login(user)
+        # the page right opens the draft; the collection password still stands in the way
+        self.assertEqual(self.client.get(self.url).status_code, 404)

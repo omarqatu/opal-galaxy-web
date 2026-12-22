@@ -18,13 +18,14 @@ import re
 
 from django.http import FileResponse, Http404, HttpResponse, HttpResponseNotAllowed
 from django.urls import reverse
+from django.utils.cache import patch_vary_headers
 from django.utils.http import http_date
 
-from catalog import preview
 
 VIDEO_TYPE = "video/mp4"
 CAPTIONS_TYPE = "text/vtt; charset=utf-8"
 CACHE = "public, max-age=86400"
+PRIVATE = "private, no-store"
 _RANGE = re.compile(r"^bytes=(\d*)-(\d*)$")
 
 
@@ -73,6 +74,7 @@ def media_problem(document, kind):
 
 # ------------------------------------------------------------------ what may be served
 def _published_documents():
+    """The assets of the published, switched-on home page: these, and only these, are public."""
     from .models import HomePage
     ids = set()
     for page in HomePage.objects.live().public().specific():
@@ -81,20 +83,35 @@ def _published_documents():
     return ids
 
 
-def _draft_documents():
-    """The same, from the draft an editor is working on. Reviewers only; see preview.may_preview."""
+def _draft_documents(request):
+    """The assets of a draft an editor is working on.
+
+    Access follows Wagtail's own page permissions: a user may fetch a draft asset only if they may
+    edit that very page. Holding admin access is not enough — a user who can only edit, say, the FAQ
+    page has no business pulling an unpublished video off the home page.
+    """
     from .models import HomePage
+    user = getattr(request, "user", None)
+    if not (user and user.is_authenticated):
+        return set()
     ids = set()
     for page in HomePage.objects.all().specific():
+        if not page.permissions_for_user(user).can_edit():
+            continue
         draft = page.get_latest_revision_as_object() if page.has_unpublished_changes else None
         if draft is not None and draft.video_enabled:
             ids.update(doc.pk for doc in draft.brand_video_documents())
     return ids
 
 
+def _restricted(document):
+    """Whether Wagtail privacy applies to this document's collection at all."""
+    return bool(document.collection.get_view_restrictions())
+
+
 def _readable(document, request):
-    """Wagtail's own collection privacy, enforced here as well: a restricted file is not public,
-    so this view does not hand it out at all."""
+    """Wagtail's own collection privacy, enforced here too: a visitor who does not satisfy every
+    restriction on the collection does not get the file."""
     for restriction in document.collection.get_view_restrictions():
         if not restriction.accept_request(request):
             return False
@@ -153,10 +170,17 @@ def _content_type(filename):
     return mimetypes.guess_type(filename)[0] or "application/octet-stream"
 
 
-def _common_headers(response, size, modified):
+def _common_headers(response, size, modified, public):
+    """Public lifetime for genuinely public assets; everything whose availability depended on who
+    was asking is marked private and never stored, and varies on the cookie so that no shared cache
+    can hand one visitor's copy to the next."""
     response["Accept-Ranges"] = "bytes"
-    response["Cache-Control"] = CACHE
     response["Content-Length"] = str(size)
+    if public:
+        response["Cache-Control"] = CACHE
+    else:
+        response["Cache-Control"] = PRIVATE
+        patch_vary_headers(response, ("Cookie",))   # added to whatever the middleware varies on
     if modified:
         response["Last-Modified"] = http_date(modified)
     return response
@@ -168,15 +192,16 @@ def brand_video(request, pk, filename):
         return HttpResponseNotAllowed(["GET", "HEAD"])
 
     from wagtail.documents import get_document_model
-    allowed = _published_documents()
-    if preview.may_preview(request):
-        allowed |= _draft_documents()
-    if pk not in allowed:
+    published = _published_documents()
+    if pk not in published and pk not in _draft_documents(request):
         raise Http404
     document = get_document_model().objects.filter(pk=pk).select_related("collection").first()
     # The name in the address must be the file's own: an id alone must not reach a different file.
     if document is None or document.filename != filename or not _readable(document, request):
         raise Http404
+    # Public only when the asset is on the published page AND its collection is open to everyone.
+    # A draft asset, or one behind a collection restriction, was served because of who asked.
+    public = pk in published and not _restricted(document)
 
     try:
         size = document.file.size
@@ -190,6 +215,9 @@ def brand_video(request, pk, filename):
         response = HttpResponse(status=416, content_type=content_type)
         response["Content-Range"] = f"bytes */{size}"
         response["Accept-Ranges"] = "bytes"
+        if not public:
+            response["Cache-Control"] = PRIVATE
+            patch_vary_headers(response, ("Cookie",))
         return response
 
     if wanted is None:
@@ -203,7 +231,7 @@ def brand_video(request, pk, filename):
     else:
         handle = document.file.open("rb")
         response = FileResponse(_Window(handle, start, length), status=status, content_type=content_type)
-    _common_headers(response, length, modified)
+    _common_headers(response, length, modified, public)
     if status == 206:
         response["Content-Range"] = f"bytes {start}-{start + length - 1}/{size}"
     return response
