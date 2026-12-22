@@ -35,17 +35,35 @@ Treat `deploy: false` as *deferred*, not *isolated*.
 
 | | Finding | Basis |
 |---|---|---|
-| **Docker image tags** | One image repository, one `:latest`. **Not shared with production — because production is not this application.** | `deploy.yml`; `CLAUDE.md`: *"The old static site still serves opal-galaxy.com"* |
+| **Docker image tags** | One image repository, one `:latest`, one webhook. Whether anything other than staging consumes them is **UNCONFIRMED**. | `deploy.yml` |
 | **Coolify webhook** | One secret, `COOLIFY_WEBHOOK`, one step named *Trigger Coolify deploy (opal-wagtail)*. One target. | `deploy.yml`; `README.md` §Deploy |
 | **Database** | One `DATABASE_URL` per Coolify application. This application has one deployment, which is staging. | `README.md` env table |
 | **Media storage** | Persistent volume `/app/data`, media under `/app/data/media`. Per application. | `Dockerfile` (`VOLUME ["/app/data"]`), `README.md` |
 | **Environment variables** | Set on the Coolify application. One application, one set. | `README.md` |
 
-**The reason the risk is smaller than it looks:** `opal-galaxy.com` is still served by the old
-static site. This Wagtail application has exactly one deployment, and that deployment *is*
-`new.opal-galaxy.com`. The main-domain switch is still listed as outstanding in `status.md`
-("مراجعة أحمد للموقع على staging ← تحويل الدومين الرئيسي"). Deploying this image cannot reach
-production, because production is not running this image.
+### Production isolation: UNCONFIRMED
+
+An earlier draft of this document argued that production could not be affected, because
+`CLAUDE.md` says *"The old static site still serves opal-galaxy.com"*. **That argument does not
+hold, and the claim is withdrawn.**
+
+The repository disagrees with itself about which domain is which:
+
+| Source | Says |
+|---|---|
+| `opal/settings.py` | `CANONICAL_BASE_URL` defaults to **`https://opalgalaxy.ae`** |
+| `README.md` §Quote form | production Turnstile widget for domain **`opal-galaxy.com`** |
+| `CLAUDE.md` | the old static site serves **`opal-galaxy.com`** |
+| `status.md` | the main-domain switch is still outstanding |
+
+`review/mcp-phase0-report.md` (D3) already recorded this as a pending decision. Two different
+domains appear as "the real one" depending on which file you read, and a document is not evidence
+about a server in any case: what a Markdown file believes about hosting has no bearing on what
+Coolify is actually configured to do.
+
+**So production isolation is UNCONFIRMED.** Treat the deployment as capable of affecting anything
+that consumes `ghcr.io/omarqatu/opal-galaxy-web:latest`, until the Coolify dashboard says
+otherwise. The checks below are what settle it.
 
 ### UNCONFIRMED — cannot be inspected from the repository
 
@@ -64,21 +82,34 @@ I have not invented values for any of these. Each needs a look at the Coolify da
 
 ### The safest existing method
 
-There is no "build without consequences" path, so do not look for one. The safest route is the
-deliberate one:
+There is no "build without consequences" path, so do not look for one: `deploy: false` still
+overwrites `:latest`. The route is the deliberate one, **once three things have been checked in
+Coolify** — not before.
+
+**Check first:**
+
+1. **Which application does `COOLIFY_WEBHOOK` target?** It must be the staging application
+   serving `new.opal-galaxy.com`.
+2. **Does any other application pull `ghcr.io/omarqatu/opal-galaxy-web`?** If one does, pushing
+   `:latest` reaches it at its next restart whatever `deploy` is set to.
+3. **Does the staging application auto-pull `:latest`, or deploy only on the webhook?** This
+   decides whether `deploy: false` means anything at all here.
+
+If 2 finds a second consumer, **stop**: the right fix is to pin that application to a specific
+`:<sha>` tag, or to give this branch its own tag, before any build runs. That is a change to the
+deployment workflow, which is outside what I may do and outside what this document recommends.
+
+**Then, and only then:**
 
 > **GitHub → Actions → "Opal Galaxy (Wagtail) — Test, Build & Deploy" → Run workflow**
 > **Branch: `claude/mcp-gemini`** · **Deploy to Coolify after build: `true`**
 
-Running with `deploy: true` is *safer* than `deploy: false` here, because it makes the change
-happen now, visibly, under your eye — rather than leaving a new `:latest` sitting in the registry
-to be picked up later by a restart nobody connected to this.
+`deploy: true` is *safer* than `deploy: false` once check 2 is clear, because it makes the change
+happen now and visibly rather than leaving a new `:latest` in the registry to be picked up later
+by a restart nobody connects to this change.
 
-The `test` job runs first and the build only happens if it passes, so a broken branch cannot
+The `test` job runs first and `build` only happens if it passes, so a broken branch cannot
 produce an image.
-
-**Before running it, confirm in Coolify** that the application this webhook targets is the
-staging one. That is the single check that makes this safe, and it is the one I cannot do.
 
 ---
 
@@ -339,9 +370,11 @@ reversible change — `docs/gemini-and-staging.md` covers it.
 
 ## 5. What still needs your approval
 
-1. **Confirm in Coolify** that `COOLIFY_WEBHOOK` targets the staging application, and whether it
-   auto-pulls `:latest`. This is the one check that makes the deployment safe, and the one I
-   cannot do.
+1. **Confirm in Coolify**, before anything is built: which application the webhook targets,
+   whether any other application pulls this image, and whether staging auto-pulls `:latest`.
+   These are the checks that make the deployment safe, and they are the ones I cannot do.
+   Production isolation is **UNCONFIRMED** until they are done — the repository's own files
+   disagree about which domain is the live one.
 2. **Run the workflow** from `claude/mcp-gemini` with `deploy: true`.
 3. **Set the three variables** in §2 before that run.
 4. **Add the two scheduled tasks.**

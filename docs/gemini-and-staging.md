@@ -127,6 +127,12 @@ Run these in order after deploying. Each one has an answer you can see.
       Both must return JSON whose `issuer` and `resource` are the real staging URLs. If `issuer`
       is empty or wrong, fix `SITE_BASE_URL` before going further.
 
+- [ ] **`GET /mcp` is refused with 405**, because this server opens no SSE stream:
+      ```bash
+      curl -si https://new.opal-galaxy.com/mcp | head -3
+      ```
+      Must be `405`, with `Allow: POST`. A 200 would leave a client waiting for a stream.
+
 - [ ] **An unauthenticated MCP call is refused, and says where to authorise:**
       ```bash
       curl -si -X POST https://new.opal-galaxy.com/mcp \
