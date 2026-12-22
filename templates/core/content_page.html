@@ -28,9 +28,9 @@
     <h2 id="company-details">{% translate "Company details" %}</h2>
     <dl class="co-details">
       {% if s.legal_name %}<div><dt>{% translate "Legal name" %}</dt><dd><span class="ltr">{{ s.legal_name }}</span></dd></div>{% endif %}
-      {% if s.address %}<div><dt>{% translate "Address" %}</dt><dd><span class="ltr">{{ s.address }}</span></dd></div>{% endif %}
+      {% if contact.address %}<div><dt>{% translate "Address" %}</dt><dd>{% if contact.maps_link %}<a class="{{ contact.address_dir_class }}" href="{{ contact.maps_link }}" rel="noopener" target="_blank">{{ contact.address }}</a>{% else %}<span class="{{ contact.address_dir_class }}">{{ contact.address }}</span>{% endif %}</dd></div>{% endif %}
       {% if contact.call_tel %}<div><dt>{% if contact.same_number %}{% translate "Phone / WhatsApp" %}{% else %}{% translate "Telephone" %}{% endif %}</dt><dd><a class="ltr" {% call_attrs %}>{{ contact.call_display }}</a></dd></div>{% endif %}
-      {% if s.email %}<div><dt>{% translate "Email" %}</dt><dd><a class="ltr" href="mailto:{{ s.email }}">{{ s.email }}</a></dd></div>{% endif %}
+      {% if contact.email %}<div><dt>{% translate "Email" %}</dt><dd><a class="ltr" href="{{ contact.mailto_link }}">{{ contact.email }}</a></dd></div>{% endif %}
     </dl>
   </aside>
 </div></section>
@@ -102,17 +102,19 @@
       <span class="contact-card__icon" aria-hidden="true">{% include "includes/phone.svg" %}</span>
       <span class="contact-card__body"><span class="contact-card__label">{% translate "Telephone" %}</span><span class="contact-card__value ltr">{{ contact.call_display }}</span></span>
       <span class="contact-card__go icon-dir" aria-hidden="true">{% include "includes/icons/arrow.svg" %}</span></a></li>{% endif %}
-    {% if s.email %}<li><a class="contact-card" href="mailto:{{ s.email }}">
+    {% if contact.email %}<li><a class="contact-card" href="{{ contact.mailto_link }}">
       <span class="contact-card__icon" aria-hidden="true">{% include "includes/icons/mail.svg" %}</span>
-      <span class="contact-card__body"><span class="contact-card__label">{% translate "Email" %}</span><span class="contact-card__value ltr">{{ s.email }}</span></span>
+      <span class="contact-card__body"><span class="contact-card__label">{% translate "Email" %}</span><span class="contact-card__value ltr">{{ contact.email }}</span></span>
       <span class="contact-card__go icon-dir" aria-hidden="true">{% include "includes/icons/arrow.svg" %}</span></a></li>{% endif %}
   </ul>
-  {% if s.address %}<div class="office">
+  {% if contact.address %}<div class="office">
     <h2 class="office__title">{% translate "Office information" %}</h2>
     <dl class="office__list">
-      <div><dt>{% translate "Address" %}</dt><dd><span class="ltr">{{ s.address }}</span></dd></div>
+      <div><dt>{% translate "Address" %}</dt><dd>{% if contact.maps_link %}<a class="{{ contact.address_dir_class }}" href="{{ contact.maps_link }}" rel="noopener" target="_blank">{{ contact.address }}</a>{% else %}<span class="{{ contact.address_dir_class }}">{{ contact.address }}</span>{% endif %}</dd></div>
     </dl>
   </div>{% endif %}
+  {# The weekly schedule, today's status and the notes. Absent until a schedule is entered. #}
+  {% include "includes/hours.html" %}
 </div></section>{% endif %}
 {% endwith %}
 {% endblock %}

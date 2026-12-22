@@ -1,0 +1,17 @@
+{% load i18n %}{# The weekly schedule, built from the structured rows only. Nothing here is shown when none were entered. #}
+{% if contact.hours_known %}
+<div class="hours" id="working-hours">
+  <h2 class="hours__title">{% translate "Business hours" %}</h2>
+  {% if contact.open_now is True %}<p class="hours__status hours__status--open">{% translate "Open now" %}</p>
+  {% elif contact.open_now is False %}<p class="hours__status">{% translate "Closed now" %}</p>{% endif %}
+  <dl class="hours__list">
+    {% for row in contact.weekly_schedule %}
+    <div class="hours__row{% if row.weekday == contact.today_weekday %} hours__row--today{% endif %}">
+      <dt>{{ row }}</dt>
+      <dd>{% if row.is_closed %}{% translate "Closed" %}{% else %}{% for opens, closes in row.shifts %}<span class="ltr">{{ opens|time:"H:i" }} – {{ closes|time:"H:i" }}</span>{% if not forloop.last %}<span class="hours__sep"> · </span>{% endif %}{% empty %}{% translate "Closed" %}{% endfor %}{% endif %}</dd>
+    </div>
+    {% endfor %}
+  </dl>
+  {% if contact.hours_note %}<p class="hours__note">{{ contact.hours_note }}</p>{% endif %}
+</div>
+{% endif %}

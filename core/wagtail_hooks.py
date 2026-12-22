@@ -175,9 +175,10 @@ for _action in (ApproveBulkAction, WithdrawBulkAction, ShowOnHomeBulkAction, Hid
     hooks.register("register_bulk_action", _action)
 
 
-# ---------------------------------------------------------------- contact numbers on the dashboard
+# ---------------------------------------------------------------- contact settings on the dashboard
 class ContactNumbersPanel(Component):
-    """The WhatsApp and call numbers the public site uses right now, with a link straight to their settings."""
+    """What the public site is showing right now as its contact details and today's hours, with one
+    link into the settings. Read-only, and only an editor who may change them is offered the link."""
     name = "contact_numbers"
     order = 50
 
@@ -185,11 +186,15 @@ class ContactNumbersPanel(Component):
         self.request = request
 
     def render_html(self, parent_context=None):
-        numbers = ContactNumbers.current(self.request)
+        contact = ContactNumbers.current(self.request)
         edit_url = ""
-        if numbers.site_id and self.request.user.has_perm("core.change_contactnumbers"):
-            edit_url = reverse("wagtailsettings:edit", args=["core", "contactnumbers", numbers.site_id])
-        return render_to_string("core/admin/contact_numbers_panel.html", {"numbers": numbers, "edit_url": edit_url})
+        if contact.site_id and self.request.user.has_perm("core.change_contactnumbers"):
+            edit_url = reverse("wagtailsettings:edit", args=["core", "contactnumbers", contact.site_id])
+        today = contact.today_hours()
+        return render_to_string("core/admin/contact_numbers_panel.html", {
+            "numbers": contact, "edit_url": edit_url, "today": today,
+            "open_now": contact.open_now(), "next_opening": contact.next_opening(),
+        })
 
 
 @hooks.register("construct_homepage_panels")

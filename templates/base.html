@@ -23,6 +23,7 @@
 <link rel="stylesheet" href="{% static 'css/additions.css' %}">
 <link rel="stylesheet" href="{% static 'css/components.css' %}">
 {% block head_extra %}{% endblock %}
+{% block structured_data %}{% if not draft_mode %}<script type="application/ld+json">{% local_business_jsonld %}</script>{% endif %}{% endblock %}
 {% block analytics_head %}{% if ga_id and not draft_mode %}<script src="{% static 'js/analytics.js' %}" data-ga="{{ ga_id }}"></script>
 <script async src="https://www.googletagmanager.com/gtag/js?id={{ ga_id }}"></script>
 {% endif %}{% endblock %}</head>
@@ -132,9 +133,10 @@
         <ul class="foot__icons">
           {% if contact.call_tel %}<li><span class="foot__ico">{% include "includes/phone.svg" %}</span><a class="ltr" {% call_attrs %}>{{ contact.call_display }}</a></li>{% endif %}
           {% if contact.whatsapp_on %}<li><span class="foot__ico">{% include "includes/wa.svg" %}</span><a {% wa_attrs %}>{% translate "WhatsApp" %}</a></li>{% endif %}
-          {% if s.email %}<li><span class="foot__ico">{% include "includes/icons/mail.svg" %}</span><a class="ltr" href="mailto:{{ s.email }}">{{ s.email }}</a></li>{% endif %}
-          {% if s.address %}<li><span class="foot__ico">{% include "includes/icons/pin.svg" %}</span><span class="ltr">{{ s.address }}</span></li>{% endif %}
-          {% if s.hours_short_en %}<li><span class="foot__ico">{% include "includes/icons/clock.svg" %}</span><span><span class="visually-hidden">{{ t|tr:"footer_hours" }}: </span>{{ s|tr:"hours_short" }}</span></li>{% endif %}
+          {% if contact.email %}<li><span class="foot__ico">{% include "includes/icons/mail.svg" %}</span><a class="ltr" href="{{ contact.mailto_link }}">{{ contact.email }}</a></li>{% endif %}
+          {% if contact.address %}<li><span class="foot__ico">{% include "includes/icons/pin.svg" %}</span>{% if contact.maps_link %}<a class="{{ contact.address_dir_class }}" href="{{ contact.maps_link }}" rel="noopener" target="_blank">{{ contact.address }}</a>{% else %}<span class="{{ contact.address_dir_class }}">{{ contact.address }}</span>{% endif %}</li>{% endif %}
+          {# The footer shows the editorial summary and nothing else: never a weekly table, a weekday row or an open/closed badge. The row goes when the summary for this language is empty. #}
+          {% if contact.hours_summary %}<li><span class="foot__ico">{% include "includes/icons/clock.svg" %}</span>{% if contact_url and contact.hours_known %}<a href="{{ contact_url }}#working-hours"><span class="visually-hidden">{{ t|tr:"footer_hours" }}: </span>{{ contact.hours_summary }}</a>{% else %}<span><span class="visually-hidden">{{ t|tr:"footer_hours" }}: </span>{{ contact.hours_summary }}</span>{% endif %}</li>{% endif %}
         </ul>
       </div>
     </div>

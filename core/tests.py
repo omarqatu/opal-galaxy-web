@@ -414,17 +414,17 @@ class HomeContentMigrationTests(TestCase):
         self.assertTrue(imp.called)
 
     def test_empty_database_is_left_alone(self):
-        from core.models import CompanySettings, HomePage
+        from core.models import CompanySettings, HomePage  # noqa: F401
         self.apply()
         self.assertFalse(HomePage.objects.exists())
         self.assertFalse(CompanySettings.objects.exists())
 
     def test_original_site_gets_the_new_copy_on_the_page_and_in_its_latest_revision(self):
-        from core.models import CompanySettings, HomePage
+        from core.models import ContactNumbers, HomePage
         self.seed_original()
         home = HomePage.objects.get()
         self.assertEqual(home.hero_title_en, "Air conditioning, supplied at project scale")
-        self.assertEqual(CompanySettings.load().email, "opalgalaxyac@gmail.com")
+        self.assertEqual(ContactNumbers.current().email, "opalgalaxyac@gmail.com")
         faqs_before = list(home.faqs.values_list("question_en", "answer_ar"))
         gallery_before = [(p.image_id, p.title_en) for p in field_photos()]
         self.apply()
@@ -443,14 +443,14 @@ class HomeContentMigrationTests(TestCase):
             self.assertEqual(obj.install_steps.first().text_en,
                              "We measure area, orientation and insulation, then recommend tonnage and type.")
         self.assertEqual(home.services.get(icon="parts").link_page.slug, "maintenance")
-        self.assertEqual(CompanySettings.load().email, "info@opalgalaxy.ae")
+        self.assertEqual(ContactNumbers.current().email, "info@opalgalaxy.ae")
         self.assertEqual(list(home.faqs.values_list("question_en", "answer_ar")), faqs_before)
         self.assertEqual([(p.image_id, p.title_en) for p in field_photos()], gallery_before)
         self.assertEqual(home.about_text_en.count("licensed air-conditioning trading company"), 1)
 
     def test_edited_texts_lists_and_images_are_never_overwritten(self):
         from wagtail.images.models import Image
-        from core.models import CompanySettings, ContractorPoint, HomePage
+        from core.models import ContactNumbers, ContractorPoint, HomePage
         self.seed_original()
         home = HomePage.objects.get()
         home.hero_title_en = "Omar's own headline"
@@ -458,9 +458,7 @@ class HomeContentMigrationTests(TestCase):
         home.hero_image = Image.objects.get(title="Gallery: Batch of boxed units on a residential site")
         home.save()
         ContractorPoint.objects.filter(page=home, sort_order=0).update(title_en="Edited point")
-        cs = CompanySettings.load()
-        cs.email = "sales@example.com"
-        cs.save()
+        ContactNumbers.objects.update(email="sales@example.com")
         self.apply()
         home = HomePage.objects.get()
         self.assertEqual(home.hero_title_en, "Omar's own headline")
@@ -470,7 +468,7 @@ class HomeContentMigrationTests(TestCase):
         self.assertEqual(home.hero_alt_en, "Rooftop package air-conditioning units on a commercial building in Dubai")
         self.assertEqual(home.contractor_points.count(), 4)
         self.assertEqual(home.contractor_points.first().title_en, "Edited point")
-        self.assertEqual(CompanySettings.load().email, "sales@example.com")
+        self.assertEqual(ContactNumbers.current().email, "sales@example.com")
 
     def test_running_twice_changes_nothing_more(self):
         from core.models import HomePage, HomeService
@@ -965,25 +963,60 @@ class FooterAndMotionTests(TestCase):
     def footer(self, path="/"):
         return self.client.get(path).content.decode().split("<footer")[1].split("</footer>")[0]
 
-    def test_footer_contact_details_come_from_company_settings(self):
-        from core.models import CompanySettings, ContactNumbers
+    def test_footer_contact_details_come_from_the_contact_settings(self):
+        from core.models import ContactNumbers
         footer = self.footer()
         for text in ('href="tel:+971541981593"', "+971 54 198 1593", "data-wa ",
                      "mailto:info@opalgalaxy.ae", "Port Saeed", "Saturday – Thursday 8:00 – 18:00",
                      "img/opal-galaxy-logo-v1-reversed.svg", "opalgalaxy.ae"):
             self.assertIn(text, footer)
         self.assertEqual(footer.count('class="foot__ico"'), 5)
-        cs = CompanySettings.load()
-        cs.phone, cs.phone_display, cs.email, cs.address, cs.hours_short_en = "+97140000000", "+971 4 000 0000", "", "", ""
-        cs.save()
-        ContactNumbers.objects.update(call_number="971500000000", whatsapp_enabled=False)
+        ContactNumbers.objects.update(call_number="971500000000", whatsapp_enabled=False,
+                                      email="", address_en="", address_ar="",
+                                      hours_short_en="", hours_short_ar="")
         footer = self.footer()
-        self.assertIn('href="tel:+971500000000"', footer)          # the number comes from «أرقام التواصل» only
+        self.assertIn('href="tel:+971500000000"', footer)          # one source for every value
         self.assertIn("+971 50 000 0000", footer)
-        self.assertNotIn("97140000000", footer)                    # the legacy columns are no longer read
         self.assertNotIn("data-wa", footer)
         self.assertNotIn("mailto:", footer)                        # nothing is shown for an empty field
+        self.assertNotIn("Port Saeed", footer)
+        self.assertNotIn("Business hours", footer)
         self.assertEqual(footer.count('class="foot__ico"'), 1)
+
+    def test_footer_shows_the_summary_alone_and_links_to_the_schedule_once_there_is_one(self):
+        """The approved footer design: the editorial line, the clock icon, no table and no badge."""
+        import datetime
+        from core.models import ContactNumbers, WorkingHours
+        footer = self.footer()
+        hours_row = footer.split('class="foot__icons"')[1].split("</ul>")[0].split("<li>")[-1]
+        self.assertIn("Saturday – Thursday 8:00 – 18:00", hours_row)
+        self.assertIn('<span class="visually-hidden">Business hours: </span>', hours_row)
+        self.assertIn('d="M12 7v5l3.5 2"', hours_row)               # the same clock icon as before
+        self.assertNotIn("<a ", hours_row)                          # no schedule yet: plain text
+        for never in ("hours__list", "hours__row", "hours__status", "Open now", "Closed now"):
+            self.assertNotIn(never, footer)
+
+        contact = ContactNumbers.current()
+        WorkingHours.objects.create(settings=contact, weekday=0, opens_at=datetime.time(8),
+                                    closes_at=datetime.time(18))
+        hours_row = self.footer().split('class="foot__icons"')[1].split("</ul>")[0].split("<li>")[-1]
+        self.assertIn('href="/contact/#working-hours"', hours_row)  # now it leads to the weekly schedule
+        self.assertIn("Saturday – Thursday 8:00 – 18:00", hours_row)
+        arabic = self.footer("/ar/").split('class="foot__icons"')[1].split("</ul>")[0].split("<li>")[-1]
+        self.assertIn('href="/ar/contact/#working-hours"', arabic)  # the localized contact page
+        self.assertIn("السبت – الخميس 8:00 – 18:00", arabic)
+        for never in ("hours__list", "hours__row", "Open now", "Closed now"):
+            self.assertNotIn(never, self.footer())
+
+    def test_an_arabic_only_summary_still_shows_on_the_arabic_pages(self):
+        from core.models import ContactNumbers
+        ContactNumbers.objects.update(hours_short_en="", hours_short_ar="السبت – الخميس ٨:٠٠ – ١٨:٠٠")
+        self.assertIn("السبت – الخميس ٨:٠٠ – ١٨:٠٠", self.footer("/ar/"))
+        self.assertNotIn("Business hours", self.footer())           # the English row goes rather than show Arabic
+        self.assertEqual(self.footer().count('class="foot__ico"'), 4)
+
+    def footer_icons(self):
+        return self.footer().split('class="foot__icons"')[1].split("</ul>")[0]
 
     def test_footer_links_exist_and_none_is_a_placeholder(self):
         import re
@@ -2253,27 +2286,26 @@ class AboutPageTests(TestCase):
         self.assertIn("data-wa ", hero)
 
     def test_company_details_come_from_the_settings_without_hours_or_licence(self):
-        from core.models import CompanySettings
+        from core.models import CompanySettings, ContactNumbers
         s = CompanySettings.load()
+        numbers = ContactNumbers.current()
         panel = self.body("/about/").split('class="about__aside"')[1].split("</aside>")[0]
         self.assertEqual(panel.count("<dt>"), 4)
-        from core.models import ContactNumbers
-        numbers = ContactNumbers.current()
-        for value in (s.legal_name, s.address, numbers.call_display, s.email):
+        for value in (s.legal_name, numbers.address, numbers.call_display, numbers.email):
             self.assertIn(value, panel)
         self.assertIn(f'href="tel:{numbers.call_tel}"', panel)
-        self.assertIn(f'href="mailto:{s.email}"', panel)
+        self.assertIn(f'href="mailto:{numbers.email}"', panel)
         whole = self.body("/about/")
-        for held_back in (s.hours_full_en, s.hours_short_en, s.licence_en, "Business hours", "Licence"):
+        for held_back in (numbers.hours_short_en, s.licence_en, "Business hours", "Licence"):
             if held_back:
                 self.assertNotIn(held_back, whole)
         arabic = self.body("/ar/about/")
         self.assertIn("بيانات الشركة", arabic)
         self.assertIn("الاسم القانوني", arabic)
-        for held_back in (s.hours_full_ar, s.licence_ar):
+        for held_back in (numbers.hours_short_ar, s.licence_ar):
             if held_back:
                 self.assertNotIn(held_back, arabic)
-        CompanySettings.objects.update(email="", address="")                           # an empty value drops its row
+        ContactNumbers.objects.update(email="", address_en="", address_ar="")           # an empty value drops its row
         panel = self.body("/about/").split('class="about__aside"')[1].split("</aside>")[0]
         self.assertEqual(panel.count("<dt>"), 2)
         self.assertEqual(CompanySettings.load().legal_name, s.legal_name)               # nothing stored was changed by rendering
@@ -2330,8 +2362,8 @@ class ContactPageTests(TestCase):
         return html.split('aria-labelledby="contact-methods"')[1].split("</section>")[0]
 
     def settings(self):
-        from core.models import CompanySettings
-        return CompanySettings.load()
+        from core.models import ContactNumbers
+        return ContactNumbers.current()
 
     def numbers(self):
         from core.models import ContactNumbers
@@ -2378,32 +2410,31 @@ class ContactPageTests(TestCase):
         self.assertIn("<h2 class=\"office__title\">Office information</h2>", office)
         self.assertEqual(office.count("<dt>"), 1)
         self.assertIn(f'<dt>Address</dt><dd><span class="ltr">{s.address}</span></dd>', office)
-        self.assertTrue(s.hours_full_en and s.licence_en)                           # still stored, just not shown here
-        for held_back in (s.hours_full_en, s.hours_short_en, s.licence_en, "Business hours", "Licence"):
+        # The cards section stays as approved; the weekly schedule is a section of its own below it.
+        for held_back in (s.hours_short_en, "Business hours", "Licence"):
             self.assertNotIn(held_back, section)
         arabic = self.section("/ar/contact/")
         self.assertIn("بيانات المكتب", arabic)
-        for held_back in (s.hours_full_ar, s.licence_ar, "ساعات العمل"):
+        for held_back in (s.hours_short_ar, "ساعات العمل"):
             self.assertNotIn(held_back, arabic)
 
     def test_empty_values_drop_their_card_or_row(self):
-        from core.models import CompanySettings
+        from core.models import CompanySettings, ContactNumbers
         before = self.settings()
-        CompanySettings.objects.update(email="", address="")
+        ContactNumbers.objects.update(email="", address_en="", address_ar="")
         section = self.section()
         self.assertEqual(section.count('<a class="contact-card'), 2)
         self.assertNotIn("mailto:", section)
         self.assertNotIn('class="office"', section)
         self.assertEqual(self.client.get("/contact/").status_code, 200)
-        from core.models import ContactNumbers
-        CompanySettings.objects.update(whatsapp="971500000000")                      # the legacy column changes nothing
-        self.assertNotIn("971500000000", self.client.get("/contact/").content.decode())
         ContactNumbers.objects.update(whatsapp_enabled=False)                        # switched off: the card goes
         self.assertEqual(self.section().count('<a class="contact-card'), 1)
         ContactNumbers.objects.update(call_number="")
         self.assertEqual(self.section().count('<a class="contact-card'), 0)
         after = self.settings()
-        self.assertEqual((after.hours_full_en, after.licence_en, after.phone), (before.hours_full_en, before.licence_en, before.phone))
+        company = CompanySettings.load()
+        self.assertEqual((after.hours_short_en, company.licence_en),
+                         (before.hours_short_en, company.licence_en))                # untouched by rendering
 
     def test_hero_has_no_buttons_and_keeps_the_stored_title_and_lead(self):
         from core.models import ContentPage

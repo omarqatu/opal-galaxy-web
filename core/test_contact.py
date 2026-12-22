@@ -1,4 +1,7 @@
-"""Contact numbers (Settings → أرقام التواصل), WhatsApp and call buttons, the click log and the visitor's IP."""
+"""Contact settings (Settings → إعدادات التواصل), WhatsApp and call buttons, the click log and the visitor's IP.
+
+The weekly schedule, the summary, the review reminder, structured data and the migrations that moved
+the fields here have their own files: test_contact_hours.py and test_contact_migrations.py."""
 import datetime
 import html as html_lib
 import importlib
@@ -15,7 +18,7 @@ from django.utils import timezone
 
 from catalog.models import Brand, ProductCategory
 from core.clientip import client_ip
-from core.models import ClickLog, CompanySettings, ContactNumbers
+from core.models import ClickLog, ContactNumbers
 
 BROWSER = "Mozilla/5.0 (Linux; Android 14; SM-S918B) AppleWebKit/537.36 (KHTML, like Gecko) Chrome/131.0 Mobile Safari/537.36"
 SEEDED = "971541981593"
@@ -29,6 +32,15 @@ def page_paths():
     return paths + ["/ar" + p for p in paths]
 
 
+def settings_post(**fields):
+    """What the contact settings form expects: the fields, plus the weekly schedule's management
+    form. Rows can be added by passing working_hours-N-… alongside a higher TOTAL_FORMS."""
+    data = {"working_hours-TOTAL_FORMS": "0", "working_hours-INITIAL_FORMS": "0",
+            "working_hours-MIN_NUM_FORMS": "0", "working_hours-MAX_NUM_FORMS": "7"}
+    data.update({k: v for k, v in fields.items() if v is not None})
+    return data
+
+
 def admin_user(name, group=None, superuser=False):
     user = get_user_model().objects.create_user(name, password="x", is_superuser=superuser)
     if group:
@@ -37,14 +49,18 @@ def admin_user(name, group=None, superuser=False):
 
 
 class ContactNumbersModelTests(TestCase):
-    def test_numbers_must_be_uae_mobiles_in_international_digits(self):
-        for bad in ("0541981593", "+971541981593", "971 54 198 1593", "97145551234", "9715419815930", "97154198159"):
+    def test_numbers_are_rejected_unless_they_are_international_digits(self):
+        for bad in ("0541981593", "+971541981593", "971 54 198 1593", "0971541981593",
+                    "9715419815930123", "9715419"):
             with self.assertRaises(ValidationError) as caught:
                 ContactNumbers(whatsapp_number=bad, call_number=SEEDED).full_clean(exclude=["site"])
             message = caught.exception.message_dict["whatsapp_number"][0]
-            self.assertIn("9715", message)                      # the error says what the format is
-            self.assertIn("971541981593", message)
-        ContactNumbers(whatsapp_number=SEEDED, call_number="971501234567").full_clean(exclude=["site"])
+            self.assertIn("971541981593", message)              # the error says what the format is
+            self.assertIn("Digits only", message)
+
+    def test_landlines_and_other_countries_are_accepted_alongside_uae_mobiles(self):
+        for good in (SEEDED, "971501234567", "97143551234", "97125551234", "442071838750", "12125551234"):
+            ContactNumbers(whatsapp_number=SEEDED, call_number=good).full_clean(exclude=["site"])
 
     def test_link_and_display_values_are_derived_from_the_stored_number(self):
         n = ContactNumbers(whatsapp_number=SEEDED, call_number=SEEDED)
@@ -56,11 +72,37 @@ class ContactNumbersModelTests(TestCase):
         self.assertEqual((empty.call_tel, empty.call_display, empty.whatsapp_on), ("", "", False))
         self.assertEqual(ContactNumbers(call_number="12345").call_tel, "")   # an invalid stored value makes no link
 
-    def test_labels_are_arabic(self):
+    def test_a_landline_is_grouped_as_a_landline_and_a_foreign_number_is_left_alone(self):
+        self.assertEqual(ContactNumbers(call_number="97143551234").call_display, "+971 4 355 1234")
+        self.assertEqual(ContactNumbers(call_number="442071838750").call_display, "+442071838750")
+        self.assertEqual(ContactNumbers(call_number="97143551234").call_tel, "+97143551234")
+
+    def test_the_number_is_stored_as_bare_digits_so_the_wa_me_address_stays_valid(self):
+        n = ContactNumbers(whatsapp_number=SEEDED)
+        self.assertEqual(n.whatsapp_number, "971541981593")      # no +, no spaces: site.js concatenates it
+        self.assertEqual(n.wa_link, "https://wa.me/971541981593")
+        self.assertEqual(ContactNumbers(whatsapp_number=SEEDED, whatsapp_enabled=False).wa_link, "")
+
+    def test_email_address_and_maps_helpers_are_empty_until_they_are_filled(self):
+        empty = ContactNumbers()
+        self.assertEqual((empty.mailto_link, empty.maps_link, empty.address), ("", "", ""))
+        n = ContactNumbers(email="info@example.com", address_en="St152", google_maps_url="https://maps.example/x")
+        self.assertEqual(n.mailto_link, "mailto:info@example.com")
+        self.assertEqual(n.maps_link, "https://maps.example/x")
+        self.assertEqual(n.address, "St152")
+
+    def test_labels_and_the_setting_name_are_bilingual(self):
         labels = {f.name: str(f.verbose_name) for f in ContactNumbers._meta.fields}
-        self.assertEqual(str(ContactNumbers._meta.verbose_name), "أرقام التواصل")
-        self.assertEqual((labels["whatsapp_number"], labels["call_number"], labels["whatsapp_enabled"]),
-                         ("رقم الواتساب", "رقم الاتصال", "تفعيل زر الواتساب"))
+        self.assertEqual(str(ContactNumbers._meta.verbose_name), "إعدادات التواصل · Contact settings")
+        self.assertEqual(labels["whatsapp_number"], "رقم الواتساب · WhatsApp")
+        self.assertEqual(labels["call_number"], "رقم الاتصال · Telephone")
+        self.assertEqual(labels["whatsapp_enabled"], "تفعيل زر الواتساب")
+        self.assertEqual(labels["email"], "البريد الإلكتروني · Email")
+
+    def test_the_model_keeps_its_name_so_the_admin_permission_still_applies(self):
+        # Renaming the class would change the codename and silently drop the Admin group's access.
+        self.assertEqual(ContactNumbers._meta.model_name, "contactnumbers")
+        self.assertTrue(Permission.objects.filter(codename="change_contactnumbers").exists())
 
     def test_a_site_without_a_record_shows_no_buttons_and_no_error(self):
         self.assertEqual(self.client.get("/no-such-page/").status_code, 404)
@@ -78,7 +120,11 @@ class ContactNumbersModelTests(TestCase):
 
 
 class ContactNumbersMigrationTests(TestCase):
-    """core 0015: copies valid numbers from Company details and creates the Admin group."""
+    """core 0015: creates the Admin group and grants it the two permissions it still needs.
+
+    Its other half — copying the numbers out of Company details — can no longer be replayed against
+    the live models, because core 0019 dropped those columns. The real migration is exercised
+    end to end, against populated data and in both directions, in test_contact_migrations.py."""
 
     def apply(self):
         from django.apps import apps
@@ -90,23 +136,6 @@ class ContactNumbersMigrationTests(TestCase):
         self.assertFalse(ContactNumbers.objects.exists())
         codenames = set(Group.objects.get(name="Admin").permissions.values_list("codename", flat=True))
         self.assertEqual(codenames, {"access_admin", "change_contactnumbers", "view_clicklog"})
-
-    def test_existing_site_gets_its_numbers_and_legacy_columns_are_untouched(self):
-        call_command("seed_site", verbosity=0)
-        ContactNumbers.objects.all().delete()
-        before = CompanySettings.objects.values("phone", "phone_display", "whatsapp").get()
-        self.apply()
-        n = ContactNumbers.objects.get()
-        self.assertEqual((n.whatsapp_number, n.call_number, n.whatsapp_enabled), (SEEDED, SEEDED, True))
-        self.assertEqual(CompanySettings.objects.values("phone", "phone_display", "whatsapp").get(), before)
-
-    def test_invalid_legacy_numbers_are_left_empty_not_guessed(self):
-        call_command("seed_site", verbosity=0)
-        ContactNumbers.objects.all().delete()
-        CompanySettings.objects.update(phone="+971 4 555 1234", whatsapp="0541981593")
-        self.apply()
-        n = ContactNumbers.objects.get()
-        self.assertEqual((n.whatsapp_number, n.call_number), ("", ""))
 
     def test_running_twice_keeps_numbers_entered_in_the_admin(self):
         call_command("seed_site", verbosity=0)
@@ -141,8 +170,8 @@ class ContactNumbersAdminTests(TestCase):
         for label in ("رقم الواتساب", "رقم الاتصال", "تفعيل زر الواتساب"):
             self.assertContains(page, label)
         self.assertIn("971541981593", self.client.get("/").content.decode())
-        r = self.client.post(self.edit_url, {"whatsapp_number": "971500000001", "call_number": "971500000002",
-                                             "whatsapp_enabled": "on"})
+        r = self.client.post(self.edit_url, settings_post(
+            whatsapp_number="971500000001", call_number="971500000002", whatsapp_enabled="on"))
         self.assertEqual(r.status_code, 302)
         public = Client().get("/").content.decode()                  # no page cache: the next request has the new numbers
         self.assertIn('data-wa-number="971500000001"', public)
@@ -152,42 +181,63 @@ class ContactNumbersAdminTests(TestCase):
 
     def test_an_invalid_number_is_refused_with_a_clear_message(self):
         self.client.force_login(self.admin)
-        r = self.client.post(self.edit_url, {"whatsapp_number": "0541981593", "call_number": "971541981593",
-                                             "whatsapp_enabled": "on"})
+        r = self.client.post(self.edit_url, settings_post(
+            whatsapp_number="0541981593", call_number="971541981593", whatsapp_enabled="on"))
         self.assertEqual(r.status_code, 200)
-        self.assertContains(r, "9715 ثم ثمانية أرقام")
+        self.assertContains(r, html_lib.escape("اكتب الرقم بالصيغة الدولية بأرقام فقط"))
         self.assertEqual(ContactNumbers.current().whatsapp_number, SEEDED)
 
     def test_other_groups_cannot_open_or_change_the_settings(self):
         self.client.force_login(self.editor)
         self.assertEqual(self.client.get(reverse("wagtailadmin_home")).status_code, 200)   # they do reach the admin
         self.assertNotEqual(self.client.get(self.edit_url).status_code, 200)
-        self.client.post(self.edit_url, {"whatsapp_number": "971500000001", "call_number": "971500000002"})
+        self.client.post(self.edit_url, settings_post(whatsapp_number="971500000001", call_number="971500000002"))
         self.assertEqual(ContactNumbers.current().whatsapp_number, SEEDED)
 
-    def test_company_details_no_longer_offers_the_legacy_number_fields(self):
+    def test_company_details_no_longer_offers_any_contact_field(self):
         self.client.force_login(admin_user("root", superuser=True))
         form = self.client.get(reverse("wagtailsettings:edit", args=["core", "companysettings"]), follow=True).content.decode()
-        for name in ('name="phone"', 'name="phone_display"', 'name="whatsapp"'):
+        for name in ('name="phone"', 'name="phone_display"', 'name="whatsapp"', 'name="email"',
+                     'name="address"', 'name="hours_short_en"', 'name="hours_full_en"'):
             self.assertNotIn(name, form)
-        self.assertIn('name="email"', form)
-        self.assertIn("أرقام التواصل", form)
+        self.assertIn('name="legal_name"', form)                       # what it still owns
+        self.assertIn('name="licence_en"', form)
+        self.assertIn("إعدادات التواصل", form)                          # and where the rest went
+
+    def test_both_tabs_are_offered_and_each_carries_its_own_fields(self):
+        self.client.force_login(self.admin)
+        form = self.client.get(self.edit_url).content.decode()
+        self.assertIn("بيانات التواصل · Contact details", form)
+        self.assertIn("أوقات العمل · Working hours", form)
+        for name in ('name="call_number"', 'name="whatsapp_number"', 'name="email"', 'name="address_en"',
+                     'name="address_ar"', 'name="google_maps_url"', 'name="hours_short_en"',
+                     'name="hours_short_ar"', 'name="working_hours_note_en"', 'name="mark_summary_reviewed"'):
+            self.assertIn(name, form)
+        self.assertIn("working_hours-TOTAL_FORMS", form)                # the weekly schedule formset
+
+    def test_numbers_email_and_links_are_laid_out_left_to_right_in_the_admin(self):
+        self.client.force_login(self.admin)
+        form = self.client.get(self.edit_url).content.decode()
+        for name in ("call_number", "whatsapp_number", "email", "address_en", "google_maps_url"):
+            field = [tag for tag in re.findall(r"<input [^>]*>", form) if f'name="{name}"' in tag]
+            self.assertTrue(field, name)
+            self.assertIn('dir="ltr"', field[0], name)
 
     def test_dashboard_panel_shows_both_numbers_and_links_to_the_settings(self):
         ContactNumbers.objects.update(call_number="971500000002")
         self.client.force_login(self.admin)
         home = self.client.get(reverse("wagtailadmin_home")).content.decode()
-        panel = home.split('aria-labelledby="contact-numbers-heading"')[1].split("</section>")[0]
-        for text in ("أرقام التواصل", "رقم الواتساب", "971541981593", "رقم الاتصال", "971500000002"):
+        panel = home.split('aria-labelledby="contact-settings-heading"')[1].split("</section>")[0]
+        for text in ("إعدادات التواصل", "رقم الواتساب", "971541981593", "رقم الاتصال", "+971 50 000 0002"):
             self.assertIn(text, panel)
-        self.assertIn(f'href="{self.edit_url}">Edit</a>', panel)
+        self.assertIn(f'href="{self.edit_url}">تعديل · Edit</a>', panel)
         self.assertNotIn("button off", panel)
         ContactNumbers.objects.update(whatsapp_enabled=False)
         self.assertIn("button off", self.client.get(reverse("wagtailadmin_home")).content.decode())
         self.client.force_login(self.editor)                          # may see the numbers, gets no edit link
         home = self.client.get(reverse("wagtailadmin_home")).content.decode()
-        panel = home.split('aria-labelledby="contact-numbers-heading"')[1].split("</section>")[0]
-        self.assertIn("971500000002", panel)
+        panel = home.split('aria-labelledby="contact-settings-heading"')[1].split("</section>")[0]
+        self.assertIn("+971 50 000 0002", panel)
         self.assertNotIn("<a ", panel)
 
 
@@ -225,7 +275,11 @@ class ContactButtonsTests(TestCase):
                 for number, rest in links:
                     self.assertEqual(number, "+971500000002")
                     self.assertIn("data-call", rest)
-                for shown in re.findall(r"\+971[\d ]+", re.sub(r'href="tel:[^"]*"', "", html)):
+                # Structured data states the number in E.164; it is not page text, so it is set
+                # aside before checking what a reader actually sees.
+                body = re.sub(r"<script type=\"application/ld\+json\">.*?</script>", "", html, flags=re.S)
+                self.assertIn('"telephone":"+971500000002"', html)
+                for shown in re.findall(r"\+971[\d ]+", re.sub(r'href="tel:[^"]*"', "", body)):
                     self.assertEqual(shown.strip(), "+971 50 000 0002")
 
     def test_switching_whatsapp_off_removes_every_button_site_wide(self):

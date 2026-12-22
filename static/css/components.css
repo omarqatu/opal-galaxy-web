@@ -1159,3 +1159,20 @@ html[dir=ltr] p.tech__foot{max-width:none}
 .notice__actions .btn-outline{border-color:var(--navy);color:var(--navy)}
 .form-check{min-block-size:4.0625rem}
 .quote__form .f [aria-invalid=true]{border-color:var(--danger)}
+
+/* ---------------------------------------------------------------- working hours (contact page)
+   The weekly schedule, shown only where a structured schedule has been entered. Same rhythm and
+   tokens as the office block above it; the footer is untouched and shows the summary line alone. */
+.hours{margin-block-start:var(--s-7);padding-block-start:var(--s-6);border-block-start:1px solid var(--line)}
+.hours__title{margin:0 0 var(--s-4);font-size:var(--fs-h4)}
+.hours__status{margin:0 0 var(--s-4);font-size:var(--fs-small);font-weight:600;color:var(--muted)}
+.hours__status--open{color:var(--success)}
+.hours__list{margin:0;display:grid;gap:var(--s-2)}
+.hours__row{display:flex;flex-wrap:wrap;gap:var(--s-2) var(--s-4);justify-content:space-between;
+            padding-block:var(--s-2);border-block-end:1px solid var(--line)}
+.hours__row:last-child{border-block-end:0}
+.hours__row dt{margin:0;color:var(--muted)}
+.hours__row dd{margin:0;font-weight:500;color:var(--navy)}
+.hours__row--today dt,.hours__row--today dd{color:var(--navy);font-weight:600}
+.hours__note{margin:var(--s-4) 0 0;font-size:var(--fs-small);color:var(--muted)}
+@media (min-width:48rem){.hours__list{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--s-6)}}

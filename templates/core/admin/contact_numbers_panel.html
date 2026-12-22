@@ -1,10 +1,50 @@
-<section class="w-panel" aria-labelledby="contact-numbers-heading">
-  <h2 class="w-h2" id="contact-numbers-heading" dir="auto">أرقام التواصل <span style="font-weight:400">· Contact numbers</span></h2>
-  <dl style="display:grid;grid-template-columns:max-content 1fr;gap:.5rem 1.5rem;margin:0 0 1rem">
-    <dt dir="auto">رقم الواتساب</dt>
-    <dd style="margin:0"><span dir="ltr">{{ numbers.whatsapp_number|default:"—" }}</span>{% if not numbers.whatsapp_enabled %} <span class="w-status">الزر متوقف · button off</span>{% endif %}</dd>
-    <dt dir="auto">رقم الاتصال</dt>
-    <dd style="margin:0"><span dir="ltr">{{ numbers.call_number|default:"—" }}</span></dd>
+{% load i18n %}{# Dashboard overview of Settings → إعدادات التواصل · Contact settings. Read-only. #}
+<section class="w-panel" aria-labelledby="contact-settings-heading">
+  <h2 class="w-h2" id="contact-settings-heading" dir="auto">إعدادات التواصل <span style="font-weight:400">· Contact settings</span></h2>
+
+  {% if numbers.summary_needs_review %}
+  <p class="help-block help-warning" dir="auto" style="margin:0 0 1rem">
+    تغيّر الجدول الأسبوعي بعد آخر مراجعة للملخص. راجع «ملخص أوقات العمل» في تبويب أوقات العمل، أو ضع علامة «تمت مراجعة الملخص» واحفظ.
+    <span dir="ltr">(The weekly schedule changed after the summary was last confirmed.)</span>
+  </p>
+  {% endif %}
+
+  <dl class="opal-contact-grid">
+    <dt dir="auto">رقم الاتصال · Telephone</dt>
+    <dd>{% if numbers.call_display %}<span dir="ltr">{{ numbers.call_display }}</span>{% else %}—{% endif %}</dd>
+
+    <dt dir="auto">رقم الواتساب · WhatsApp</dt>
+    <dd>{% if numbers.whatsapp_number %}<span dir="ltr">{{ numbers.whatsapp_number }}</span>{% else %}—{% endif %}
+      {% if not numbers.whatsapp_enabled %}<span class="w-status">الزر متوقف · button off</span>
+      {% elif numbers.whatsapp_on %}<span class="w-status w-status--primary">يعمل · on</span>{% endif %}</dd>
+
+    <dt dir="auto">البريد الإلكتروني · Email</dt>
+    <dd>{% if numbers.email %}<span dir="ltr">{{ numbers.email }}</span>{% else %}—{% endif %}</dd>
+
+    <dt dir="auto">العنوان · Address</dt>
+    <dd>{% if numbers.address_en or numbers.address_ar %}<span dir="auto">{{ numbers.address_en|default:numbers.address_ar }}</span>{% else %}—{% endif %}</dd>
+
+    <dt dir="auto">اليوم · Today</dt>
+    <dd>{% if today %}<span dir="auto">{{ today }}</span>{% if today.is_closed %} — مغلق · closed{% else %}
+          {% for opens, closes in today.shifts %}<span dir="ltr">{{ opens|time:"H:i" }}–{{ closes|time:"H:i" }}</span>{% if not forloop.last %} · {% endif %}{% endfor %}
+        {% endif %}
+      {% else %}<span dir="auto">الجدول الأسبوعي غير مُدخل · schedule not set</span>{% endif %}</dd>
+
+    <dt dir="auto">الحالة · Status</dt>
+    <dd>{% if open_now is True %}<span class="w-status w-status--primary">مفتوح الآن · open now</span>
+      {% elif open_now is False %}<span class="w-status">مغلق الآن · closed now</span>{% if next_opening %}
+        <span dir="auto">— يفتح <span dir="ltr">{{ next_opening|date:"D H:i" }}</span></span>{% endif %}
+      {% else %}<span class="w-status">غير معروف · unknown</span>{% endif %}</dd>
   </dl>
-  {% if edit_url %}<a class="button button-small button-secondary" href="{{ edit_url }}">Edit</a>{% endif %}
+
+  {% if edit_url %}<a class="button button-small button-secondary" href="{{ edit_url }}">تعديل · Edit</a>{% endif %}
 </section>
+<style>
+  /* Two columns on a wide dashboard, one on a narrow one, so the panel never leaves a wide empty gap. */
+  .opal-contact-grid { display: grid; gap: .35rem 1.25rem; margin: 0 0 1rem;
+                       grid-template-columns: max-content minmax(0, 1fr); }
+  .opal-contact-grid dd { margin: 0; }
+  @media (min-width: 60rem) {
+    .opal-contact-grid { grid-template-columns: max-content minmax(0, 1fr) max-content minmax(0, 1fr); }
+  }
+</style>

@@ -1,13 +1,19 @@
+import datetime
 import re
 import uuid
 
+from django import forms
+from django.core.exceptions import ValidationError
 from django.core.validators import RegexValidator
 from django.db import models
 from django.utils import timezone
+from django.utils.translation import gettext_lazy as _
 from django.http import Http404
 from django.shortcuts import get_object_or_404
 from modelcluster.fields import ParentalKey
-from wagtail.admin.panels import FieldPanel, FieldRowPanel, InlinePanel, MultiFieldPanel
+from modelcluster.models import ClusterableModel
+from wagtail.admin.panels import (FieldPanel, FieldRowPanel, InlinePanel, MultiFieldPanel, ObjectList,
+                                  TabbedInterface)
 from wagtail.contrib.routable_page.models import RoutablePageMixin, path
 from wagtail.contrib.settings.models import BaseGenericSetting, BaseSiteSetting, register_setting
 from wagtail.models import Orderable, Page
@@ -22,21 +28,12 @@ from .i18n import current_lang, tr
 # ---------------------------------------------------------------- settings
 @register_setting(icon="site")
 class CompanySettings(BaseGenericSetting):
-    # `phone`, `phone_display` and `whatsapp` below are legacy columns: kept in the database, no longer
-    # edited or read. The public numbers live in ContactNumbers («أرقام التواصل»), the single source.
+    """Who the company is. Everything a visitor uses to reach it — numbers, email, address and
+    working hours — moved to ContactNumbers («إعدادات التواصل · Contact settings») in core 0017-0019."""
     legal_name = models.CharField(max_length=120, default="Opal Galaxy Air Condition Trading L.L.C")
     short_name = models.CharField(max_length=60, default="OPAL GALAXY")
     tagline_en = models.CharField(max_length=80, blank=True)
     tagline_ar = models.CharField(max_length=80, blank=True)
-    phone = models.CharField(max_length=20, help_text="International format, e.g. +971541981593")
-    phone_display = models.CharField(max_length=30, blank=True)
-    whatsapp = models.CharField(max_length=20, help_text="Digits only, e.g. 971541981593")
-    email = models.EmailField(blank=True)
-    address = models.CharField(max_length=200, blank=True)
-    hours_short_en = models.CharField(max_length=120, blank=True)
-    hours_short_ar = models.CharField(max_length=120, blank=True)
-    hours_full_en = models.CharField(max_length=160, blank=True)
-    hours_full_ar = models.CharField(max_length=160, blank=True)
     licence_en = models.CharField(max_length=160, blank=True)
     licence_ar = models.CharField(max_length=160, blank=True)
     footer_about_en = models.TextField(blank=True)
@@ -51,11 +48,10 @@ class CompanySettings(BaseGenericSetting):
 
     panels = [
         MultiFieldPanel([FieldPanel("legal_name"), FieldPanel("short_name"), bi("tagline"),
-                         FieldPanel("domain_label")], heading="Company"),
-        MultiFieldPanel([FieldPanel("email"), FieldPanel("address")], heading="Contact",
-                        help_text="The WhatsApp and call numbers are under Settings → أرقام التواصل."),
-        MultiFieldPanel([bi("hours_short"), bi("hours_full"), bi("licence"), bi("footer_about"),
-                         bi("quote_reply")], heading="Texts"),
+                         FieldPanel("domain_label")], heading="Company",
+                        help_text="The numbers, email, address and working hours are under "
+                                  "Settings → إعدادات التواصل · Contact settings."),
+        MultiFieldPanel([bi("licence"), bi("footer_about"), bi("quote_reply")], heading="Texts"),
         MultiFieldPanel([FieldPanel("facebook_url"), FieldPanel("instagram_url"), FieldPanel("linkedin_url"),
                          FieldPanel("tiktok_url")], heading="Social media (footer icons)"),
     ]
@@ -68,34 +64,115 @@ class CompanySettings(BaseGenericSetting):
 
 
 # ---------------------------------------------------------------- site copy
-# ---------------------------------------------------------------- contact numbers
+# ---------------------------------------------------------------- contact settings
+# The shape of the numbers already stored when this setting held UAE mobiles only. Kept so that
+# call_display can go on grouping those numbers exactly as it always has.
 UAE_MOBILE = r"^9715\d{8}$"
-uae_mobile = RegexValidator(
-    UAE_MOBILE,
-    "اكتب الرقم بالصيغة الدولية دون + ودون مسافات: 9715 ثم ثمانية أرقام، مثل 971541981593. "
-    "(Digits only: 9715 followed by eight digits, e.g. 971541981593.)")
+# Any international number, digits only and without the leading +, as E.164 writes it: a country
+# code that cannot start with 0, then the national number, 8 to 15 digits in all. Landlines
+# (97143551234) pass as readily as mobiles (971541981593). Digits only is not cosmetic: the page
+# script builds https://wa.me/<number> straight from the stored value.
+INTL_NUMBER = r"^[1-9]\d{7,14}$"
+intl_number = RegexValidator(
+    INTL_NUMBER,
+    "اكتب الرقم بالصيغة الدولية بأرقام فقط، دون علامة + ودون صفر أو مسافات: رمز الدولة ثم الرقم، "
+    "مثل 971541981593 للجوال أو 97143551234 للهاتف الأرضي. "
+    "(Digits only, international format without +: country code then the number, "
+    "e.g. 971541981593 or 97143551234.)")
+
+# Saturday first, the working week as the UAE reads it. The stored value is this index, never a
+# weekday name, so the order is the same in the admin, on the site and in the structured data.
+WEEKDAYS = [(0, _("Saturday")), (1, _("Sunday")), (2, _("Monday")), (3, _("Tuesday")),
+            (4, _("Wednesday")), (5, _("Thursday")), (6, _("Friday"))]
+# Python counts Monday 0 … Sunday 6; this setting counts Saturday 0 … Friday 6.
+PY_WEEKDAY_TO_INDEX = {0: 2, 1: 3, 2: 4, 3: 5, 4: 6, 5: 0, 6: 1}
+# schema.org day names, for openingHoursSpecification. Never translated: they are identifiers.
+SCHEMA_DAYS = {0: "Saturday", 1: "Sunday", 2: "Monday", 3: "Tuesday", 4: "Wednesday",
+               5: "Thursday", 6: "Friday"}
+
+LTR = {"dir": "ltr", "class": "opal-ltr"}   # numbers, addresses and links stay readable in the Arabic admin
+
+
+def bi_named(name):
+    """Like catalog.models.bi, but keeping each field's own label instead of the field name.
+
+    The settings an editor opens every week deserve their written labels («ملخص أوقات العمل (EN)»)
+    rather than "hours_short (EN)"; the older panels keep bi() and are untouched."""
+    return FieldRowPanel([FieldPanel(f"{name}_en"), FieldPanel(f"{name}_ar")])
 
 
 @register_setting(icon="mobile-alt")
-class ContactNumbers(BaseSiteSetting):
-    """The only source of the public WhatsApp and call numbers: every button and link reads them here."""
-    whatsapp_number = models.CharField("رقم الواتساب", max_length=12, blank=True, validators=[uae_mobile],
-                                       help_text="مثال: 971541981593")
-    call_number = models.CharField("رقم الاتصال", max_length=12, blank=True, validators=[uae_mobile],
-                                   help_text="مثال: 971541981593")
+class ContactNumbers(ClusterableModel, BaseSiteSetting):
+    """The one source of every public contact detail: the numbers, the email, the office address
+    and the working hours. Every button, link and structured-data block on the site reads it here.
+
+    The class name is unchanged on purpose. It carries the permission codename
+    (`core.change_contactnumbers`, granted to the Admin group in migration 0015) and the admin
+    address, so renaming the model would quietly take Omar's own access away.
+    """
+    call_number = models.CharField("رقم الاتصال · Telephone", max_length=15, blank=True,
+                                   validators=[intl_number], help_text="مثال: 971541981593")
+    whatsapp_number = models.CharField("رقم الواتساب · WhatsApp", max_length=15, blank=True,
+                                       validators=[intl_number], help_text="مثال: 971541981593")
     whatsapp_enabled = models.BooleanField("تفعيل زر الواتساب", default=True,
                                            help_text="عند الإيقاف يختفي زر الواتساب من الموقع كله.")
+    email = models.EmailField("البريد الإلكتروني · Email", blank=True)
+    address_en = models.CharField("العنوان (EN)", max_length=200, blank=True)
+    address_ar = models.CharField("العنوان (AR)", max_length=200, blank=True,
+                                  help_text="يُترك فارغاً إلى أن يُكتب العنوان بالعربية؛ عندها يظهر العنوان الإنجليزي.")
+    google_maps_url = models.URLField("رابط خرائط جوجل · Google Maps", blank=True,
+                                      help_text="عند تعبئته يصبح العنوان رابطاً. اتركه فارغاً ليظهر العنوان نصاً.")
 
-    panels = [FieldPanel("whatsapp_number"), FieldPanel("call_number"), FieldPanel("whatsapp_enabled")]
+    # The summary is editorial and permanent: Omar writes it, and nothing here ever rewrites or
+    # clears it. It is the only form of the working hours the footer shows.
+    hours_short_en = models.CharField("ملخص أوقات العمل (EN)", max_length=120, blank=True,
+                                      help_text="سطر واحد مختصر، مثل: Saturday – Thursday 8:00 – 18:00")
+    hours_short_ar = models.CharField("ملخص أوقات العمل (AR)", max_length=120, blank=True)
+    mark_summary_reviewed = models.BooleanField(
+        "تمت مراجعة الملخص · Mark as reviewed", default=False,
+        help_text="ضع العلامة واحفظ لتأكيد أن الملخص ما زال صحيحاً بعد تعديل الجدول الأسبوعي، "
+                  "دون تغيير نصه. تُزال العلامة تلقائياً بعد الحفظ.")
+    working_hours_note_en = models.TextField("ملاحظات وعطلات (EN)", blank=True,
+                                             help_text="اختياري، مثل العطل الرسمية أو دوام رمضان.")
+    working_hours_note_ar = models.TextField("ملاحظات وعطلات (AR)", blank=True)
+
+    # Set by save(): when the weekly schedule last changed, and when the summary was last written
+    # or confirmed. Together they drive the reminder; neither is edited by hand.
+    schedule_changed_at = models.DateTimeField(null=True, blank=True, editable=False)
+    summary_reviewed_at = models.DateTimeField(null=True, blank=True, editable=False)
+
+    contact_panels = [
+        FieldPanel("call_number", widget=forms.TextInput(attrs=LTR)),
+        FieldPanel("whatsapp_number", widget=forms.TextInput(attrs=LTR)),
+        FieldPanel("whatsapp_enabled"),
+        FieldPanel("email", widget=forms.EmailInput(attrs=LTR)),
+        FieldRowPanel([FieldPanel("address_en", widget=forms.TextInput(attrs=LTR)),
+                       FieldPanel("address_ar")]),  # labels come from the fields themselves
+        FieldPanel("google_maps_url", widget=forms.URLInput(attrs=LTR)),
+    ]
+    hours_panels = [
+        MultiFieldPanel([bi_named("hours_short"), FieldPanel("mark_summary_reviewed")],
+                        heading="ملخص أوقات العمل · Working hours summary",
+                        help_text="هذا النص وحده هو ما يظهر في الفوتر. يُكتب يدوياً ولا يُولَّد من الجدول."),
+        InlinePanel("working_hours", heading="الجدول الأسبوعي · Weekly schedule", label="يوم · Day",
+                    max_num=7, help_text="يظهر في صفحة «تواصل معنا» وفي بيانات الموقع المنظمة (JSON-LD). "
+                                         "اليوم الواحد لا يتكرر."),
+        MultiFieldPanel([bi_named("working_hours_note")], heading="ملاحظات وعطلات · Notes and holidays"),
+    ]
+    edit_handler = TabbedInterface([
+        ObjectList(contact_panels, heading="بيانات التواصل · Contact details"),
+        ObjectList(hours_panels, heading="أوقات العمل · Working hours"),
+    ])
 
     class Meta:
-        verbose_name = "أرقام التواصل"
-        verbose_name_plural = "أرقام التواصل"
+        verbose_name = "إعدادات التواصل · Contact settings"
+        verbose_name_plural = "إعدادات التواصل · Contact settings"
 
+    # ------------------------------------------------------------ loading
     @classmethod
     def current(cls, request=None):
-        """The numbers of the request's site (or the default site). Never raises: a site with no
-        record yet, or no site at all, gets empty numbers and so shows no buttons."""
+        """The contact settings of the request's site (or the default site). Never raises: a site
+        with no record yet, or no site at all, gets empty values and so shows no buttons."""
         from wagtail.models import Site
         try:
             site = Site.find_for_request(request) if request is not None else None
@@ -104,24 +181,296 @@ class ContactNumbers(BaseSiteSetting):
         except Exception:  # noqa: BLE001 — contact buttons must never take a page down
             return cls()
 
+    # ------------------------------------------------------------ numbers, email, address
     @property
     def whatsapp_on(self):
-        return bool(self.whatsapp_enabled and re.match(UAE_MOBILE, self.whatsapp_number or ""))
+        return bool(self.whatsapp_enabled and re.match(INTL_NUMBER, self.whatsapp_number or ""))
 
     @property
     def call_tel(self):
-        """+9715XXXXXXXX for tel: links, or "" until a valid number is saved."""
-        return f"+{self.call_number}" if re.match(UAE_MOBILE, self.call_number or "") else ""
+        """+<number> for tel: links, or "" until a valid number is saved."""
+        return f"+{self.call_number}" if re.match(INTL_NUMBER, self.call_number or "") else ""
 
     @property
     def call_display(self):
-        """+971 5X XXX XXXX, derived from the stored number so the shown text can never disagree with the link."""
+        """The number as it is shown, derived from the stored digits so the text can never disagree
+        with the link. UAE mobiles and landlines are grouped the way they are read locally; any
+        other country is shown as +<digits>, which is always correct if not idiomatic."""
         n = self.call_number
-        return f"+{n[:3]} {n[3:5]} {n[5:8]} {n[8:]}" if self.call_tel else ""
+        if not self.call_tel:
+            return ""
+        if re.match(UAE_MOBILE, n):
+            return f"+{n[:3]} {n[3:5]} {n[5:8]} {n[8:]}"          # +971 54 198 1593
+        if n.startswith("971") and len(n) == 11:
+            return f"+971 {n[3]} {n[4:7]} {n[7:]}"                 # +971 4 355 1234
+        return f"+{n}"
 
     @property
     def same_number(self):
         return self.whatsapp_on and self.whatsapp_number == self.call_number
+
+    @property
+    def wa_link(self):
+        """https://wa.me/<digits>, or "" when there is no usable number. The buttons on the site
+        build their own address at the moment of the click; this is for anything that cannot."""
+        return f"https://wa.me/{self.whatsapp_number}" if self.whatsapp_on else ""
+
+    @property
+    def mailto_link(self):
+        return f"mailto:{self.email}" if self.email else ""
+
+    @property
+    def maps_link(self):
+        return self.google_maps_url or ""
+
+    @property
+    def address(self):
+        """The address in the page language, falling back to English, as every other text does."""
+        return tr(self, "address")
+
+    @property
+    def address_dir_class(self):
+        """"ltr" while the English address is what is on screen, "" once an Arabic one is being
+        shown on an Arabic page, so a Latin address stays readable inside an RTL column and an
+        Arabic one is not forced the wrong way round."""
+        return "" if (current_lang() == "ar" and self.address_ar) else "ltr"
+
+    # ------------------------------------------------------------ working hours
+    _schedule_cache = None
+
+    def schedule(self):
+        """The weekly schedule, Saturday first. Empty while nothing has been entered.
+
+        Held for the life of this object, which is one request: a contact page asks for the
+        schedule once per row it draws, and one query is enough for all of them. save() drops it."""
+        if self._schedule_cache is None:
+            self._schedule_cache = list(self.working_hours.all()) if self.pk else []
+        return self._schedule_cache
+
+    @property
+    def hours_known(self):
+        return bool(self.schedule())
+
+    @property
+    def hours_summary(self):
+        """The editorial one-line summary in the page language, English as the fallback."""
+        return tr(self, "hours_short")
+
+    @property
+    def hours_note(self):
+        return tr(self, "working_hours_note")
+
+    @staticmethod
+    def _now(now=None):
+        return now or timezone.localtime()
+
+    @property
+    def today_weekday(self):
+        """Today in this setting's own weekday numbering (Saturday 0 … Friday 6)."""
+        return PY_WEEKDAY_TO_INDEX[self._now().weekday()]
+
+    def today_hours(self, now=None):
+        """The row for today, or None when today has no row (an incomplete schedule stays unknown)."""
+        index = PY_WEEKDAY_TO_INDEX[self._now(now).weekday()]
+        return next((row for row in self.schedule() if row.weekday == index), None)
+
+    def open_now(self, now=None):
+        """True, False, or None when it cannot be known.
+
+        None is returned whenever the schedule is missing or says nothing about today, so a site
+        whose hours have not been entered never tells a visitor the company is closed."""
+        if not self.hours_known:
+            return None
+        row = self.today_hours(now)
+        if row is None:
+            return None
+        return row.covers(self._now(now).time())
+
+    def next_opening(self, now=None):
+        """When the company opens next, as an aware datetime, or None when it cannot be worked out.
+
+        Returns None while it is open, and None when the schedule is unknown or every day of it is
+        closed; it never guesses past the seven days it has been given."""
+        if not self.hours_known or self.open_now(now) is not False:
+            return None
+        moment = self._now(now)
+        by_weekday = {row.weekday: row for row in self.schedule()}
+        for ahead in range(8):
+            day = moment + datetime.timedelta(days=ahead)
+            row = by_weekday.get(PY_WEEKDAY_TO_INDEX[day.weekday()])
+            if row is None:
+                continue
+            after = day.time() if ahead == 0 else None
+            opening = row.next_opening_time(after)
+            if opening is not None:
+                return day.replace(hour=opening.hour, minute=opening.minute, second=0, microsecond=0)
+        return None
+
+    def compact_hours(self):
+        """The schedule with runs of neighbouring days that keep the same hours merged into one
+        line: [{"first": row, "last": row, "row": row}, …], in Saturday-first order.
+
+        Used by the contact page and the dashboard. The footer never calls it: there the summary
+        Omar wrote is the only text shown."""
+        groups = []
+        for row in self.schedule():
+            key = row.shift_key()
+            if groups and groups[-1]["key"] == key and groups[-1]["last"].weekday == row.weekday - 1:
+                groups[-1]["last"] = row
+            else:
+                groups.append({"key": key, "first": row, "last": row, "row": row})
+        return groups
+
+    def weekly_schedule(self):
+        """Every entered day, one line each, for the contact page."""
+        return self.schedule()
+
+    def opening_hours_specification(self):
+        """schema.org openingHoursSpecification, built from the entered rows alone.
+
+        A closed day is left out rather than written as a zero-length opening, and the editorial
+        summary is never read here: structured data states only what was entered as structure."""
+        spec = []
+        for row in self.schedule():
+            for opens, closes in row.shifts():
+                spec.append({"@type": "OpeningHoursSpecification",
+                             "dayOfWeek": f"https://schema.org/{SCHEMA_DAYS[row.weekday]}",
+                             "opens": opens.strftime("%H:%M"), "closes": closes.strftime("%H:%M")})
+        return spec
+
+    # ------------------------------------------------------------ the review reminder
+    @property
+    def summary_needs_review(self):
+        """True when the weekly schedule changed after the summary was last written or confirmed.
+
+        It is a reminder and nothing more: it never blocks a save and never changes the summary."""
+        if not (self.schedule_changed_at and self.hours_short_en or self.schedule_changed_at and self.hours_short_ar):
+            return False
+        return self.summary_reviewed_at is None or self.summary_reviewed_at < self.schedule_changed_at
+
+    def _schedule_signature(self):
+        """What the stored weekly schedule looks like right now, read from the database so that the
+        comparison in save() sees the rows themselves and not the form's copy of them."""
+        if not self.pk:
+            return ()
+        return tuple(WorkingHours.objects.filter(settings_id=self.pk).order_by("weekday").values_list(
+            "weekday", "is_closed", "opens_at", "closes_at", "opens_at_2", "closes_at_2"))
+
+    def clean(self):
+        super().clean()
+        seen = set()
+        for row in self.working_hours.all():
+            if row.weekday in seen:
+                raise ValidationError(
+                    "لا يجوز تكرار اليوم نفسه في الجدول الأسبوعي. "
+                    "(Each weekday may appear only once in the weekly schedule.)")
+            seen.add(row.weekday)
+
+    def save(self, *args, **kwargs):
+        """Save, then stamp the two review timestamps from what actually changed.
+
+        The schedule is compared before and after, so editing an unrelated contact field, or saving
+        the same schedule again, leaves the reminder alone, while adding, changing or deleting a day
+        raises it. When the summary and the schedule are edited in one submission both are stamped
+        with the same moment, which leaves no reminder behind."""
+        moment = timezone.now()
+        previous = type(self).objects.filter(pk=self.pk).first() if self.pk else None
+        summary_edited = previous is None or (
+            (previous.hours_short_en, previous.hours_short_ar) != (self.hours_short_en, self.hours_short_ar))
+        acknowledged = self.mark_summary_reviewed
+        self.mark_summary_reviewed = False          # a tick is an action, not a stored state
+        before = previous._schedule_signature() if previous is not None else ()
+        super().save(*args, **kwargs)               # writes the inline rows too (ClusterableModel)
+        self._schedule_cache = None                 # the rows may have just changed
+        changed = {}
+        if self._schedule_signature() != before:
+            self.schedule_changed_at = moment
+            changed["schedule_changed_at"] = moment
+        if summary_edited or acknowledged:
+            self.summary_reviewed_at = moment
+            changed["summary_reviewed_at"] = moment
+        if changed:
+            type(self).objects.filter(pk=self.pk).update(**changed)
+
+
+class WorkingHours(Orderable):
+    """One weekday of the working week, with an optional second shift.
+
+    Times are naive clock times in the site's own timezone (Asia/Dubai, opal/settings.py), which is
+    what opening hours are: 8:00 is 8:00 in the office, whatever the server is set to."""
+    settings = ParentalKey(ContactNumbers, on_delete=models.CASCADE, related_name="working_hours")
+    weekday = models.PositiveSmallIntegerField("اليوم · Day", choices=WEEKDAYS)
+    is_closed = models.BooleanField("مغلق · Closed", default=False)
+    opens_at = models.TimeField("من · Opens", null=True, blank=True)
+    closes_at = models.TimeField("إلى · Closes", null=True, blank=True)
+    opens_at_2 = models.TimeField("فترة ثانية: من · Second shift opens", null=True, blank=True)
+    closes_at_2 = models.TimeField("فترة ثانية: إلى · Second shift closes", null=True, blank=True)
+
+    panels = [
+        FieldRowPanel([FieldPanel("weekday"), FieldPanel("is_closed")]),
+        FieldRowPanel([FieldPanel("opens_at"), FieldPanel("closes_at")]),
+        FieldRowPanel([FieldPanel("opens_at_2"), FieldPanel("closes_at_2")]),
+    ]
+
+    class Meta:
+        # Always Saturday first, whatever order the rows were entered in.
+        ordering = ["weekday"]
+        constraints = [models.UniqueConstraint(fields=["settings", "weekday"],
+                                               name="core_workinghours_one_per_weekday")]
+        verbose_name = "يوم عمل · Working day"
+        verbose_name_plural = "أيام العمل · Working days"
+
+    def __str__(self):
+        return str(dict(WEEKDAYS).get(self.weekday, ""))
+
+    def shifts(self):
+        """[(opens, closes), …] — empty on a closed day or one not filled in."""
+        if self.is_closed:
+            return []
+        pairs = [(self.opens_at, self.closes_at), (self.opens_at_2, self.closes_at_2)]
+        return [(opens, closes) for opens, closes in pairs if opens and closes]
+
+    def shift_key(self):
+        """What makes two days identical for the compact summary."""
+        return (self.is_closed, self.opens_at, self.closes_at, self.opens_at_2, self.closes_at_2)
+
+    def covers(self, moment):
+        """Is this clock time inside one of the day's shifts? Closing time itself counts as closed."""
+        return any(opens <= moment < closes for opens, closes in self.shifts())
+
+    def next_opening_time(self, after=None):
+        """The day's first opening at or after `after` (the whole day when None), or None."""
+        for opens, _closes in self.shifts():
+            if after is None or opens > after:
+                return opens
+        return None
+
+    def clean(self):
+        super().clean()
+        errors = {}
+        if self.is_closed:
+            if any([self.opens_at, self.closes_at, self.opens_at_2, self.closes_at_2]):
+                errors["is_closed"] = ("اليوم المغلق لا يأخذ أوقاتاً: امسح الأوقات أو أزل علامة «مغلق». "
+                                       "(A closed day takes no times.)")
+        else:
+            if not self.opens_at or not self.closes_at:
+                errors["opens_at"] = ("اكتب وقت الفتح والإغلاق، أو ضع علامة «مغلق». "
+                                      "(Enter an opening and a closing time, or tick “Closed”.)")
+            elif self.closes_at <= self.opens_at:
+                errors["closes_at"] = ("وقت الإغلاق يجب أن يكون بعد وقت الفتح. "
+                                       "(The closing time must be after the opening time.)")
+            if bool(self.opens_at_2) != bool(self.closes_at_2):
+                errors["opens_at_2"] = ("الفترة الثانية تحتاج وقت فتح ووقت إغلاق معاً. "
+                                        "(A second shift needs both times.)")
+            elif self.opens_at_2 and self.closes_at_2:
+                if self.closes_at_2 <= self.opens_at_2:
+                    errors["closes_at_2"] = ("وقت إغلاق الفترة الثانية يجب أن يكون بعد وقت فتحها. "
+                                             "(The second shift must close after it opens.)")
+                elif self.closes_at and self.opens_at_2 < self.closes_at:
+                    errors["opens_at_2"] = ("الفترة الثانية يجب أن تبدأ بعد انتهاء الفترة الأولى. "
+                                            "(The second shift must start after the first one ends.)")
+        if errors:
+            raise ValidationError(errors)
 
 
 # Short texts shared by every page: menu, buttons, quote section, footer headings.
