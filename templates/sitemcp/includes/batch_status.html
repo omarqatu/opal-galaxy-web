@@ -1,0 +1,9 @@
+{% load i18n %}{% spaceless %}
+{% if status == "draft" %}{% translate "Draft" %}
+{% elif status == "uploading" %}{% translate "Uploading" %}
+{% elif status == "processing" %}{% translate "Being described" %}
+{% elif status == "review" %}{% translate "Waiting for review" %}
+{% elif status == "completed" %}{% translate "Closed" %}
+{% elif status == "cancelled" %}{% translate "Cancelled" %}
+{% else %}{{ status }}{% endif %}
+{% endspaceless %}

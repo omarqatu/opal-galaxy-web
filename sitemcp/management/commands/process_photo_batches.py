@@ -36,8 +36,8 @@ class Command(BaseCommand):
             return
 
         waiting = PhotoBatchItem.objects.filter(
-            status=PhotoBatchItem.PENDING, attempts__lt=MAX_ATTEMPTS
-        ).exclude(batch__status__in=[PhotoBatch.CANCELLED, PhotoBatch.COMPLETED])
+            status=PhotoBatchItem.PENDING, attempts__lt=MAX_ATTEMPTS,
+            batch__status__in=PhotoBatch.OPEN_STATUSES)
         if options["batch"]:
             waiting = waiting.filter(batch__uuid=options["batch"])
         ids = list(waiting.order_by("created", "pk").values_list("pk", flat=True)[:options["limit"]])
@@ -60,6 +60,13 @@ class Command(BaseCommand):
                     .filter(pk=item_id, status=PhotoBatchItem.PENDING).first())
             if item is None:
                 return "skipped"          # another run has it
+            if item.human_edited_at is not None:
+                # Somebody wrote this text while the item was queued. A suggestion is worth less
+                # than a sentence a person typed, so the suggestion is dropped, not the sentence.
+                item.status = PhotoBatchItem.READY
+                item.error = ""
+                item.save(update_fields=["status", "error", "attempts", "updated"])
+                return "ready"
             item.attempts += 1
             try:
                 if not item.path.exists():

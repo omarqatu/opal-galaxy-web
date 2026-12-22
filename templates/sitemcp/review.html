@@ -1,79 +1,117 @@
-{% extends "wagtailadmin/base.html" %}
-{% load wagtailadmin_tags %}
-{% block titletag %}Review photographs{% endblock %}
-{% block content %}
-{% include "wagtailadmin/shared/header.html" with title="Review photographs" icon="image" subtitle=batch %}
-<div class="nice-padding">
+{% extends "sitemcp/base.html" %}
+{% load i18n %}
+{% block titletag %}{% translate "Review photographs" %}{% endblock %}
+{% block page_heading %}{% translate "Review photographs" %}{% endblock %}
+{% block batch_content %}
 
-<p class="help-block help-info">
-  {{ counts.total }} photograph(s): {{ counts.ready }} ready, {{ counts.pending }} being described,
-  {{ counts.failed }} failed, {{ counts.approved }} published, {{ counts.rejected }} rejected.
+<p class="help-block" dir="auto">{{ batch }} &middot;
+  {% include "sitemcp/includes/batch_status.html" with status=batch.status %}</p>
+
+<p class="help-block help-info" dir="auto">
+  {% blocktranslate with total=counts.total ready=counts.ready pending=counts.pending failed=counts.failed approved=counts.approved rejected=counts.rejected %}{{ total }} photograph(s): {{ ready }} ready, {{ pending }} being described, {{ failed }} needing text, {{ approved }} published, {{ rejected }} rejected.{% endblocktranslate %}
   {% if batch.privacy_confirmed_at %}
-    Privacy confirmed by {{ batch.privacy_confirmed_by }} on
-    {{ batch.privacy_confirmed_at|date:"j M Y, H:i" }}.
+    {% blocktranslate with who=batch.privacy_confirmed_by when=batch.privacy_confirmed_at|date:"j M Y, H:i" %}Privacy confirmed by {{ who }} on {{ when }}.{% endblocktranslate %}
   {% endif %}
 </p>
 
-<div class="help-block help-warning">
-  <p>These photographs have <strong>not</strong> been checked automatically for faces, vehicle
-     plates or personal information. Look at each one before you publish it.</p>
+<div class="help-block help-warning" dir="auto">
+  <p><strong>{% translate "Look at every photograph before you publish it." %}</strong>
+     {% translate "These have not been checked automatically for faces, vehicle plates or personal information. Click a photograph to see it full size." %}</p>
 </div>
 
+{% if not batch.is_open %}
+  <div class="help-block help-critical"><p>{{ batch.closed_reason }}
+    {% translate "Nothing in it can be changed or published." %}</p></div>
+{% endif %}
+
 {% if not items %}
-  <p>Nothing in this batch yet. <a href="{% url 'sitemcp_upload' batch.uuid %}">Upload photographs</a>.</p>
+  <p>{% translate "Nothing in this batch yet." %}
+     <a href="{% url 'sitemcp_upload' batch.uuid %}?lang={{ lang }}">{% translate "Upload photographs" %}</a>.</p>
 {% else %}
 <form method="post">{% csrf_token %}
 
-  {% for item in items %}
+  {% for entry in entries %}
+  {% with item=entry.item %}
   <section style="border:1px solid #ddd;border-radius:8px;padding:1rem;margin-bottom:1rem;
                   display:flex;gap:1rem;flex-wrap:wrap">
     <input type="hidden" name="item-{{ item.uuid }}-present" value="1">
 
-    <div style="flex:0 0 240px">
-      {% if item.status != "approved" %}
-        <img src="{% url 'sitemcp_item_file' batch.uuid item.uuid %}" alt="{{ item.alt_en }}"
-             style="width:240px;height:180px;object-fit:cover;border-radius:4px">
+    <div style="flex:1 1 15rem;max-width:22rem">
+      {% if item.stored_name %}
+        {% comment %} object-fit: contain, never cover. A cropped preview can hide exactly the face or
+           number plate the reviewer is here to notice. {% endcomment %}
+        <button type="button" class="enlarge" data-src="{% url 'sitemcp_item_file' batch.uuid item.uuid %}"
+                data-name="{{ item.original_name }}"
+                style="display:block;width:100%;padding:0;border:0;background:#1f2328;
+                       border-radius:4px;cursor:zoom-in"
+                aria-label="{% translate 'Show this photograph full size' %}">
+          <img src="{% url 'sitemcp_item_file' batch.uuid item.uuid %}" alt="{{ item.alt_en }}"
+               loading="lazy"
+               style="width:100%;height:14rem;object-fit:contain;display:block">
+        </button>
       {% endif %}
-      <p class="help-block">
+      <p class="help-block" dir="auto" style="margin-top:.5rem">
         {{ item.original_name }}<br>
         {{ item.width }}&times;{{ item.height }}<br>
-        <strong>{{ item.get_status_display }}</strong>
-        {% if item.metadata_source %}<br>suggested by {{ item.metadata_source }}{% endif %}
+        <strong>{% include "sitemcp/includes/item_status.html" with status=item.status %}</strong>
+        {% if item.is_simulated %}
+          <br><span class="help-block help-warning" style="display:inline-block;padding:.2rem .4rem">
+            {% translate "Simulated text, not a description of this photograph" %}</span>
+        {% elif item.metadata_source %}
+          <br>{% blocktranslate with source=item.metadata_source %}suggested by {{ source }}{% endblocktranslate %}
+        {% endif %}
       </p>
-      {% if item.status != "approved" %}
-        <label><input type="checkbox" name="selected" value="{{ item.uuid }}"> Select</label>
-      {% else %}
-        <p class="help-block">Published.</p>
+
+      {% if item.status != "approved" and batch.is_open %}
+        <label style="display:flex;gap:.5rem;align-items:center">
+          <input type="checkbox" name="selected" value="{{ item.uuid }}">
+          {% translate "Select" %}</label>
+      {% elif item.status == "approved" %}
+        <p class="help-block">{% translate "Published to the gallery." %}</p>
       {% endif %}
-      {% if item.error %}<p class="help-block help-critical">{{ item.error }}</p>{% endif %}
+
+      {% if item.error %}<p class="help-block help-critical" dir="auto">{{ item.error }}</p>{% endif %}
+
+      {% if entry.blockers %}
+        <div class="help-block help-critical" dir="auto" style="margin-top:.5rem">
+          <p style="margin:0 0 .25rem"><strong>{% translate "Cannot be published yet:" %}</strong></p>
+          <ul style="margin:0;padding-inline-start:1.2rem">
+            {% for reason in entry.blockers %}<li>{{ reason }}</li>{% endfor %}
+          </ul>
+        </div>
+      {% endif %}
     </div>
 
-    <div style="flex:1 1 20rem;min-width:18rem">
+    <div style="flex:2 1 20rem;min-width:16rem">
       {% if item.status == "approved" %}
-        <p><strong>{{ item.title_en }}</strong> &middot; <span dir="rtl">{{ item.title_ar }}</span></p>
-        <p class="help-block">{{ item.caption_en }}</p>
+        <p dir="auto"><strong>{{ item.title_en }}</strong> &middot;
+           <span dir="rtl">{{ item.title_ar }}</span></p>
+        <p class="help-block" dir="auto">{{ item.caption_en }}</p>
       {% else %}
-        <p><label>Title (EN)<br>
+        <p><label>{% translate "Title (English)" %}<br>
           <input type="text" name="item-{{ item.uuid }}-title_en" value="{{ item.title_en }}"
-                 maxlength="120" style="width:100%"></label></p>
-        <p><label>العنوان (AR)<br>
+                 maxlength="120" dir="ltr" lang="en" style="width:100%"></label></p>
+        <p><label>{% translate "Title (Arabic)" %}<br>
           <input type="text" name="item-{{ item.uuid }}-title_ar" value="{{ item.title_ar }}"
                  maxlength="120" dir="rtl" lang="ar" style="width:100%"></label></p>
-        <p><label>Alt text (EN)<br>
+        <p><label>{% translate "Alt text (English)" %}
+          <span class="help-block">{% translate "What a blind visitor is told instead of the photograph." %}</span>
           <input type="text" name="item-{{ item.uuid }}-alt_en" value="{{ item.alt_en }}"
-                 maxlength="200" style="width:100%"></label></p>
-        <p><label>النص البديل (AR)<br>
+                 maxlength="200" dir="ltr" lang="en" style="width:100%"></label></p>
+        <p><label>{% translate "Alt text (Arabic)" %}<br>
           <input type="text" name="item-{{ item.uuid }}-alt_ar" value="{{ item.alt_ar }}"
                  maxlength="200" dir="rtl" lang="ar" style="width:100%"></label></p>
-        <p><label>Caption (EN)<br>
+        <p><label>{% translate "Caption (English)" %}
+          <span class="help-block">{% translate "Optional." %}</span>
           <input type="text" name="item-{{ item.uuid }}-caption_en" value="{{ item.caption_en }}"
-                 maxlength="200" style="width:100%"></label></p>
-        <p><label>التعليق (AR)<br>
+                 maxlength="200" dir="ltr" lang="en" style="width:100%"></label></p>
+        <p><label>{% translate "Caption (Arabic)" %}
+          <span class="help-block">{% translate "Optional." %}</span>
           <input type="text" name="item-{{ item.uuid }}-caption_ar" value="{{ item.caption_ar }}"
                  maxlength="200" dir="rtl" lang="ar" style="width:100%"></label></p>
-        <p><label>Category<br>
+        <p><label>{% translate "Category" %}<br>
           <select name="item-{{ item.uuid }}-category">
-            <option value="">No category</option>
+            <option value="">{% translate "No category" %}</option>
             {% for category in categories %}
               <option value="{{ category.pk }}"
                 {% if item.category_id == category.pk %}selected{% endif %}>{{ category.name_en }}</option>
@@ -82,29 +120,68 @@
       {% endif %}
     </div>
   </section>
+  {% endwith %}
   {% endfor %}
 
-  <p>
-    <button type="submit" name="action" value="save" class="button">Save changes</button>
+  {% if batch.is_open %}
+  <p style="display:flex;gap:.5rem;flex-wrap:wrap">
+    <button type="submit" name="action" value="save" class="button">
+      {% translate "Save changes" %}</button>
     {% if can_approve %}
       <button type="submit" name="action" value="approve" class="button button-primary">
-        Publish selected</button>
+        {% translate "Publish selected" %}</button>
       <button type="submit" name="action" value="approve_all" class="button button-primary">
-        Publish all ready</button>
+        {% translate "Publish all eligible" %}</button>
     {% endif %}
-    <button type="submit" name="action" value="reject" class="button">Reject selected</button>
-    <button type="submit" name="action" value="retry" class="button">Retry failed</button>
+    <button type="submit" name="action" value="reject" class="button">
+      {% translate "Reject selected" %}</button>
+    <button type="submit" name="action" value="retry" class="button">
+      {% translate "Retry failed" %}</button>
     <button type="submit" name="action" value="remove" class="button button-secondary">
-      Remove selected</button>
+      {% translate "Remove selected" %}</button>
     <button type="submit" name="action" value="finish" class="button button-secondary">
-      Close batch</button>
+      {% translate "Close batch" %}</button>
   </p>
+  {% endif %}
 
   {% if not can_approve %}
-    <p class="help-block">You can edit and reject, but publishing needs the
-       &ldquo;approve field photos&rdquo; permission.</p>
+    <p class="help-block">{% translate "You can edit and reject. Publishing needs the \"approve field photos\" permission." %}</p>
   {% endif %}
 </form>
+
+{# Click to enlarge. A native dialog, so Escape closes it and focus is handled by the browser. #}
+<dialog id="lightbox" style="max-width:96vw;max-height:96vh;padding:0;border:0;background:#1f2328">
+  <form method="dialog" style="margin:0">
+    <button style="position:absolute;inset-inline-end:.5rem;inset-block-start:.5rem;z-index:1;
+                   font-size:1.5rem;line-height:1;padding:.25rem .6rem;cursor:pointer"
+            aria-label="{% translate 'Close' %}">&times;</button>
+  </form>
+  <img id="lightbox-image" alt="" style="max-width:96vw;max-height:88vh;display:block;
+       margin:auto;object-fit:contain;touch-action:pinch-zoom">
+  <p id="lightbox-name" class="help-block" dir="auto"
+     style="color:#eee;text-align:center;margin:.5rem"></p>
+</dialog>
+
+<script>
+(function () {
+  const dialog = document.getElementById("lightbox");
+  const image = document.getElementById("lightbox-image");
+  const name = document.getElementById("lightbox-name");
+  if (!dialog || typeof dialog.showModal !== "function") return;
+  document.querySelectorAll(".enlarge").forEach(function (button) {
+    button.addEventListener("click", function () {
+      image.src = button.dataset.src;
+      image.alt = button.dataset.name || "";
+      name.textContent = button.dataset.name || "";
+      dialog.showModal();
+    });
+  });
+  // Tapping the backdrop closes it, which is what a thumb reaches for on a phone.
+  dialog.addEventListener("click", function (event) {
+    if (event.target === dialog) dialog.close();
+  });
+  dialog.addEventListener("close", function () { image.src = ""; });
+})();
+</script>
 {% endif %}
-</div>
 {% endblock %}

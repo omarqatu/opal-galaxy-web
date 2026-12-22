@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import io
+import re
 
 from django.contrib.auth import get_user_model
 from django.core.exceptions import ValidationError
@@ -149,14 +150,35 @@ class BatchTestCase(TestCase):
         session[f"batch-token:{self.batch.uuid}"] = self.token
         session.save()
 
+    def publish_through_page(self, *, selected=None, everything=False, extra=None):
+        """Drive the real two-step flow: choose, then confirm what the screen listed."""
+        data = {"action": "approve_all" if everything else "approve"}
+        if selected:
+            data["selected"] = [str(u) for u in selected]
+        data.update(extra or {})
+        first = self.client.post(reverse("sitemcp_review", args=[self.batch.uuid]), data)
+        if first.status_code != 200:
+            return first                      # refused before the confirmation screen
+        confirmed = [value for _n, value in
+                     re.findall(r'name="(confirmed)" value="([^"]+)"', first.content.decode())]
+        if not confirmed:
+            return first
+        return self.client.post(reverse("sitemcp_review", args=[self.batch.uuid]),
+                                {"action": "approve_confirm", "confirmed": confirmed})
+
     def add_item(self, *, status=PhotoBatchItem.READY, colour=(10, 20, 30), **extra):
+        """An item with complete, publishable metadata. Any field can be overridden."""
         prepared = storage.prepare(upload_file(colour=colour), self.batch.uuid)
-        return PhotoBatchItem.objects.create(
-            batch=self.batch, original_name="photo.jpg", status=status,
-            title_en="Rooftop unit", title_ar="وحدة على السطح",
-            alt_en="A rooftop condensing unit.", alt_ar="وحدة تكثيف على السطح.",
-            caption_en="Installed on a rooftop.", caption_ar="مركّبة على السطح.",
-            category=self.category, metadata_source="mock", **prepared, **extra)
+        fields = {
+            "batch": self.batch, "original_name": "photo.jpg", "status": status,
+            "title_en": "Rooftop unit", "title_ar": "وحدة على السطح",
+            "alt_en": "A rooftop condensing unit.", "alt_ar": "وحدة تكثيف على السطح.",
+            "caption_en": "Installed on a rooftop.", "caption_ar": "مركّبة على السطح.",
+            "category": self.category, "metadata_source": "manual",
+        }
+        fields.update(prepared)
+        fields.update(extra)
+        return PhotoBatchItem.objects.create(**fields)
 
 
 class PrivacyConfirmationTests(BatchTestCase):
@@ -441,8 +463,7 @@ class PublicationTests(BatchTestCase):
 
     def test_a_user_without_the_approve_permission_cannot_publish_through_the_page(self):
         self.client.force_login(self.uploader)
-        response = self.client.post(reverse("sitemcp_review", args=[self.batch.uuid]),
-                                    {"action": "approve", "selected": [str(self.item.uuid)]})
+        response = self.publish_through_page(selected=[self.item.uuid])
         # Wagtail redirects a refused admin action instead of returning 403; what matters is that
         # nothing reached the gallery.
         self.assertNotEqual(response.status_code, 200)
@@ -452,8 +473,7 @@ class PublicationTests(BatchTestCase):
 
     def test_an_approver_can_publish_through_the_page(self):
         self.client.force_login(self.approver)
-        response = self.client.post(reverse("sitemcp_review", args=[self.batch.uuid]),
-                                    {"action": "approve", "selected": [str(self.item.uuid)]})
+        response = self.publish_through_page(selected=[self.item.uuid])
         self.assertEqual(response.status_code, 302)
         self.item.refresh_from_db()
         self.assertEqual(self.item.status, PhotoBatchItem.APPROVED)
@@ -463,31 +483,29 @@ class PublicationTests(BatchTestCase):
         """A suggestion has no authority. Whatever the person typed is what goes on the site."""
         self.client.force_login(self.approver)
         prefix = f"item-{self.item.uuid}-"
-        self.client.post(reverse("sitemcp_review", args=[self.batch.uuid]), {
-            "action": "approve", "selected": [str(self.item.uuid)],
+        self.publish_through_page(selected=[self.item.uuid], extra={
             f"{prefix}present": "1",
             f"{prefix}title_en": "Corrected title", f"{prefix}title_ar": "عنوان مصحّح",
-            f"{prefix}alt_en": "Corrected alt", f"{prefix}alt_ar": "نص بديل مصحّح",
+            f"{prefix}alt_en": "A corrected description of the unit.",
+            f"{prefix}alt_ar": "وصف مصحّح للوحدة المركّبة.",
             f"{prefix}caption_en": "Corrected caption", f"{prefix}caption_ar": "تعليق مصحّح",
             f"{prefix}category": str(self.category.pk)})
         photo = FieldPhoto.objects.get()
         self.assertEqual(photo.title_en, "Corrected title")
-        self.assertEqual(photo.alt_ar, "نص بديل مصحّح")
+        self.assertEqual(photo.alt_ar, "وصف مصحّح للوحدة المركّبة.")
 
     def test_bulk_approval_publishes_every_ready_item(self):
         self.add_item(colour=(200, 10, 10))
         self.add_item(colour=(10, 200, 10))
         self.client.force_login(self.approver)
-        self.client.post(reverse("sitemcp_review", args=[self.batch.uuid]),
-                         {"action": "approve_all"})
+        self.publish_through_page(everything=True)
         self.assertEqual(FieldPhoto.objects.filter(approved_for_publication=True).count(), 3)
 
     def test_bulk_approval_leaves_rejected_items_alone(self):
         other = self.add_item(colour=(200, 10, 10))
         other.reject(self.approver)
         self.client.force_login(self.approver)
-        self.client.post(reverse("sitemcp_review", args=[self.batch.uuid]),
-                         {"action": "approve_all"})
+        self.publish_through_page(everything=True)
         self.assertEqual(FieldPhoto.objects.count(), 1)
 
     def test_the_home_page_limit_still_holds_after_publishing(self):

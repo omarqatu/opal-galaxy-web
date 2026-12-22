@@ -82,10 +82,47 @@ discarded with a warning rather than created.
 
 Every suggestion is editable, and what a person typed is what gets published.
 
+## What may be published
+
+Being `ready` is not enough. `PhotoBatchItem.publication_blockers()` returns every reason a
+photograph cannot go on the site, and it is the model, not the page, that decides — so the MCP
+tools, the review page and any future caller all meet the same rule.
+
+A photograph may be published when:
+
+* its batch is open, and the privacy confirmation has been given;
+* it is not already published, rejected, or still being described;
+* the uploaded file is still in private storage;
+* it has a **title and alt text in both languages**, each long enough to be a description
+  (3 characters for a title, 10 for alt text);
+* no required field still holds **placeholder text** from the mock provider;
+* the Arabic fields actually contain Arabic.
+
+Captions are optional — a photograph can stand without one. Titles and alt text are not. Alt text
+is what a blind visitor is given instead of the photograph, and a placeholder alt attribute is
+worse than an empty one: it tells a screen reader the image has been described when it has not.
+The Arabic check exists because without it the English gets pasted across and the site ships a page
+that claims to be bilingual and is not.
+
+A **failed** item is not a failed photograph. The description failed; the file is fine. Writing the
+text by hand makes it publishable, and the review page moves it to `ready` when someone does.
+
 ## Approving
 
 Publication happens in one method, `PhotoBatchItem.publish`, called from one place, the review page,
 behind `core.approve_fieldphoto`. There is no tool and no background job that publishes.
+
+It is a **two-step** action. Choosing "Publish selected" or "Publish all eligible" shows a
+confirmation screen listing how many photographs will be published, how many are excluded and
+exactly why, with confirm and cancel. The approval is bound to the items **and to a fingerprint of
+their text** as that screen showed them, so:
+
+* a photograph that finished being described a second later is not swept in;
+* a photograph whose text changed in between is refused rather than published on the strength of a
+  screen nobody read.
+
+Everything is re-checked inside the publishing transaction, against the locked row — not against
+the copy the request started with.
 
 It is idempotent: the row is locked, and a second call returns the `FieldPhoto` the first one made.
 Two reviewers clicking at once cannot both publish. It reuses the `FieldPhoto` that
@@ -115,6 +152,33 @@ python manage.py cleanup_photo_batches [--dry-run]     # schedule this daily
 | A batch nobody came back to | 30 days |
 | A completed batch's record | 180 days |
 | `PublicationRecord` | the life of the photograph; never cleaned up here |
+
+## Batch lifecycle
+
+A batch is **open** while it is `draft`, `uploading`, `processing` or `review`. Once it is
+`completed` or `cancelled` it is frozen: no upload, no metadata edit, no retry, no rejection and no
+publication, through the browser or through MCP. Closing a batch is the one irreversible thing a
+person can do to it, so it has to mean it.
+
+Two things are protected regardless: a **published** item cannot be rejected or removed from a
+batch. Rejecting it would not take it off the site — it would only leave the record disagreeing
+with what visitors can see.
+
+## Languages
+
+The batch pages carry their own language switch, honoured through `?lang=`, remembered in the
+session. The public site takes its language from the URL and the Wagtail admin from the user's
+profile; neither fits here, because the person uploading on site is often not the person whose
+profile is set to English.
+
+Everything is translated: headings, buttons, status labels, validation messages, the publication
+confirmation and the batch summary. The strings live in `locale/ar/LC_MESSAGES/django.po`, the
+project's existing catalogue. The privacy notice itself is always shown in **both** languages
+whatever the interface language, because it is what someone is agreeing to.
+
+Note that `{# … #}` only comments out a single line in Django. Use `{% comment %}` for anything
+longer, or it renders to the page — which is how a note about `object-fit` once appeared above a
+photograph.
 
 ## Permissions
 

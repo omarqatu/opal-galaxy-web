@@ -1,27 +1,27 @@
-{% extends "wagtailadmin/base.html" %}
-{% load wagtailadmin_tags %}
-{% block titletag %}Upload batches{% endblock %}
-{% block content %}
-{% include "wagtailadmin/shared/header.html" with title="Upload batches" icon="upload" %}
-<div class="nice-padding">
-  <p><a class="button button-primary" href="{% url 'sitemcp_new_batch' %}">Start a new batch</a></p>
-  {% if batches %}
-  <table class="listing">
-    <thead><tr><th>Batch</th><th>Status</th><th>Photographs</th><th>Started</th><th></th></tr></thead>
-    <tbody>
-      {% for batch in batches %}
-      <tr>
-        <td>{{ batch }}</td>
-        <td>{{ batch.get_status_display }}</td>
-        <td>{{ batch.item_count }}</td>
-        <td>{{ batch.created|date:"j M Y, H:i" }}</td>
-        <td><a href="{% url 'sitemcp_review' batch.uuid %}">Review</a></td>
-      </tr>
-      {% endfor %}
-    </tbody>
-  </table>
-  {% else %}
-  <p>No batches yet.</p>
-  {% endif %}
-</div>
+{% extends "sitemcp/base.html" %}
+{% load i18n %}
+{% block titletag %}{% translate "Upload batches" %}{% endblock %}
+{% block page_heading %}{% translate "Upload batches" %}{% endblock %}
+{% block batch_content %}
+<p><a class="button button-primary" href="{% url 'sitemcp_new_batch' %}?lang={{ lang }}">
+  {% translate "Start a new batch" %}</a></p>
+{% if batches %}
+<table class="listing">
+  <thead><tr>
+    <th>{% translate "Batch" %}</th><th>{% translate "Status" %}</th>
+    <th>{% translate "Photographs" %}</th><th>{% translate "Started" %}</th><th></th>
+  </tr></thead>
+  <tbody>
+    {% for batch in batches %}
+    <tr>
+      <td dir="auto">{{ batch }}</td>
+      <td>{% include "sitemcp/includes/batch_status.html" with status=batch.status %}</td>
+      <td>{{ batch.item_count }}</td>
+      <td>{{ batch.created|date:"j M Y, H:i" }}</td>
+      <td><a href="{% url 'sitemcp_review' batch.uuid %}?lang={{ lang }}">{% translate "Review" %}</a></td>
+    </tr>
+    {% endfor %}
+  </tbody>
+</table>
+{% else %}<p>{% translate "No batches yet." %}</p>{% endif %}
 {% endblock %}

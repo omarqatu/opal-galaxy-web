@@ -56,9 +56,12 @@ def _item_summary(item: PhotoBatchItem) -> dict:
         "width": item.width,
         "height": item.height,
         "metadata_source": item.metadata_source,
+        "simulated_suggestion": item.is_simulated,
+        "has_placeholder_text": item.has_placeholder_metadata,
         "suggested": item.metadata(),
         "category": item.category.slug if item.category else "",
         "published": bool(item.published_photo_id),
+        "publication_blockers": item.publication_blockers(),
     }
 
 
@@ -121,6 +124,9 @@ def update_metadata(user, *, batch_id: str, item_id: str, **fields) -> dict:
     """Edit the suggested text for one photograph. Editing is not approving."""
     batch = _batch_for(user, batch_id, owner_only=False)
     _require(can_upload(user) or can_approve(user), "This account cannot edit gallery metadata.")
+    # The same gate the review page applies. A tool must not be the easy way round a rule the
+    # browser enforces.
+    _require(batch.is_open, batch.closed_reason)
     item = batch.items.filter(uuid=item_id).first()
     _require(item is not None, f"No photograph {item_id} in this batch.")
     _require(item.status != PhotoBatchItem.APPROVED,
@@ -148,12 +154,14 @@ def update_metadata(user, *, batch_id: str, item_id: str, **fields) -> dict:
         changed.append("category")
 
     _require(changed, "Nothing to change.")
-    if item.status == PhotoBatchItem.FAILED and any(item.metadata().values()):
+    item.mark_human_edited()
+    if item.status == PhotoBatchItem.FAILED and not item.metadata_problems():
         item.status = PhotoBatchItem.READY
         item.error = ""
         item.metadata_source = item.metadata_source or "manual"
     item.save()
     return {"item": _item_summary(item), "changed": changed,
+            "remaining_problems": item.metadata_problems(),
             "note": "Saved as a suggestion. Nothing is published until a person approves it on "
                     "the review page."}
 
@@ -162,11 +170,16 @@ def review(user, *, batch_id: str, **_) -> dict:
     """Hand back the link to the one page where publication can happen."""
     batch = _batch_for(user, batch_id, owner_only=False)
     counts = batch.counts()
+    publishable = sum(1 for item in batch.items.select_related("batch", "category")
+                      if not item.publication_blockers())
     return {
         "batch_id": str(batch.uuid),
         "review_url": _absolute(reverse("sitemcp_review", args=[batch.uuid])),
         "counts": counts,
-        "ready_to_review": counts[PhotoBatchItem.READY] + counts[PhotoBatchItem.FAILED],
+        "batch_open": batch.is_open,
+        "ready_to_publish": publishable,
+        "needing_attention": counts[PhotoBatchItem.READY] + counts[PhotoBatchItem.FAILED]
+        - publishable,
         "caller_may_publish": can_approve(user),
         "instructions": (
             "Open the review URL signed in to the website. Each photograph can be edited, "
@@ -179,7 +192,7 @@ def review(user, *, batch_id: str, **_) -> dict:
 
 def cancel_batch(user, *, batch_id: str, **_) -> dict:
     batch = _batch_for(user, batch_id)
-    _require(batch.status != PhotoBatch.COMPLETED, "This batch is already closed.")
+    _require(batch.is_open, batch.closed_reason)
     published = batch.items.filter(status=PhotoBatchItem.APPROVED).count()
     batch.status = PhotoBatch.CANCELLED
     batch.completed_at = timezone.now()

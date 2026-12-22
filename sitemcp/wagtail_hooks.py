@@ -4,6 +4,7 @@ They sit under the existing Field gallery menu rather than becoming a new top-le
 editor uploading photographs is doing gallery work, not "MCP" work, and the menu should say so.
 """
 from django.urls import path, reverse
+from django.utils.translation import gettext_lazy as _
 from wagtail import hooks
 from wagtail.admin.menu import MenuItem
 
@@ -29,6 +30,7 @@ def batch_urls():
 
 @hooks.register("register_admin_menu_item")
 def batches_menu_item():
-    item = MenuItem("Upload batches", reverse("sitemcp_batches"), icon_name="upload", order=161)
+    item = MenuItem(_("Upload batches"), reverse("sitemcp_batches"),
+                    icon_name="upload", order=161)
     item.is_shown = lambda request: views.can_upload(request.user)
     return item

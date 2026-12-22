@@ -175,3 +175,52 @@ returns the real categories.
   anywhere claims it does.
 * External AI processing stays off until `OPAL_AI_EXTERNAL_PROCESSING` is enabled, which needs
   Opal's written approval.
+
+---
+
+## Should this use a library instead?
+
+Checked on 2026-12-22, because a hand-written authorization server is a liability unless it is
+genuinely the better option.
+
+**It is probably not, any more.** `django-oauth-toolkit` 3.4.2 (released 2026-12-03, old enough
+for the project's two-week pin) now ships, built in, the things this module implements by hand:
+
+| Requirement | django-oauth-toolkit 3.4.2 | This implementation |
+|---|---|---|
+| RFC 7591 dynamic client registration | built in since 3.4.0, opt-in via `DCR_ENABLED` | hand-written |
+| RFC 8707 resource indicators, audience-bound tokens | built in | hand-written |
+| RFC 9728 protected resource metadata | built in since 3.4.0 | hand-written |
+| RFC 8414 authorization server metadata | built in since 3.4.0 | hand-written |
+| PKCE | required by default | required, S256 only |
+| Refresh token rotation | on by default | on |
+| Revocation endpoint | built in | hand-written |
+
+It also states that it supports the authorization-server role the MCP authorization specification
+requires, as of 3.4.0.
+
+Two places where this implementation is **stricter** than the toolkit's defaults, and which would
+have to be configured if we move:
+
+* **Audience matching.** The toolkit matches the `resource` value by prefix by default, so a token
+  for `https://example.com/v1` is accepted at `https://example.com/v1/anything`. This module
+  matches exactly. Moving would mean setting a custom
+  `RESOURCE_SERVER_TOKEN_RESOURCE_VALIDATOR`.
+* **PKCE method.** The toolkit accepts `plain` unless
+  `COMPLIANT_BCP_RFC9700_PKCE_METHOD = True`. This module only ever accepted S256.
+
+Other things to settle before moving: the toolkit's `WWW-Authenticate` advertisement of the
+metadata document is opt-in rather than automatic; registered confidential clients may introspect
+by default; and its metadata endpoints live under `/o/` unless `metadata_urlpatterns` is mounted
+at the root.
+
+**Recommendation:** migrate to django-oauth-toolkit in a separate PR before the operational
+release, not as part of this one. The case for it is maintenance, not correctness — this code is
+tested and behaves correctly today, but it is 400 lines of security-sensitive protocol that
+somebody has to keep current as the specification moves, and that is exactly the work a maintained
+library exists to absorb. Doing it here would mean replacing a working, tested component in the
+middle of getting a staging MVP running, which is the wrong order.
+
+One caveat worth knowing: the toolkit's README currently carries a "Help Wanted" notice asking for
+maintainers. That is a capacity signal rather than a sign of abandonment — it released twice in
+2026 — but it is a reason to check its security advisories before adopting it, not after.

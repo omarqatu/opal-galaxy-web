@@ -381,3 +381,95 @@ class AuthorizationCodeFlowTests(BatchTestCase):
         for header in ("", "Basic abc", "Bearer", "bearer", "Token abc"):
             resolved, _ = oauth.authenticate(header)
             self.assertIsNone(resolved, header)
+
+
+@override_settings(SITE_BASE_URL=BASE, ALLOWED_HOSTS=["*"])
+class PermissionChangeTests(BatchTestCase):
+    """A token is a key to an account, not a snapshot of what that account could do.
+
+    Permissions are read at the moment a tool runs, so taking someone's rights away takes effect
+    on their next call rather than whenever their token happens to expire.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.oauth_client, _ = OAuthClient.register(
+            name="Claude", redirect_uris=["https://claude.ai/api/mcp/auth_callback"])
+        _t, self.access, _r = AccessToken.issue(
+            client=self.oauth_client, user=self.approver,
+            scope="gallery:read gallery:write", audience=f"{BASE}/mcp")
+
+    def call(self, name, arguments=None):
+        response = self.client.post(
+            "/mcp", data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                     "params": {"name": name, "arguments": arguments or {}}}),
+            content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {self.access}")
+        return response
+
+    def test_losing_a_permission_takes_effect_on_the_next_call(self):
+        self.assertFalse(self.call("opal_gallery_create_batch").json()["result"].get("isError"))
+        self.approver.groups.clear()
+        self.approver.user_permissions.clear()
+        result = self.call("opal_gallery_create_batch").json()["result"]
+        self.assertTrue(result["isError"])
+        self.assertIn("cannot upload", result["content"][0]["text"])
+
+    def test_deactivating_an_account_stops_its_token_at_once(self):
+        self.approver.is_active = False
+        self.approver.save(update_fields=["is_active"])
+        self.assertEqual(self.call("opal_gallery_categories").status_code, 401)
+
+    def test_a_token_never_carries_more_than_the_account_behind_it(self):
+        """The uploader cannot publish through the page, and no token changes that."""
+        _t, access, _r = AccessToken.issue(
+            client=self.oauth_client, user=self.uploader,
+            scope="gallery:read gallery:write", audience=f"{BASE}/mcp")
+        response = self.client.post(
+            "/mcp", data=json.dumps({"jsonrpc": "2.0", "id": 1, "method": "tools/call",
+                                     "params": {"name": "opal_gallery_review",
+                                                "arguments": {"batch_id": str(self.batch.uuid)}}}),
+            content_type="application/json", HTTP_AUTHORIZATION=f"Bearer {access}")
+        self.assertFalse(response.json()["result"]["structuredContent"]["caller_may_publish"])
+
+
+@override_settings(SITE_BASE_URL=BASE, ALLOWED_HOSTS=["*"])
+class OriginAndTransportTests(BatchTestCase):
+    """Checks that belong to the endpoint rather than to the token."""
+
+    def setUp(self):
+        super().setUp()
+        self.oauth_client, _ = OAuthClient.register(
+            name="Claude", redirect_uris=["https://claude.ai/api/mcp/auth_callback"])
+        _t, self.access, _r = AccessToken.issue(
+            client=self.oauth_client, user=self.uploader, scope="gallery:read",
+            audience=f"{BASE}/mcp")
+
+    def test_a_token_in_the_query_string_is_not_accepted(self):
+        """The specification forbids it, and query strings end up in logs and history."""
+        response = self.client.post(f"/mcp?access_token={self.access}",
+                                    data=json.dumps({"jsonrpc": "2.0", "id": 1,
+                                                     "method": "tools/list"}),
+                                    content_type="application/json")
+        self.assertEqual(response.status_code, 401)
+
+    def test_a_cross_origin_browser_post_cannot_use_a_session(self):
+        """The endpoint authenticates by bearer token only. A cookie from a logged-in admin in
+        another tab must not be enough, or any website could drive it."""
+        self.client.force_login(self.approver)
+        response = self.client.post("/mcp", data=json.dumps({"jsonrpc": "2.0", "id": 1,
+                                                             "method": "tools/list"}),
+                                    content_type="application/json",
+                                    HTTP_ORIGIN="https://evil.example.com")
+        self.assertEqual(response.status_code, 401)
+
+    def test_the_metadata_documents_do_not_vary_by_origin(self):
+        first = self.client.get("/.well-known/oauth-protected-resource").json()
+        second = self.client.get("/.well-known/oauth-protected-resource",
+                                 HTTP_ORIGIN="https://evil.example.com").json()
+        self.assertEqual(first, second)
+
+    def test_expiry_is_an_hour_and_refresh_is_thirty_days(self):
+        from sitemcp import oauth as oauth_module
+        self.assertEqual(oauth_module.ACCESS_TOKEN_LIFETIME.total_seconds(), 3600)
+        self.assertEqual(oauth_module.REFRESH_TOKEN_LIFETIME.days, 30)
+        self.assertEqual(oauth_module.AUTHORIZATION_CODE_LIFETIME.total_seconds(), 300)

@@ -20,12 +20,13 @@ from django.http import FileResponse, Http404, JsonResponse
 from django.shortcuts import get_object_or_404, redirect, render
 from django.urls import reverse
 from django.utils import timezone
+from django.utils.translation import gettext as _
 from django.views.decorators.http import require_POST
 
 from core.models import GalleryCategory
 
-from . import privacy, storage
-from .models import MAX_ITEMS_PER_BATCH, PhotoBatch, PhotoBatchItem
+from . import i18n, privacy, storage
+from .models import MAX_ITEMS_PER_BATCH, BatchFull, PhotoBatch, PhotoBatchItem
 
 
 def can_upload(user) -> bool:
@@ -58,6 +59,7 @@ def _batch_for(request, batch_uuid, *, owner_only: bool = True) -> PhotoBatch:
 @login_required
 def upload(request, batch_uuid):
     """The upload page: privacy notice first, then the files."""
+    i18n.activate(request)
     if not can_upload(request.user):
         raise PermissionDenied
     batch = _batch_for(request, batch_uuid)
@@ -76,7 +78,20 @@ def upload(request, batch_uuid):
             batch.confirm_privacy(request.user)
             return redirect(reverse("sitemcp_upload", args=[batch.uuid]))
 
+    # The uploader's own strings, translated server-side and handed to the script as data, so
+    # the progress list speaks the same language as the page around it.
+    strings = json.dumps({
+        "waiting": _("waiting"),
+        "uploaded": _("uploaded"),
+        "failed": _("failed"),
+        "network": _("network error - try again"),
+        "full": _("the batch is full"),
+        "tally": _("%(done)s of %(max)s uploaded."),
+    }, ensure_ascii=False)
+
     return render(request, "sitemcp/upload.html", {
+        **i18n.context(request),
+        "strings": strings,
         "batch": batch,
         "notice": privacy.notice(batch.privacy_notice_version),
         "items": list(batch.items.all()),
@@ -91,6 +106,7 @@ def upload(request, batch_uuid):
 @require_POST
 def upload_file(request, batch_uuid):
     """Receive one photograph. One request per file, so a failure is per-file and retryable."""
+    i18n.activate(request)
     if not can_upload(request.user):
         raise PermissionDenied
     batch = _batch_for(request, batch_uuid)
@@ -111,20 +127,19 @@ def upload_file(request, batch_uuid):
         return JsonResponse({"ok": False, "error": "; ".join(problem.messages)}, status=400)
 
     try:
-        with transaction.atomic():
-            item = PhotoBatchItem.objects.create(
-                batch=batch, original_name=storage.safe_name(uploaded.name),
-                position=batch.items.count(), **prepared)
+        item = batch.accept_item(request.user, prepared,
+                                 original_name=storage.safe_name(uploaded.name))
     except IntegrityError:
-        # The unique constraint on (batch, sha256) caught an exact duplicate. The stored copy is
-        # redundant, so remove it rather than leaving an orphan in private storage.
+        # The unique constraint on (batch, sha256) caught an exact duplicate -- including one that
+        # arrived at the same moment as its twin. The stored copy is redundant, so remove it
+        # rather than leaving an orphan in private storage.
         storage.discard(batch.uuid, prepared["stored_name"])
         return JsonResponse({"ok": False, "duplicate": True,
-                             "error": "This photograph is already in the batch."}, status=409)
-
-    if batch.status == PhotoBatch.DRAFT:
-        batch.status = PhotoBatch.UPLOADING
-        batch.save(update_fields=["status", "updated"])
+                             "error": str(_("This photograph is already in the batch."))},
+                            status=409)
+    except (BatchFull, PermissionError) as refusal:
+        storage.discard(batch.uuid, prepared["stored_name"])
+        return JsonResponse({"ok": False, "error": str(refusal)}, status=409)
 
     return JsonResponse({"ok": True, "item": {"uuid": str(item.uuid), "name": item.original_name,
                                               "status": item.status}})
@@ -156,6 +171,7 @@ def item_file(request, batch_uuid, item_uuid):
 @login_required
 def review(request, batch_uuid):
     """Edit the suggestions, then approve or reject. The only place publication happens."""
+    i18n.activate(request)
     if not (can_upload(request.user) or can_approve(request.user)):
         raise PermissionDenied
     batch = _batch_for(request, batch_uuid, owner_only=False)
@@ -164,48 +180,89 @@ def review(request, batch_uuid):
         action = request.POST.get("action", "")
         selected = request.POST.getlist("selected")
 
+        # One gate for every action that writes. A closed batch is frozen: finishing or
+        # cancelling it is meant to be the end of it, and an action that slipped through
+        # afterwards would publish, reject or delete something nobody expected to be live.
+        if action != "finish" and not batch.is_open:
+            messages.error(request, batch.closed_reason)
+            return redirect(reverse("sitemcp_review", args=[batch.uuid]))
+
         if action == "save":
             _save_metadata(request, batch)
-            messages.success(request, "Changes saved.")
+            messages.success(request, _("Changes saved."))
+
         elif action in ("approve", "approve_all"):
             if not can_approve(request.user):
                 raise PermissionDenied
             _save_metadata(request, batch)
-            targets = batch.items.filter(status__in=[PhotoBatchItem.READY, PhotoBatchItem.FAILED])
-            if action == "approve":
-                targets = targets.filter(uuid__in=selected)
-            published, refused = _publish(request, targets)
+            return _confirmation_page(request, batch, selected,
+                                      everything=(action == "approve_all"))
+
+        elif action == "approve_confirm":
+            if not can_approve(request.user):
+                raise PermissionDenied
+            published, refused = _publish_confirmed(request, batch)
             if published:
-                messages.success(request, f"{published} photograph(s) published to the gallery.")
+                messages.success(request, _("%(count)d photograph(s) published to the gallery.")
+                                 % {"count": published})
             for reason in refused:
                 messages.error(request, reason)
+
         elif action == "reject":
+            done = 0
             for item in batch.items.filter(uuid__in=selected):
-                item.reject(request.user)
-            messages.success(request, f"{len(selected)} photograph(s) rejected.")
+                try:
+                    item.reject(request.user)
+                    done += 1
+                except ValueError as problem:
+                    messages.error(request, f"{item.original_name}: {problem}")
+            messages.success(request, _("%(count)d photograph(s) rejected.") % {"count": done})
+
         elif action == "remove":
-            for item in batch.items.filter(uuid__in=selected).exclude(
-                    status=PhotoBatchItem.APPROVED):
+            # A published photograph is not removable from here: the file is already on the site,
+            # and deleting the batch row would only destroy the record of how it got there.
+            removable = batch.items.filter(uuid__in=selected).exclude(
+                status=PhotoBatchItem.APPROVED)
+            refused = batch.items.filter(uuid__in=selected, status=PhotoBatchItem.APPROVED).count()
+            count = 0
+            for item in removable:
                 storage.discard(batch.uuid, item.stored_name)
                 item.delete()
-            messages.success(request, "Removed from the batch.")
+                count += 1
+            messages.success(request, _("%(count)d photograph(s) removed from the batch.")
+                             % {"count": count})
+            if refused:
+                messages.error(request, _("%(count)d published photograph(s) were left alone; "
+                                          "withdraw them in the Field gallery admin.")
+                               % {"count": refused})
+
         elif action == "retry":
-            batch.items.filter(uuid__in=selected, status=PhotoBatchItem.FAILED).update(
+            queued = batch.items.filter(uuid__in=selected, status=PhotoBatchItem.FAILED,
+                                        human_edited_at__isnull=True).update(
                 status=PhotoBatchItem.PENDING, error="", attempts=0)
-            messages.success(request, "Queued for another attempt.")
+            messages.success(request, _("%(count)d photograph(s) queued for another attempt.")
+                             % {"count": queued})
+
         elif action == "finish":
-            batch.status = PhotoBatch.COMPLETED
-            batch.completed_at = timezone.now()
-            batch.save(update_fields=["status", "completed_at", "updated"])
-            messages.success(request, "Batch closed.")
+            if batch.is_open:
+                batch.status = PhotoBatch.COMPLETED
+                batch.completed_at = timezone.now()
+                batch.save(update_fields=["status", "completed_at", "updated"])
+                messages.success(request, _("Batch closed."))
+            else:
+                messages.error(request, batch.closed_reason)
             return redirect(reverse("sitemcp_review", args=[batch.uuid]))
 
         batch.refresh_status()
         return redirect(reverse("sitemcp_review", args=[batch.uuid]))
 
+    items = list(batch.items.select_related("category", "published_photo", "batch"))
     return render(request, "sitemcp/review.html", {
+        **i18n.context(request),
         "batch": batch,
-        "items": list(batch.items.select_related("category", "published_photo")),
+        "entries": [{"item": item, "blockers": item.publication_blockers()}
+                    for item in batch.items.select_related("category", "published_photo", "batch")],
+        "items": items,
         "categories": list(GalleryCategory.objects.all().order_by("sort_order", "name_en")),
         "can_approve": can_approve(request.user),
         "counts": batch.counts(),
@@ -215,16 +272,21 @@ def review(request, batch_uuid):
 
 def _save_metadata(request, batch) -> None:
     """Apply the edits from the review form. Whatever a person typed wins over any suggestion."""
+    if not batch.is_open:
+        return
     categories = {str(c.pk): c for c in GalleryCategory.objects.all()}
     for item in batch.items.exclude(status=PhotoBatchItem.APPROVED):
         prefix = f"item-{item.uuid}-"
         if f"{prefix}present" not in request.POST:
             continue
+        before = item.metadata()
         for name, limit in (("title_en", 120), ("title_ar", 120), ("alt_en", 200),
                             ("alt_ar", 200), ("caption_en", 200), ("caption_ar", 200)):
             setattr(item, name, request.POST.get(prefix + name, "").strip()[:limit])
         item.category = categories.get(request.POST.get(prefix + "category", ""))
-        if item.status == PhotoBatchItem.FAILED and any(item.metadata().values()):
+        if item.metadata() != before:
+            item.mark_human_edited()
+        if item.status == PhotoBatchItem.FAILED and not item.metadata_problems():
             # A person filled it in by hand; that is as good as a successful description.
             item.status = PhotoBatchItem.READY
             item.error = ""
@@ -232,11 +294,59 @@ def _save_metadata(request, batch) -> None:
         item.save()
 
 
-def _publish(request, items) -> tuple[int, list[str]]:
-    published, refused = 0, []
+def _confirmation_page(request, batch, selected, *, everything: bool):
+    """Show exactly what is about to be published, and what is not, before anything happens.
+
+    The chosen items are pinned here by uuid **and** by a fingerprint of their text. Confirming
+    publishes those items as they were on this screen. A photograph that finished being described
+    a second later is not swept in, and one whose text changed in the meantime is refused rather
+    than published on the strength of a screen nobody read.
+    """
+    items = list(batch.items.select_related("category", "published_photo"))
+    if not everything:
+        chosen = {str(u) for u in selected}
+        items = [i for i in items if str(i.uuid) in chosen]
+
+    included, excluded = [], []
     for item in items:
+        blockers = item.publication_blockers()
+        (included if not blockers else excluded).append((item, blockers))
+
+    if not included:
+        if not items:
+            messages.error(request, _("No photographs were selected."))
+        else:
+            messages.error(request, _("None of the selected photographs can be published yet."))
+            for item, blockers in excluded[:10]:
+                messages.error(request, f"{item.original_name}: {' '.join(blockers)}")
+        return redirect(reverse("sitemcp_review", args=[batch.uuid]))
+
+    return render(request, "sitemcp/confirm.html", {
+        **i18n.context(request),
+        "batch": batch,
+        "included": [{"item": item, "fingerprint": item.fingerprint()} for item, _b in included],
+        "excluded": [{"item": item, "reasons": blockers} for item, blockers in excluded],
+        "included_count": len(included),
+        "excluded_count": len(excluded),
+    })
+
+
+def _publish_confirmed(request, batch) -> tuple[int, list[str]]:
+    """Publish exactly what the confirmation screen listed, and nothing else."""
+    pinned = {}
+    for pair in request.POST.getlist("confirmed"):
+        # Not "_": that is the gettext alias in this module, and shadowing it here made the
+        # error message below raise instead of being shown.
+        item_uuid, _sep, fingerprint = pair.partition(":")
+        if item_uuid and fingerprint:
+            pinned[item_uuid] = fingerprint
+    if not pinned:
+        return 0, [str(_("Nothing was confirmed."))]
+
+    published, refused = 0, []
+    for item in batch.items.filter(uuid__in=list(pinned)).select_related("batch"):
         try:
-            item.publish(request.user)
+            item.publish(request.user, expect_fingerprint=pinned[str(item.uuid)])
             published += 1
         except ValueError as problem:
             refused.append(f"{item.original_name}: {problem}")
@@ -251,7 +361,8 @@ def batch_list(request):
         raise PermissionDenied
     batches = (PhotoBatch.objects.filter(owner=request.user)
                .annotate(item_count=models.Count("items"))[:50])
-    return render(request, "sitemcp/batches.html", {"batches": batches})
+    return render(request, "sitemcp/batches.html",
+                  {**i18n.context(request), "batches": batches})
 
 
 @login_required
@@ -260,7 +371,7 @@ def new_batch(request):
     if not can_upload(request.user):
         raise PermissionDenied
     if request.method != "POST":
-        return render(request, "sitemcp/new_batch.html", {})
+        return render(request, "sitemcp/new_batch.html", i18n.context(request))
     batch, token = PhotoBatch.start(request.user, request.POST.get("title", ""))
     request.session[f"batch-token:{batch.uuid}"] = token
     return redirect(reverse("sitemcp_upload", args=[batch.uuid]))

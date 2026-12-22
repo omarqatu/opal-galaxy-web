@@ -1,14 +1,12 @@
-{% extends "wagtailadmin/base.html" %}
-{% load wagtailadmin_tags %}
-{% block titletag %}New upload batch{% endblock %}
-{% block content %}
-{% include "wagtailadmin/shared/header.html" with title="New upload batch" icon="upload" %}
-<div class="nice-padding">
-  <form method="post">{% csrf_token %}
-    <p><label for="title">An optional label, so you can find this batch again</label></p>
-    <p><input type="text" id="title" name="title" maxlength="120" style="max-width:32rem"
-              placeholder="e.g. Jebel Ali rooftop, December"></p>
-    <p><button type="submit" class="button button-primary">Create the batch</button></p>
-  </form>
-</div>
+{% extends "sitemcp/base.html" %}
+{% load i18n %}
+{% block titletag %}{% translate "New upload batch" %}{% endblock %}
+{% block page_heading %}{% translate "New upload batch" %}{% endblock %}
+{% block batch_content %}
+<form method="post">{% csrf_token %}
+  <p><label for="title">{% translate "An optional label, so you can find this batch again" %}</label></p>
+  <p><input type="text" id="title" name="title" maxlength="120" dir="auto" style="max-width:32rem"
+            placeholder="{% translate 'e.g. Jebel Ali rooftop, December' %}"></p>
+  <p><button type="submit" class="button button-primary">{% translate "Create the batch" %}</button></p>
+</form>
 {% endblock %}

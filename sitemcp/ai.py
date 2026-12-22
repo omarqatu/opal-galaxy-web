@@ -49,6 +49,9 @@ class Suggestion:
     caption_ar: str = ""
     category_slug: str = ""
     source: str = ""
+    #: True when this text is a stand-in rather than a description of the photograph. Placeholder
+    #: text is recorded field by field on the item and can never be published unedited.
+    placeholder: bool = False
     warnings: list[str] = field(default_factory=list)
 
     def trimmed(self) -> dict:
@@ -86,7 +89,16 @@ Return only JSON:
 
 
 class MockProvider:
-    """Deterministic placeholder text. No network, no cost, clearly marked as not real."""
+    """Deterministic placeholder text. No network, no cost, and publishable by nobody.
+
+    This exists so that staging work is not blocked on API access, not so that the gallery can be
+    filled. Everything it writes is recorded as a placeholder on the item, and an item still
+    holding one cannot be published -- the text has to be replaced by a person first.
+
+    It deliberately chooses **no category**. Picking the first one in the list would attach a real,
+    meaningful classification to a photograph nothing has looked at, and the wrong category on a
+    published photograph is a mistake a visitor sees.
+    """
 
     name = "mock"
     bills = False
@@ -96,17 +108,18 @@ class MockProvider:
         with Image.open(path) as image:
             width, height = image.size
         shape = "landscape" if width >= height else "portrait"
-        slug = categories[0]["slug"] if categories else ""
         return Suggestion(
-            title_en="Field photograph (draft title)",
-            title_ar="صورة من الموقع (عنوان مبدئي)",
-            alt_en=f"A {shape} field photograph awaiting a written description.",
-            alt_ar="صورة من الموقع بانتظار وصف مكتوب.",
-            caption_en="Placeholder caption: edit before publishing.",
-            caption_ar="تعليق مبدئي: يُرجى تعديله قبل النشر.",
-            category_slug=slug, source=self.name,
-            warnings=["Placeholder text from the mock provider. Edit every field before "
-                      "publishing."])
+            title_en="[Placeholder] Field photograph",
+            title_ar="[نص مبدئي] صورة من الموقع",
+            alt_en=f"[Placeholder] A {shape} field photograph. Replace this with a description "
+                   "of what the photograph actually shows.",
+            alt_ar="[نص مبدئي] صورة من الموقع. استبدل هذا النص بوصف لما تُظهره الصورة فعلاً.",
+            caption_en="[Placeholder] Edit or clear before publishing.",
+            caption_ar="[نص مبدئي] يُرجى تعديله أو مسحه قبل النشر.",
+            category_slug="",          # never guess a category
+            source=self.name, placeholder=True,
+            warnings=["Simulated text, not a description of this photograph. It cannot be "
+                      "published until a person replaces it."])
 
 
 class GeminiProvider:
@@ -199,9 +212,13 @@ def describe_item(item) -> Suggestion:
     suggestion = provider.describe(item.path, categories=categories,
                                    original_name=item.original_name)
 
-    for name, value in suggestion.trimmed().items():
+    values = suggestion.trimmed()
+    for name, value in values.items():
         setattr(item, name, value)
     item.metadata_source = suggestion.source
+    # Record placeholder text as placeholder text, field by field, so that publication can refuse
+    # it later however the item has been handled in between.
+    item.placeholder_values = dict(values) if suggestion.placeholder else {}
     if suggestion.category_slug:
         item.category = GalleryCategory.objects.filter(slug=suggestion.category_slug).first()
     return suggestion

@@ -1,0 +1,61 @@
+{% extends "sitemcp/base.html" %}
+{% load i18n %}
+{% block titletag %}{% translate "Confirm publication" %}{% endblock %}
+{% block page_heading %}{% translate "Confirm publication" %}{% endblock %}
+{% block batch_content %}
+
+<div class="help-block help-warning" dir="auto">
+  <p><strong>{% translate "This puts photographs on the public website." %}</strong>
+     {% translate "They have not been checked automatically for faces, vehicle plates or personal information. Only continue if you have looked at each one." %}</p>
+</div>
+
+<p dir="auto" style="font-size:1.1rem">
+  {% blocktranslate count counter=included_count %}<strong>{{ counter }}</strong> photograph will be published.{% plural %}<strong>{{ counter }}</strong> photographs will be published.{% endblocktranslate %}
+  {% if excluded_count %}
+    {% blocktranslate count counter=excluded_count %}<strong>{{ counter }}</strong> is excluded.{% plural %}<strong>{{ counter }}</strong> are excluded.{% endblocktranslate %}
+  {% endif %}
+</p>
+
+<form method="post" action="{% url 'sitemcp_review' batch.uuid %}?lang={{ lang }}">{% csrf_token %}
+  <input type="hidden" name="action" value="approve_confirm">
+
+  <h2 class="w-h2">{% translate "Will be published" %}</h2>
+  <ul style="list-style:none;padding:0">
+    {% for entry in included %}
+      <li style="display:flex;gap:1rem;align-items:center;padding:.5rem 0;border-bottom:1px solid #eee;flex-wrap:wrap">
+        {% comment %} Pinned by uuid and by a fingerprint of the exact text shown here, so nothing that
+           changed in the meantime is published on the strength of this screen. {% endcomment %}
+        <input type="hidden" name="confirmed" value="{{ entry.item.uuid }}:{{ entry.fingerprint }}">
+        <img src="{% url 'sitemcp_item_file' batch.uuid entry.item.uuid %}" alt=""
+             style="width:7rem;height:5rem;object-fit:contain;background:#1f2328;border-radius:4px">
+        <span dir="auto" style="flex:1 1 14rem;min-width:0">
+          <strong>{{ entry.item.title_en }}</strong><br>
+          <span dir="rtl" lang="ar">{{ entry.item.title_ar }}</span><br>
+          <span class="help-block">{{ entry.item.original_name }}</span>
+        </span>
+      </li>
+    {% endfor %}
+  </ul>
+
+  {% if excluded %}
+    <h2 class="w-h2">{% translate "Excluded, and why" %}</h2>
+    <ul style="list-style:none;padding:0">
+      {% for entry in excluded %}
+        <li style="padding:.5rem 0;border-bottom:1px solid #eee" dir="auto">
+          <strong>{{ entry.item.original_name }}</strong>
+          <ul style="margin:.25rem 0 0;padding-inline-start:1.2rem">
+            {% for reason in entry.reasons %}<li>{{ reason }}</li>{% endfor %}
+          </ul>
+        </li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  <p style="display:flex;gap:.75rem;flex-wrap:wrap;margin-top:1.5rem">
+    <button type="submit" class="button button-primary">
+      {% blocktranslate count counter=included_count %}Yes, publish {{ counter }} photograph{% plural %}Yes, publish {{ counter }} photographs{% endblocktranslate %}</button>
+    <a class="button button-secondary" href="{% url 'sitemcp_review' batch.uuid %}?lang={{ lang }}">
+      {% translate "Cancel and go back" %}</a>
+  </p>
+</form>
+{% endblock %}

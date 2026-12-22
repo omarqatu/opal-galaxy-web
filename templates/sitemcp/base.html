@@ -1,0 +1,40 @@
+{% extends "wagtailadmin/base.html" %}
+{% load i18n %}
+{% comment %} Every batch page renders in the chosen language and direction. The switch is always visible:
+   whoever is holding the phone on site is often not whoever set the Wagtail profile language. {% endcomment %}
+{% block content %}
+<style>
+  /* On a narrow screen Wagtail's menu button sits over the top-left of the content area, which
+     is where the heading starts. Clear it rather than letting the two overlap. */
+  @media (max-width: 800px) {
+    .batch-page-heading { margin-block-start: 3.5rem; }
+  }
+  /* Comfortable tap targets on a phone held on a rooftop. */
+  .batch-page button, .batch-page .button, .batch-page select, .batch-page input[type=text] {
+    min-height: 2.75rem;
+  }
+  .batch-page label { line-height: 1.6; }
+</style>
+<div class="nice-padding batch-page" dir="{{ dir }}" lang="{{ lang }}">
+
+  <div class="batch-page-heading"
+       style="display:flex;flex-wrap:wrap;gap:1rem;align-items:baseline;
+              justify-content:space-between">
+    <h1 class="w-h1" dir="auto" style="margin:0">{% block page_heading %}{% endblock %}</h1>
+    <a href="?lang={{ other_lang }}" class="button button-small button-secondary"
+       hreflang="{{ other_lang }}" lang="{{ other_lang }}"
+       dir="{% if other_lang == 'ar' %}rtl{% else %}ltr{% endif %}">{{ other_lang_label }}</a>
+  </div>
+
+  {% if messages %}
+    <ul style="list-style:none;padding:0;margin:1rem 0">
+      {% for message in messages %}
+        <li class="help-block {% if message.tags == 'error' %}help-critical{% else %}help-info{% endif %}"
+            dir="auto">{{ message }}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  {% block batch_content %}{% endblock %}
+</div>
+{% endblock %}

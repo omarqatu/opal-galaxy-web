@@ -237,20 +237,33 @@ class FormOnEveryPageTests(TestCase):
 
         Admin templates are excluded: they are behind the Wagtail login and are never part of a
         page a visitor sees, so a form in one says nothing about the public site. They are
-        recognised by extending the Wagtail admin base rather than by directory, so a new admin
-        template cannot slip past this by living somewhere unexpected.
+        recognised by following {% extends %} up to the Wagtail admin base, rather than by
+        directory, so a new admin template cannot slip past this by living somewhere unexpected --
+        and an admin template that extends another of ours is still recognised.
         """
         import pathlib
+        import re
         templates = pathlib.Path(settings.BASE_DIR / "templates")
+        extends = re.compile(r"{%\s*extends\s+[\"\']([^\"\']+)[\"\']")
 
-        def is_admin_template(text, path):
-            return "wagtailadmin/base.html" in text or "core/admin" in str(path)
+        def is_admin_template(path, seen=None):
+            seen = seen or set()
+            if path in seen or not path.exists():
+                return False
+            seen.add(path)
+            text = path.read_text()
+            if "core/admin" in str(path):
+                return True
+            match = extends.search(text)
+            if not match:
+                return False
+            parent = match.group(1)
+            if parent.startswith("wagtailadmin/"):
+                return True
+            return is_admin_template(templates / parent, seen)
 
-        with_form = []
-        for template in templates.rglob("*.html"):
-            text = template.read_text()
-            if "<form" in text and not is_admin_template(text, template):
-                with_form.append(str(template.relative_to(templates)))
+        with_form = [str(p.relative_to(templates)) for p in templates.rglob("*.html")
+                     if "<form" in p.read_text() and not is_admin_template(p)]
         self.assertEqual(with_form, ["includes/contact.html"])
         for path, _lang, _expected in self.both_languages():
             html = self.client.get(path).content.decode()

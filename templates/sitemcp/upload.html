@@ -1,89 +1,117 @@
-{% extends "wagtailadmin/base.html" %}
-{% load wagtailadmin_tags %}
-{% block titletag %}Upload photographs{% endblock %}
-{% block content %}
-{% include "wagtailadmin/shared/header.html" with title="Upload photographs" icon="upload" subtitle=batch %}
-<div class="nice-padding">
+{% extends "sitemcp/base.html" %}
+{% load i18n %}
+{% block titletag %}{% translate "Upload photographs" %}{% endblock %}
+{% block page_heading %}{% translate "Upload photographs" %}{% endblock %}
+{% block batch_content %}
+
+<p class="help-block" dir="auto">{{ batch }}</p>
 
 {% if expired %}
-  <div class="help-block help-critical"><p>This upload link has expired. Start a new batch.</p></div>
+  <div class="help-block help-critical">
+    <p>{% translate "This upload link has expired. Start a new batch." %}</p>
+  </div>
+
+{% elif not batch.is_open %}
+  <div class="help-block help-critical"><p>{{ batch.closed_reason }}</p></div>
 
 {% elif not batch.privacy_confirmed_at %}
-  {# The notice comes first, and nothing can be uploaded until it is confirmed. The check is
-     repeated on the server for every single file, so this page is a courtesy, not the control. #}
+  {% comment %} The notice comes first, and nothing can be uploaded until it is confirmed. The check is
+     repeated on the server for every single file, so this page is a courtesy, not the control. {% endcomment %}
   <div class="help-block help-warning">
-    <p><strong>Photographs are not checked automatically.</strong> Nothing on this site looks for
-       faces, vehicle plates or personal information in what you upload.</p>
+    <p><strong>{% translate "Photographs are not checked automatically." %}</strong>
+       {% translate "Nothing on this site looks for faces, vehicle plates or personal information in what you upload." %}</p>
   </div>
 
   <form method="post" style="max-width:48rem">{% csrf_token %}
     <input type="hidden" name="action" value="confirm-privacy">
 
-    <section lang="en" dir="ltr">
-      <h2>Before you upload</h2>
-      {% for paragraph in notice.notice_en|linebreaks %}{{ paragraph }}{% endfor %}
+    <section lang="en" dir="ltr" style="border-inline-start:4px solid #ccc;padding-inline-start:1rem">
+      <h2 class="w-h2">Before you upload</h2>
+      {{ notice.notice_en|linebreaks }}
     </section>
 
-    <section lang="ar" dir="rtl" style="margin-top:1.5rem">
-      <h2>قبل الرفع</h2>
+    <section lang="ar" dir="rtl" style="border-inline-start:4px solid #ccc;padding-inline-start:1rem;margin-top:1.5rem">
+      <h2 class="w-h2">قبل الرفع</h2>
       {{ notice.notice_ar|linebreaks }}
     </section>
 
-    <p style="margin-top:1.5rem">
-      <label>
-        <input type="checkbox" name="confirm" value="yes" required>
-        <span lang="en" dir="ltr">{{ notice.confirmation_en }}</span>
-      </label>
-    </p>
-    <p><span lang="ar" dir="rtl">{{ notice.confirmation_ar }}</span></p>
+    <div style="margin-top:1.5rem;padding:1rem;border:1px solid #ddd;border-radius:8px">
+      <p><label style="display:flex;gap:.6rem;align-items:flex-start">
+        <input type="checkbox" name="confirm" value="yes" required style="margin-top:.3rem">
+        <span>
+          <span lang="en" dir="ltr" style="display:block">{{ notice.confirmation_en }}</span>
+          <span lang="ar" dir="rtl" style="display:block;margin-top:.5rem">{{ notice.confirmation_ar }}</span>
+        </span>
+      </label></p>
+    </div>
 
-    <p><button type="submit" class="button button-primary">Confirm and continue</button></p>
+    <p><button type="submit" class="button button-primary">
+      {% translate "Confirm and continue" %}</button></p>
   </form>
 
 {% else %}
-  <p class="help-block help-info">
-    Confirmed by {{ batch.privacy_confirmed_by }} on
-    {{ batch.privacy_confirmed_at|date:"j M Y, H:i" }} (notice {{ batch.privacy_notice_version }}).
-    Up to {{ max_items }} photographs, {{ max_mb }} MB each.
+  <p class="help-block help-info" dir="auto">
+    {% blocktranslate with who=batch.privacy_confirmed_by when=batch.privacy_confirmed_at|date:"j M Y, H:i" version=batch.privacy_notice_version %}Confirmed by {{ who }} on {{ when }} (notice {{ version }}).{% endblocktranslate %}
+    {% blocktranslate with max=max_items mb=max_mb %}Up to {{ max }} photographs, {{ mb }} MB each.{% endblocktranslate %}
   </p>
 
+  <div class="help-block help-warning">
+    <p>{% translate "Check each photograph before you upload it. Identifiable faces, vehicle plates and personal information must already be removed or obscured." %}</p>
+  </div>
+
   <div id="drop" tabindex="0" role="button"
-       style="border:2px dashed #999;border-radius:8px;padding:2rem;text-align:center;cursor:pointer">
-    <p><strong>Drag photographs here</strong>, or tap to choose them.</p>
-    <p class="help-block">JPEG, PNG or WebP.</p>
+       aria-label="{% translate 'Choose photographs to upload' %}"
+       style="border:2px dashed #999;border-radius:8px;padding:2rem 1rem;text-align:center;
+              cursor:pointer;min-height:8rem;display:flex;flex-direction:column;
+              justify-content:center;gap:.5rem">
+    <p style="margin:0"><strong>{% translate "Tap to choose photographs" %}</strong></p>
+    <p class="help-block" style="margin:0">{% translate "or drag them here. JPEG, PNG or WebP." %}</p>
     <input type="file" id="picker" accept="image/jpeg,image/png,image/webp" multiple hidden>
   </div>
 
-  <ul id="queue" class="listing" style="margin-top:1rem;list-style:none;padding:0"></ul>
-
-  <p style="margin-top:1.5rem">
-    <a class="button button-primary" href="{{ review_url }}">Review and publish &rarr;</a>
+  <p id="tally" class="help-block" aria-live="polite" dir="auto" style="margin-top:.75rem">
+    {% blocktranslate with done=items|length max=max_items %}{{ done }} of {{ max }} uploaded.{% endblocktranslate %}
   </p>
 
+  <ul id="queue" style="margin-top:1rem;list-style:none;padding:0"></ul>
+
+  <p style="margin-top:1.5rem">
+    <a class="button button-primary" href="{% url 'sitemcp_review' batch.uuid %}?lang={{ lang }}">
+      {% translate "Review and publish" %}</a>
+  </p>
+
+  <script id="upload-strings" type="application/json">{{ strings|safe }}</script>
   <script>
   (function () {
+    const text = JSON.parse(document.getElementById("upload-strings").textContent);
     const drop = document.getElementById("drop");
     const picker = document.getElementById("picker");
     const queue = document.getElementById("queue");
+    const tally = document.getElementById("tally");
     const endpoint = "{% url 'sitemcp_upload_file' batch.uuid %}";
-    const csrf = document.querySelector("[name=csrfmiddlewaretoken]")
-      ? document.querySelector("[name=csrfmiddlewaretoken]").value
-      : "{{ csrf_token }}";
+    const csrf = "{{ csrf_token }}";
     const max = {{ max_items }};
     let done = {{ items|length }};
 
+    function updateTally() {
+      tally.textContent = text.tally.replace("%(done)s", done).replace("%(max)s", max);
+    }
+
     function row(name) {
       const li = document.createElement("li");
-      li.style.cssText = "display:flex;gap:1rem;align-items:center;padding:.4rem 0";
+      li.style.cssText = "display:flex;gap:1rem;align-items:center;padding:.5rem 0;" +
+                         "border-bottom:1px solid #eee;flex-wrap:wrap";
       const label = document.createElement("span");
       label.textContent = name;
-      label.style.flex = "1";
+      label.setAttribute("dir", "auto");
+      label.style.cssText = "flex:1 1 12rem;min-width:0;overflow-wrap:anywhere";
       const state = document.createElement("span");
-      state.textContent = "waiting";
+      state.textContent = text.waiting;
+      state.setAttribute("dir", "auto");
       const bar = document.createElement("progress");
       bar.max = 100; bar.value = 0; bar.style.width = "8rem";
       li.append(label, bar, state);
-      queue.append(li);
+      queue.prepend(li);
       return { bar, state };
     }
 
@@ -93,7 +121,7 @@
       return new Promise(function (resolve) {
         const ui = row(file.name);
         if (done >= max) {
-          ui.state.textContent = "batch full";
+          ui.state.textContent = text.full;
           ui.bar.remove();
           return resolve();
         }
@@ -109,13 +137,13 @@
           ui.bar.remove();
           let answer = {};
           try { answer = JSON.parse(request.responseText); } catch (error) { /* shown below */ }
-          if (answer.ok) { done += 1; ui.state.textContent = "uploaded"; }
-          else { ui.state.textContent = answer.error || ("failed (" + request.status + ")"); }
+          if (answer.ok) { done += 1; ui.state.textContent = text.uploaded; updateTally(); }
+          else { ui.state.textContent = answer.error || (text.failed + " " + request.status); }
           resolve();
         });
         request.addEventListener("error", function () {
           ui.bar.remove();
-          ui.state.textContent = "network error - try again";
+          ui.state.textContent = text.network;
           resolve();
         });
         request.send(body);
@@ -146,7 +174,5 @@
     });
   })();
   </script>
-  <form style="display:none">{% csrf_token %}</form>
 {% endif %}
-</div>
 {% endblock %}

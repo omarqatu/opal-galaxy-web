@@ -12,12 +12,14 @@ Three ideas hold this together:
 """
 from __future__ import annotations
 
+import re
 import secrets
 import uuid
 
 from django.conf import settings
 from django.db import models, transaction
 from django.utils import timezone
+from django.utils.translation import gettext as _
 
 from . import privacy
 # Django finds an app's models through this module, so the OAuth tables are imported here. They
@@ -38,8 +40,21 @@ RETENTION = {
 MAX_ITEMS_PER_BATCH = 50
 
 
+class BatchFull(Exception):
+    """The batch already holds as many photographs as it may."""
+
+
 def _token() -> str:
     return secrets.token_urlsafe(32)
+
+
+#: Arabic letters, plus the Arabic-Indic digits. Used to check that an "Arabic" field is actually
+#: in Arabic rather than the English pasted across.
+_ARABIC = re.compile(r"[\u0600-\u06FF\u0750-\u077F\u08A0-\u08FF\uFB50-\uFDFF\uFE70-\uFEFF]")
+
+
+def _has_arabic(value: str) -> bool:
+    return bool(_ARABIC.search(value or ""))
 
 
 class PhotoBatch(models.Model):
@@ -52,6 +67,10 @@ class PhotoBatch(models.Model):
     COMPLETED = "completed"        # the person finished with it
     CANCELLED = "cancelled"
     STATUSES = [(s, s) for s in (DRAFT, UPLOADING, PROCESSING, REVIEW, COMPLETED, CANCELLED)]
+    #: While a batch is open it can be worked on. Once it is closed -- finished or abandoned --
+    #: it is frozen: no upload, no edit, no retry, no rejection and above all no publication.
+    #: Closing is the one irreversible thing a person can do to a batch, so it has to mean it.
+    OPEN_STATUSES = (DRAFT, UPLOADING, PROCESSING, REVIEW)
 
     uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     owner = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
@@ -96,6 +115,18 @@ class PhotoBatch(models.Model):
             upload_expires=timezone.now() + UPLOAD_WINDOW)
         return batch, token
 
+    @property
+    def is_open(self) -> bool:
+        return self.status in self.OPEN_STATUSES
+
+    @property
+    def closed_reason(self) -> str:
+        if self.status == self.COMPLETED:
+            return _("This batch has been closed.")
+        if self.status == self.CANCELLED:
+            return _("This batch has been cancelled.")
+        return ""
+
     def token_matches(self, token: str) -> bool:
         from django.contrib.auth.hashers import check_password
         return bool(token) and check_password(token, self.upload_token_hash)
@@ -111,16 +142,41 @@ class PhotoBatch(models.Model):
         another person's batch by holding its id.
         """
         if self.owner_id != getattr(user, "pk", None):
-            return False, "This upload link belongs to another user."
-        if self.status in (self.COMPLETED, self.CANCELLED):
-            return False, "This batch is closed."
+            return False, _("This upload link belongs to another user.")
+        if not self.is_open:
+            return False, self.closed_reason
         if self.upload_expired:
-            return False, "This upload link has expired."
+            return False, _("This upload link has expired.")
         if not self.privacy_confirmed_at:
-            return False, "The privacy confirmation has not been given."
+            return False, _("The privacy confirmation has not been given.")
         if self.items.count() >= MAX_ITEMS_PER_BATCH:
-            return False, f"A batch holds at most {MAX_ITEMS_PER_BATCH} photographs."
+            return False, _("A batch holds at most %(max)s photographs.") % {
+                "max": MAX_ITEMS_PER_BATCH}
         return True, ""
+
+    @transaction.atomic
+    def accept_item(self, user, prepared: dict, *, original_name: str) -> "PhotoBatchItem":
+        """Add one prepared photograph to this batch, under a lock.
+
+        ``upload_allowed`` on its own counts and then inserts, and those are two steps: several
+        uploads arriving together each read 49 and each insert, and the batch ends up over its
+        limit. This takes the batch row first, so the count and the insert are one step as far as
+        any other request is concerned.
+
+        The lock is per batch, so it serialises one person's uploads and nobody else's. A browser
+        sends these one at a time anyway.
+        """
+        locked = PhotoBatch.objects.select_for_update().get(pk=self.pk)
+        allowed, reason = locked.upload_allowed(user)
+        if not allowed:
+            raise BatchFull(reason) if "at most" in reason else PermissionError(reason)
+        item = PhotoBatchItem.objects.create(
+            batch=locked, original_name=original_name,
+            position=locked.items.count(), **prepared)
+        if locked.status == self.DRAFT:
+            locked.status = self.UPLOADING
+            locked.save(update_fields=["status", "updated"])
+        return item
 
     def confirm_privacy(self, user, version: str = privacy.CURRENT_VERSION) -> None:
         """Record that a person read the notice and ticked the box. Enforced server-side."""
@@ -141,7 +197,7 @@ class PhotoBatch(models.Model):
 
     def refresh_status(self) -> None:
         """Move the batch along once its items settle. Never moves a closed batch."""
-        if self.status in (self.COMPLETED, self.CANCELLED):
+        if not self.is_open:
             return
         counts = self.counts()
         if not counts["total"]:
@@ -199,6 +255,14 @@ class PhotoBatchItem(models.Model):
                                  on_delete=models.SET_NULL, related_name="+")
     metadata_source = models.CharField(max_length=20, blank=True,
                                        help_text="Which provider suggested the metadata, if any")
+    #: Exactly what a simulated provider wrote, field by field. A field still holding its
+    #: placeholder has not been written by anyone, and placeholder text must never reach the
+    #: website. Stored rather than recomputed so that changing the mock's wording later cannot
+    #: silently turn old placeholders into "real" text.
+    placeholder_values = models.JSONField(default=dict, blank=True, editable=False)
+    #: When a person last edited the metadata. Background processing will not overwrite it after
+    #: this is set: a suggestion is worth less than the sentence someone typed.
+    human_edited_at = models.DateTimeField(null=True, blank=True, editable=False)
 
     published_photo = models.ForeignKey("core.FieldPhoto", null=True, blank=True,
                                         on_delete=models.SET_NULL, related_name="+", editable=False)
@@ -229,22 +293,109 @@ class PhotoBatchItem(models.Model):
         return {field: getattr(self, field) for field in
                 ("title_en", "title_ar", "alt_en", "alt_ar", "caption_en", "caption_ar")}
 
-    def is_publishable(self) -> tuple[bool, str]:
-        """Whether this item may become a FieldPhoto. Metadata quality is a person's call, not
-        a gate; the gates here are about state, not content."""
+    # Captions are optional: a photograph can stand without one. A title and alt text in both
+    # languages are not. Alt text is what a blind visitor gets instead of the photograph, and an
+    # empty or placeholder alt attribute is worse than none -- it tells a screen reader the image
+    # has been described when it has not.
+    REQUIRED_FOR_PUBLICATION = ("title_en", "title_ar", "alt_en", "alt_ar")
+    MINIMUM_TITLE = 3
+    MINIMUM_ALT = 10
+
+    def is_placeholder(self, field: str) -> bool:
+        """Whether this field still holds exactly what a simulated provider wrote."""
+        written = self.placeholder_values.get(field)
+        return bool(written) and (getattr(self, field, "") or "").strip() == written.strip()
+
+    @property
+    def has_placeholder_metadata(self) -> bool:
+        return any(self.is_placeholder(f) for f in self.REQUIRED_FOR_PUBLICATION)
+
+    @property
+    def is_simulated(self) -> bool:
+        """Whether the suggestions came from the mock provider rather than a real one."""
+        return bool(self.placeholder_values)
+
+    def metadata_problems(self) -> list[str]:
+        """Everything that stops this photograph being published, in words a person can act on.
+
+        Returned as a list rather than a first failure, so the review page can show someone
+        everything they have to fix instead of one thing at a time.
+        """
+        problems = []
+        labels = {"title_en": _("English title"), "title_ar": _("Arabic title"),
+                  "alt_en": _("English alt text"), "alt_ar": _("Arabic alt text")}
+        for field in self.REQUIRED_FOR_PUBLICATION:
+            value = (getattr(self, field, "") or "").strip()
+            label = labels[field]
+            if not value:
+                problems.append(_("%(field)s is empty.") % {"field": label})
+                continue
+            if self.is_placeholder(field):
+                problems.append(_("%(field)s is still the generated placeholder.")
+                                % {"field": label})
+                continue
+            minimum = self.MINIMUM_ALT if field.startswith("alt") else self.MINIMUM_TITLE
+            if len(value) < minimum:
+                problems.append(
+                    _("%(field)s is too short to be a description "
+                      "(%(length)s characters, at least %(minimum)s).")
+                    % {"field": label, "length": len(value), "minimum": minimum})
+                continue
+            if field.endswith("_ar") and not _has_arabic(value):
+                # Otherwise the English gets pasted into the Arabic field and the site ships
+                # a page that claims to be bilingual and is not.
+                problems.append(_("%(field)s contains no Arabic.") % {"field": label})
+        return problems
+
+    def publication_blockers(self) -> list[str]:
+        """Every reason this item cannot be published right now: state, then content."""
+        blockers = []
+        if not self.batch.is_open:
+            blockers.append(self.batch.closed_reason)
         if self.status == self.APPROVED:
-            return False, "Already published."
-        if self.status == self.REJECTED:
-            return False, "Rejected."
+            blockers.append(_("Already published."))
+        elif self.status == self.REJECTED:
+            blockers.append(_("Rejected."))
+        elif self.status == self.PENDING:
+            blockers.append(_("Still being described."))
+        elif self.status == self.FAILED:
+            # A failed description is not a failed photograph. It becomes publishable the moment
+            # someone writes the text themselves, which is why this is not a hard stop on its own.
+            blockers.append(_("Description failed; the text has to be written by hand."))
         if not self.batch.privacy_confirmed_at:
-            return False, "The batch has no privacy confirmation."
-        if not self.path.exists():
-            return False, "The uploaded file is no longer in private storage."
-        return True, ""
+            blockers.append(_("The batch has no privacy confirmation."))
+        if not self.stored_name or not self.path.exists():
+            blockers.append(_("The uploaded file is no longer in private storage."))
+        blockers.extend(self.metadata_problems())
+        # A FAILED item whose text is complete is publishable; drop the soft stop in that case.
+        if self.status == self.FAILED and len(blockers) == 1:
+            return []
+        return blockers
+
+    def is_publishable(self) -> tuple[bool, str]:
+        blockers = self.publication_blockers()
+        return (not blockers), (" ".join(blockers) if blockers else "")
+
+    def mark_human_edited(self) -> None:
+        """A person has written this text. Background processing leaves it alone from now on."""
+        self.human_edited_at = timezone.now()
 
     # -------------------------------------------------------------- publication
+    def fingerprint(self) -> str:
+        """A short hash of everything a reviewer would have looked at.
+
+        Publication is confirmed against this, so a photograph whose text changed between the
+        review page and the confirmation -- by another person, or by a background job -- is
+        refused rather than published on the strength of a screen nobody saw.
+        """
+        import hashlib
+        parts = [str(self.uuid), self.status, str(self.category_id or "")]
+        parts += [(getattr(self, f) or "") for f in
+                  ("title_en", "title_ar", "alt_en", "alt_ar", "caption_en", "caption_ar")]
+        return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:32]
+
     @transaction.atomic
-    def publish(self, user, *, category=None) -> "core.FieldPhoto":  # noqa: F821
+    def publish(self, user, *, category=None, expect_fingerprint=None) -> "core.FieldPhoto":  # noqa: F821
         """Create the Wagtail Image and the FieldPhoto. The only path to publication.
 
         Idempotent: a second call returns the FieldPhoto the first one made rather than creating a
@@ -253,13 +404,25 @@ class PhotoBatchItem(models.Model):
         from core.models import FieldPhoto, field_gallery_collection
         from .storage import open_item
 
-        locked = PhotoBatchItem.objects.select_for_update().get(pk=self.pk)
+        # Re-read under the lock, and re-check everything against *that* row rather than against
+        # the copy this request started with. Between the review page rendering and this call, the
+        # batch may have been cancelled, the item rejected, or the text emptied -- and the stale
+        # copy in memory would still say it was fine.
+        # of=("self",) locks this row only. Without it, select_related("category") makes a LEFT
+        # OUTER JOIN -- category is nullable -- and PostgreSQL refuses FOR UPDATE on the nullable
+        # side of an outer join. Locking the item is all that is wanted here in any case.
+        locked = (PhotoBatchItem.objects.select_for_update(of=("self",))
+                  .select_related("batch", "category").get(pk=self.pk))
         if locked.published_photo_id:
             return locked.published_photo
 
         allowed, reason = locked.is_publishable()
         if not allowed:
             raise ValueError(reason)
+        if expect_fingerprint is not None and locked.fingerprint() != expect_fingerprint:
+            raise ValueError(_(
+                "This photograph changed after it was reviewed; look at it again before "
+                "publishing."))
 
         image = _wagtail_image_from(locked, open_item, field_gallery_collection, user)
 
@@ -288,6 +451,17 @@ class PhotoBatchItem(models.Model):
         return photo
 
     def reject(self, user) -> None:
+        """Mark as not for publication.
+
+        A published photograph cannot be rejected. Rejecting it would not remove it from the site,
+        so all it would achieve is a record that disagrees with what visitors can see -- and it
+        would let a bulk action quietly rewrite the history of something already public.
+        """
+        if self.status == self.APPROVED:
+            raise ValueError(_("This photograph has been published; withdraw it in the Field "
+                               "gallery admin instead."))
+        if not self.batch.is_open:
+            raise ValueError(self.batch.closed_reason)
         self.status = self.REJECTED
         self.reviewed_at = timezone.now()
         self.reviewed_by = user

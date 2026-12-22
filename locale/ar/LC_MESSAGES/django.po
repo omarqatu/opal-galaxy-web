@@ -181,8 +181,11 @@ msgstr "فئات المعدات"
 msgid "Draft content for review"
 msgstr "محتوى مسودة للمراجعة"
 
-msgid "Texts marked “Draft” are proposals. They are not saved on the site and are not published."
-msgstr "النصوص المعلَّمة بكلمة «مسودة» مقترحات، غير محفوظة في الموقع وغير منشورة."
+msgid ""
+"Texts marked “Draft” are proposals. They are not saved on the site and are "
+"not published."
+msgstr ""
+"النصوص المعلَّمة بكلمة «مسودة» مقترحات، غير محفوظة في الموقع وغير منشورة."
 
 msgid "Draft"
 msgstr "مسودة"
@@ -271,3 +274,386 @@ msgstr "مفتوح الآن"
 
 msgid "Closed now"
 msgstr "مغلق الآن"
+
+msgid "Upload batches"
+msgstr "دفعات الرفع"
+
+msgid "New upload batch"
+msgstr "دفعة رفع جديدة"
+
+msgid "Upload photographs"
+msgstr "رفع الصور"
+
+msgid "Review photographs"
+msgstr "مراجعة الصور"
+
+msgid "Confirm publication"
+msgstr "تأكيد النشر"
+
+msgid "Start a new batch"
+msgstr "بدء دفعة جديدة"
+
+msgid "Create the batch"
+msgstr "إنشاء الدفعة"
+
+msgid "An optional label, so you can find this batch again"
+msgstr "تسمية اختيارية لتسهيل العثور على الدفعة لاحقاً"
+
+msgid "e.g. Jebel Ali rooftop, December"
+msgstr "مثال: سطح جبل علي، ديسمبر"
+
+msgid "Batch"
+msgstr "الدفعة"
+
+msgid "Status"
+msgstr "الحالة"
+
+msgid "Photographs"
+msgstr "الصور"
+
+msgid "Started"
+msgstr "بدأت"
+
+msgid "Review"
+msgstr "مراجعة"
+
+msgid "No batches yet."
+msgstr "لا توجد دفعات بعد."
+
+msgid "Uploading"
+msgstr "جارٍ الرفع"
+
+msgid "Being described"
+msgstr "جارٍ الوصف"
+
+msgid "Waiting for review"
+msgstr "بانتظار المراجعة"
+
+msgid "Cancelled"
+msgstr "ملغاة"
+
+msgid "Ready to review"
+msgstr "جاهزة للمراجعة"
+
+msgid "Needs text written by hand"
+msgstr "تحتاج نصاً مكتوباً يدوياً"
+
+msgid "Published"
+msgstr "منشورة"
+
+msgid "Rejected"
+msgstr "مرفوضة"
+
+msgid "This upload link has expired. Start a new batch."
+msgstr "انتهت صلاحية رابط الرفع. ابدأ دفعة جديدة."
+
+msgid "Photographs are not checked automatically."
+msgstr "لا تُفحص الصور آلياً."
+
+msgid ""
+"Nothing on this site looks for faces, vehicle plates or personal information"
+" in what you upload."
+msgstr ""
+"لا شيء في هذا الموقع يبحث عن الوجوه أو لوحات المركبات أو البيانات الشخصية "
+"فيما ترفعه."
+
+msgid "Confirm and continue"
+msgstr "أؤكّد وأتابع"
+
+msgid ""
+"Check each photograph before you upload it. Identifiable faces, vehicle "
+"plates and personal information must already be removed or obscured."
+msgstr ""
+"تحقّق من كل صورة قبل رفعها. يجب أن تكون الوجوه القابلة للتعرّف ولوحات "
+"المركبات والبيانات الشخصية قد أُزيلت أو أُخفيت مسبقاً."
+
+msgid "Tap to choose photographs"
+msgstr "اضغط لاختيار الصور"
+
+msgid "or drag them here. JPEG, PNG or WebP."
+msgstr "أو اسحبها إلى هنا. بصيغة JPEG أو PNG أو WebP."
+
+msgid "Choose photographs to upload"
+msgstr "اختر الصور المراد رفعها"
+
+msgid "Review and publish"
+msgstr "المراجعة والنشر"
+
+msgid "waiting"
+msgstr "بالانتظار"
+
+msgid "uploaded"
+msgstr "تم الرفع"
+
+msgid "failed"
+msgstr "فشل"
+
+msgid "network error - try again"
+msgstr "خطأ في الشبكة — أعد المحاولة"
+
+msgid "the batch is full"
+msgstr "الدفعة ممتلئة"
+
+msgid "%(done)s of %(max)s uploaded."
+msgstr "تم رفع %(done)s من %(max)s."
+
+msgid "Look at every photograph before you publish it."
+msgstr "انظر إلى كل صورة قبل نشرها."
+
+msgid ""
+"These have not been checked automatically for faces, vehicle plates or "
+"personal information. Click a photograph to see it full size."
+msgstr ""
+"لم تُفحص هذه الصور آلياً بحثاً عن وجوه أو لوحات مركبات أو بيانات شخصية. اضغط"
+" على صورة لعرضها بالحجم الكامل."
+
+msgid "Nothing in it can be changed or published."
+msgstr "لا يمكن تعديل أي شيء فيها أو نشره."
+
+msgid "Nothing in this batch yet."
+msgstr "لا شيء في هذه الدفعة بعد."
+
+msgid "Show this photograph full size"
+msgstr "عرض الصورة بالحجم الكامل"
+
+msgid "Simulated text, not a description of this photograph"
+msgstr "نص محاكى، وليس وصفاً لهذه الصورة"
+
+msgid "Select"
+msgstr "تحديد"
+
+msgid "Published to the gallery."
+msgstr "نُشرت في المعرض."
+
+msgid "Cannot be published yet:"
+msgstr "لا يمكن نشرها بعد:"
+
+msgid "Title (English)"
+msgstr "العنوان (بالإنجليزية)"
+
+msgid "Title (Arabic)"
+msgstr "العنوان (بالعربية)"
+
+msgid "Alt text (English)"
+msgstr "النص البديل (بالإنجليزية)"
+
+msgid "Alt text (Arabic)"
+msgstr "النص البديل (بالعربية)"
+
+msgid "Caption (English)"
+msgstr "التعليق (بالإنجليزية)"
+
+msgid "Caption (Arabic)"
+msgstr "التعليق (بالعربية)"
+
+msgid "What a blind visitor is told instead of the photograph."
+msgstr "ما يُقال للزائر الكفيف بدل الصورة."
+
+msgid "Optional."
+msgstr "اختياري."
+
+msgid "Category"
+msgstr "التصنيف"
+
+msgid "No category"
+msgstr "بدون تصنيف"
+
+msgid "Save changes"
+msgstr "حفظ التغييرات"
+
+msgid "Publish selected"
+msgstr "نشر المحدد"
+
+msgid "Publish all eligible"
+msgstr "نشر كل الصور المؤهّلة"
+
+msgid "Reject selected"
+msgstr "رفض المحدد"
+
+msgid "Retry failed"
+msgstr "إعادة محاولة الفاشلة"
+
+msgid "Remove selected"
+msgstr "إزالة المحدد"
+
+msgid "Close batch"
+msgstr "إغلاق الدفعة"
+
+msgid ""
+"You can edit and reject. Publishing needs the \"approve field photos\" "
+"permission."
+msgstr "يمكنك التعديل والرفض. النشر يحتاج صلاحية «اعتماد صور الموقع»."
+
+msgid "This puts photographs on the public website."
+msgstr "هذا يضع الصور على الموقع العام."
+
+msgid ""
+"They have not been checked automatically for faces, vehicle plates or "
+"personal information. Only continue if you have looked at each one."
+msgstr ""
+"لم تُفحص آلياً بحثاً عن وجوه أو لوحات مركبات أو بيانات شخصية. لا تتابع إلا "
+"إذا كنت قد نظرت إلى كل صورة."
+
+msgid "Will be published"
+msgstr "سيتم نشرها"
+
+msgid "Excluded, and why"
+msgstr "المستبعدة، والسبب"
+
+msgid "Cancel and go back"
+msgstr "إلغاء والعودة"
+
+msgid "Changes saved."
+msgstr "تم حفظ التغييرات."
+
+msgid "Batch closed."
+msgstr "أُغلقت الدفعة."
+
+msgid "No photographs were selected."
+msgstr "لم يتم اختيار أي صورة."
+
+msgid "None of the selected photographs can be published yet."
+msgstr "لا يمكن نشر أي من الصور المحددة بعد."
+
+msgid "Nothing was confirmed."
+msgstr "لم يتم تأكيد أي شيء."
+
+msgid "Tick the confirmation to continue."
+msgstr "ضع علامة على التأكيد للمتابعة."
+
+msgid "%(count)d photograph(s) published to the gallery."
+msgstr "تم نشر %(count)d صورة في المعرض."
+
+msgid "%(count)d photograph(s) rejected."
+msgstr "تم رفض %(count)d صورة."
+
+msgid "%(count)d photograph(s) removed from the batch."
+msgstr "تمت إزالة %(count)d صورة من الدفعة."
+
+msgid "%(count)d photograph(s) queued for another attempt."
+msgstr "تمت جدولة %(count)d صورة لمحاولة أخرى."
+
+msgid ""
+"%(count)d published photograph(s) were left alone; withdraw them in the "
+"Field gallery admin."
+msgstr "تُركت %(count)d صورة منشورة كما هي؛ اسحبها من إدارة معرض الموقع."
+
+msgid ""
+"%(total)s photograph(s): %(ready)s ready, %(pending)s being described, "
+"%(failed)s needing text, %(approved)s published, %(rejected)s rejected."
+msgstr ""
+"%(total)s صورة: %(ready)s جاهزة، %(pending)s قيد الوصف، %(failed)s تحتاج "
+"نصاً، %(approved)s منشورة، %(rejected)s مرفوضة."
+
+msgid "Privacy confirmed by %(who)s on %(when)s."
+msgstr "أكّد الخصوصية %(who)s بتاريخ %(when)s."
+
+msgid "Confirmed by %(who)s on %(when)s (notice %(version)s)."
+msgstr "أكّدها %(who)s بتاريخ %(when)s (الإشعار %(version)s)."
+
+msgid "Up to %(max)s photographs, %(mb)s MB each."
+msgstr "حتى %(max)s صورة، %(mb)s ميغابايت لكل صورة."
+
+msgid "suggested by %(source)s"
+msgstr "مقترح من %(source)s"
+
+msgid "<strong>%(counter)s</strong> photograph will be published."
+msgid_plural "<strong>%(counter)s</strong> photographs will be published."
+msgstr[0] "لن تُنشر أي صورة."
+msgstr[1] "ستُنشر صورة واحدة."
+msgstr[2] "ستُنشر صورتان."
+msgstr[3] "ستُنشر %(counter)s صور."
+msgstr[4] "ستُنشر %(counter)s صورة."
+msgstr[5] "ستُنشر %(counter)s صورة."
+
+msgid "<strong>%(counter)s</strong> is excluded."
+msgid_plural "<strong>%(counter)s</strong> are excluded."
+msgstr[0] "لا شيء مستبعد."
+msgstr[1] "صورة واحدة مستبعدة."
+msgstr[2] "صورتان مستبعدتان."
+msgstr[3] "%(counter)s صور مستبعدة."
+msgstr[4] "%(counter)s صورة مستبعدة."
+msgstr[5] "%(counter)s صورة مستبعدة."
+
+msgid "Yes, publish %(counter)s photograph"
+msgid_plural "Yes, publish %(counter)s photographs"
+msgstr[0] "لا شيء للنشر"
+msgstr[1] "نعم، انشر صورة واحدة"
+msgstr[2] "نعم، انشر صورتين"
+msgstr[3] "نعم، انشر %(counter)s صور"
+msgstr[4] "نعم، انشر %(counter)s صورة"
+msgstr[5] "نعم، انشر %(counter)s صورة"
+
+msgid "English title"
+msgstr "العنوان بالإنجليزية"
+
+msgid "Arabic title"
+msgstr "العنوان بالعربية"
+
+msgid "English alt text"
+msgstr "النص البديل بالإنجليزية"
+
+msgid "Arabic alt text"
+msgstr "النص البديل بالعربية"
+
+msgid "%(field)s is empty."
+msgstr "%(field)s فارغ."
+
+msgid "%(field)s is still the generated placeholder."
+msgstr "%(field)s ما زال النص المبدئي المولَّد."
+
+msgid ""
+"%(field)s is too short to be a description (%(length)s characters, at least "
+"%(minimum)s)."
+msgstr ""
+"%(field)s أقصر من أن يكون وصفاً (%(length)s حرفاً، والحد الأدنى "
+"%(minimum)s)."
+
+msgid "%(field)s contains no Arabic."
+msgstr "%(field)s لا يحتوي على نص عربي."
+
+msgid "Already published."
+msgstr "منشورة بالفعل."
+
+msgid "Rejected."
+msgstr "مرفوضة."
+
+msgid "Still being described."
+msgstr "ما زال وصفها جارياً."
+
+msgid "Description failed; the text has to be written by hand."
+msgstr "فشل الوصف؛ يجب كتابة النص يدوياً."
+
+msgid "The batch has no privacy confirmation."
+msgstr "لا يوجد تأكيد خصوصية لهذه الدفعة."
+
+msgid "The uploaded file is no longer in private storage."
+msgstr "لم يعد الملف المرفوع موجوداً في التخزين الخاص."
+
+msgid "This batch has been closed."
+msgstr "أُغلقت هذه الدفعة."
+
+msgid "This batch has been cancelled."
+msgstr "أُلغيت هذه الدفعة."
+
+msgid "This upload link belongs to another user."
+msgstr "رابط الرفع هذا يخصّ مستخدماً آخر."
+
+msgid "The privacy confirmation has not been given."
+msgstr "لم يُعطَ تأكيد الخصوصية."
+
+msgid "A batch holds at most %(max)s photographs."
+msgstr "تتسع الدفعة لـ %(max)s صورة كحد أقصى."
+
+msgid "This photograph is already in the batch."
+msgstr "هذه الصورة موجودة في الدفعة بالفعل."
+
+msgid ""
+"This photograph changed after it was reviewed; look at it again before "
+"publishing."
+msgstr "تغيّرت هذه الصورة بعد مراجعتها؛ انظر إليها مرة أخرى قبل النشر."
+
+msgid ""
+"This photograph has been published; withdraw it in the Field gallery admin "
+"instead."
+msgstr "نُشرت هذه الصورة؛ اسحبها من إدارة معرض الموقع بدلاً من ذلك."
