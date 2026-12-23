@@ -240,6 +240,11 @@ def update_metadata(user, *, batch_id: str, item_id: str, version: str = "", **f
             "opal_gallery_list_items again and re-apply your edit to the text as it is now."
         ) from None
 
+    # The edit may have been the last one the batch was waiting for. The review page does this
+    # after every save; a tool that did not would leave the batch reading "processing" with
+    # nothing left to process.
+    batch.refresh_status()
+
     return {"item": _item_summary(saved),
             "changed": touched,
             "remaining_problems": saved.metadata_problems(),
@@ -300,6 +305,7 @@ def bulk_update_metadata(user, *, batch_id: str, updates: list, **_) -> dict:
         results.append({**outcome, "status": "saved", "version": saved.fingerprint(),
                         "changed": touched, "remaining_problems": saved.metadata_problems()})
 
+    batch.refresh_status()
     return {"batch_id": str(batch.uuid), "requested": len(updates), "saved": saved_count,
             "failed": len(updates) - saved_count, "results": results,
             "homepage_slots": publication.homepage_slots(),

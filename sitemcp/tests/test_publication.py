@@ -1042,3 +1042,122 @@ class PublicationRecordAdminTests(PublicationTestCase):
         response = self.client.get(f"/admin/publication_records/inspect/{self.record.pk}/")
         self.assertEqual(response.status_code, 200)
         self.assertIn("browser", response.content.decode())
+
+
+@override_settings(**ON)
+class DescribingAPendingPhotographTests(PublicationTestCase):
+    """A photograph whose text is complete is described, whoever wrote it and whenever.
+
+    Found on the live site: a photograph uploaded from a conversation, with complete bilingual
+    text written through opal_gallery_update_metadata, stayed `pending` and could not be prepared
+    for publication -- "Still being described." -- because the only thing that moved a queued
+    item to ready was the scheduled job, and it had not run yet.
+
+    process_photo_batches already held the right rule: a queued item somebody has written is
+    marked ready rather than overwritten. The rule was simply in the wrong place.
+    """
+
+    def pending_item(self, **overrides):
+        """An item as an upload leaves it: queued, with nothing written."""
+        fields = {"status": PhotoBatchItem.PENDING, "title_en": "", "title_ar": "",
+                  "alt_en": "", "alt_ar": "", "caption_en": "", "caption_ar": "",
+                  "category": None, "metadata_source": ""}
+        fields.update(overrides)
+        return self.add_item(**fields)
+
+    def describe(self, item, **fields):
+        arguments = {"batch_id": str(self.batch.uuid), "item_id": str(item.uuid),
+                     "version": item.fingerprint()}
+        arguments.update(fields)
+        return self.structured("opal_gallery_update_metadata", arguments,
+                               access=self.publisher_access)
+
+    COMPLETE = {"title_en": "Air handling units in transit",
+                "title_ar": "وحدات مناولة هواء أثناء النقل",
+                "alt_en": "Boxed air conditioning units loaded in a transport vehicle.",
+                "alt_ar": "وحدات تكييف معبأة داخل مركبة نقل.",
+                "category": "installations"}
+
+    def test_complete_text_makes_a_pending_photograph_ready_at_once(self):
+        item = self.pending_item(colour=(31, 41, 59))
+        result = self.describe(item, **self.COMPLETE)
+        self.assertEqual(result["item"]["status"], PhotoBatchItem.READY)
+        item.refresh_from_db()
+        self.assertEqual(item.status, PhotoBatchItem.READY)
+        self.assertEqual(item.metadata_source, "manual")
+        self.assertEqual(item.publication_blockers(), [])
+
+    def test_it_can_then_be_prepared_for_publication_without_waiting_for_anything(self):
+        item = self.pending_item(colour=(61, 71, 89))
+        self.describe(item, **self.COMPLETE)
+        summary = self.prepare(item_ids=[item.uuid])
+        self.assertEqual(summary["included_count"], 1)
+        self.assertEqual(summary["excluded_count"], 0)
+
+    def test_incomplete_text_leaves_it_pending(self):
+        item = self.pending_item(colour=(91, 101, 119))
+        result = self.describe(item, title_en="Only an English title")
+        self.assertEqual(result["item"]["status"], PhotoBatchItem.PENDING)
+        self.assertIn("Arabic title is empty", " ".join(result["remaining_problems"]))
+
+    def test_filling_the_last_missing_field_is_what_moves_it(self):
+        item = self.pending_item(colour=(121, 131, 149))
+        self.describe(item, title_en=self.COMPLETE["title_en"],
+                      title_ar=self.COMPLETE["title_ar"], alt_en=self.COMPLETE["alt_en"])
+        item.refresh_from_db()
+        self.assertEqual(item.status, PhotoBatchItem.PENDING)
+        result = self.describe(item, alt_ar=self.COMPLETE["alt_ar"])
+        self.assertEqual(result["item"]["status"], PhotoBatchItem.READY)
+
+    def test_a_setting_alone_never_describes_a_photograph(self):
+        """Metadata that arrived with the item is not someone having described it. Ticking a box
+        must not turn a queued photograph into a publishable one."""
+        item = self.add_item(status=PhotoBatchItem.PENDING)      # arrives complete, unedited
+        self.assertIsNone(item.human_edited_at)
+        result = self.describe(item, featured=True)
+        self.assertEqual(result["item"]["status"], PhotoBatchItem.PENDING)
+        item.refresh_from_db()
+        self.assertEqual(item.status, PhotoBatchItem.PENDING)
+
+    def test_placeholder_text_never_counts_as_described(self):
+        item = self.pending_item(
+            colour=(151, 161, 179),
+            placeholder_values={"title_en": "Field photograph", "title_ar": "صورة ميدانية",
+                                "alt_en": "A field photograph awaiting description.",
+                                "alt_ar": "صورة ميدانية بانتظار الوصف."})
+        result = self.describe(
+            item, title_en="Field photograph", title_ar="صورة ميدانية",
+            alt_en="A field photograph awaiting description.",
+            alt_ar="صورة ميدانية بانتظار الوصف.")
+        self.assertEqual(result["item"]["status"], PhotoBatchItem.PENDING)
+        self.assertIn("placeholder", " ".join(result["remaining_problems"]))
+
+    def test_a_bulk_edit_describes_them_too(self):
+        items = [self.pending_item(colour=(10 + n * 29, 60, 90)) for n in range(3)]
+        result = self.structured("opal_gallery_bulk_update_metadata", {
+            "batch_id": str(self.batch.uuid),
+            "updates": [{"item_id": str(i.uuid), "version": i.fingerprint(), **self.COMPLETE}
+                        for i in items]}, access=self.publisher_access)
+        self.assertEqual(result["saved"], 3)
+        for item in items:
+            item.refresh_from_db()
+            self.assertEqual(item.status, PhotoBatchItem.READY)
+
+    def test_the_batch_stops_saying_it_is_still_processing(self):
+        item = self.pending_item(colour=(181, 191, 209))
+        self.batch.refresh_status()
+        self.assertEqual(self.batch.status, PhotoBatch.PROCESSING)
+        self.describe(item, **self.COMPLETE)
+        self.batch.refresh_from_db()
+        self.assertEqual(self.batch.status, PhotoBatch.REVIEW)
+
+    def test_the_scheduled_job_still_agrees_and_changes_nothing(self):
+        """The rule moved; it did not change. The job that used to be the only place it lived
+        must still reach the same answer, and must not undo the text."""
+        from django.core.management import call_command
+        item = self.pending_item(colour=(211, 221, 239))
+        self.describe(item, **self.COMPLETE)
+        call_command("process_photo_batches", verbosity=0)
+        item.refresh_from_db()
+        self.assertEqual(item.status, PhotoBatchItem.READY)
+        self.assertEqual(item.title_ar, self.COMPLETE["title_ar"])
