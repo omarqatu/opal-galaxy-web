@@ -29,7 +29,35 @@ def batch_urls():
         # The consent page lives in the admin so that granting access means being signed in as the
         # account whose permissions the token will carry.
         path("mcp/authorize/", oauth_views.authorize, name="sitemcp_oauth_authorize"),
+        path("mcp/connections/", views.connections, name="sitemcp_connections"),
     ]
+
+
+@hooks.register("register_permissions")
+def mcp_permissions():
+    """Put the revocation permission in the group editor.
+
+    Wagtail shows only permissions a hook registers, and nothing registers this one: AccessToken
+    has no viewset. Without this it would exist in the database and be ungrantable through the
+    admin, which is the same as not existing.
+    """
+    from django.contrib.auth.models import Permission
+    return Permission.objects.filter(content_type__app_label="sitemcp",
+                                     codename="revoke_mcp_tokens")
+
+
+@hooks.register("register_log_actions")
+def mcp_log_actions(actions):
+    actions.register_action("sitemcp.revoke_tokens", _("Revoke MCP connections"),
+                            _("Revoked MCP connections"))
+
+
+@hooks.register("register_admin_menu_item")
+def connections_menu_item():
+    item = MenuItem(_("MCP connections"), reverse("sitemcp_connections"),
+                    icon_name="link", order=163)
+    item.is_shown = lambda request: views.can_revoke_tokens(request.user)
+    return item
 
 
 @hooks.register("register_admin_menu_item")

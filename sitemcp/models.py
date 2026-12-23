@@ -24,7 +24,12 @@ from django.utils.translation import gettext as _
 from . import privacy
 # Django finds an app's models through this module, so the OAuth tables are imported here. They
 # live in oauth.py because they belong to the authorization server, not to the gallery workflow.
-from .oauth import AccessToken, AuthorizationCode, OAuthClient  # noqa: F401
+from .oauth import (AccessToken, AuthorizationCode, OAuthClient,  # noqa: F401
+                    _connect_deactivation_signal)
+
+# Deactivating an account cuts its MCP connections. Connected here, where Django has finished
+# loading this app's models, for the same reason core connects its image signal in models.py.
+_connect_deactivation_signal()
 
 #: How long an upload link stays usable. Short: it is a capability, not a page.
 UPLOAD_WINDOW = timezone.timedelta(hours=24)

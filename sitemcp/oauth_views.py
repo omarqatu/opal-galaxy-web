@@ -205,6 +205,11 @@ def authorize(request):
     })
 
 
+def _has_any_gallery_permission(user) -> bool:
+    from .views import can_approve, can_upload
+    return bool(can_upload(user) or can_approve(user))
+
+
 def _publication_offerable(user) -> bool:
     """Whether this consent page may offer the publication scope at all.
 
@@ -303,6 +308,15 @@ def _token_from_refresh(request):
         return _error("invalid_grant", "Unknown refresh token.")
     if existing.refresh_expires and timezone.now() >= existing.refresh_expires:
         return _error("invalid_grant", "The refresh token has expired.")
+    if not existing.user.is_active:
+        return _error("invalid_grant", "This account is not active.")
+    if not _has_any_gallery_permission(existing.user):
+        # Every tool checks the account's permissions on every call, so a token minted here for
+        # an account that has none would already be refused everywhere. Refusing to mint it is
+        # the honest version of the same answer, and it means a withdrawn permission ends the
+        # connection rather than leaving it alive and useless for another thirty days.
+        return _error("invalid_grant",
+                      "This account no longer has gallery permissions.")
 
     requested = request.POST.get("scope", "")
     # A refresh may narrow the scope but never widen it.
