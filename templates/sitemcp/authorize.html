@@ -40,6 +40,22 @@
          the audit record says so plainly.</p>
     </div>
     {% endif %}
+    {% if may_offer_unpublish %}
+    <div class="help-block help-warning">
+      <h2>Removing photographs from the gallery</h2>
+      <p>Separately from publishing, you may let this application take published photographs back
+         off the public gallery, after you have confirmed each removal in its conversation.
+         Ticking the publishing box above does <strong>not</strong> grant this.</p>
+      <p><label>
+        <input type="checkbox" name="grant_unpublish" value="yes">
+        Allow this application to unpublish photographs I confirm in its conversation
+        (<code>{{ unpublish_scope }}</code>)
+      </label></p>
+      <p>Unpublishing removes photographs from the gallery listings. It deletes nothing: the
+         images, their text and the publication records stay, and a photograph can be put back by
+         ticking <em>Approved for publication</em> in the Field gallery admin.</p>
+    </div>
+    {% endif %}
     <button type="submit" name="decision" value="allow" class="button button-primary">Allow</button>
     <button type="submit" name="decision" value="deny" class="button button-secondary">Decline</button>
   </form>

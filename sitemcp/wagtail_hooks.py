@@ -12,7 +12,7 @@ from wagtail.admin.menu import MenuItem
 from wagtail.admin.viewsets.model import ModelViewSet
 
 from . import oauth_views, views
-from .models import PublicationRecord
+from .models import PublicationRecord, UnpublicationRecord
 
 
 @hooks.register("register_admin_urls")
@@ -119,3 +119,56 @@ class PublicationRecordViewSet(ModelViewSet):
 @hooks.register("register_admin_viewset")
 def publication_record_viewset():
     return PublicationRecordViewSet("publication_records")
+
+
+class UnpublicationRecordFilterSet(WagtailFilterSet):
+    unpublished_at = django_filters.DateFromToRangeFilter(label="Unpublished",
+                                                          widget=DateRangePickerWidget)
+
+    class Meta:
+        model = UnpublicationRecord
+        fields = ["unpublished_at", "channel", "outcome"]
+
+
+class UnpublicationRecordViewSet(ModelViewSet):
+    """Who took a photograph off the public gallery, when, and through which connection.
+
+    Read-only for everyone, superusers included, for the same reason the publication records are:
+    a record that could be tidied up afterwards would not be a record. It sits beside them rather
+    than inside them -- "this was published on the 3rd" and "this came down on the 9th" are both
+    true, and a single table that overwrote the first with the second would lose the half of the
+    history that is usually the one being asked about.
+    """
+
+    model = UnpublicationRecord
+    icon = "history"
+    menu_label = "Unpublication records"
+    menu_order = 163
+    add_to_admin_menu = True
+    inspect_view_enabled = True
+    copy_view_enabled = False
+    form_fields = []
+    filterset_class = UnpublicationRecordFilterSet
+    list_display = ["unpublished_at", "photo_pk", "title_en", "unpublished_by_username",
+                    "channel", "outcome", "oauth_client_name"]
+    list_export = ["unpublished_at", "photo_pk", "image_id", "title_en", "title_ar",
+                   "category_slug", "unpublished_by_username", "channel", "outcome",
+                   "previous_approved_for_publication", "new_approved_for_publication",
+                   "previous_publication_settings", "was_featured", "was_on_homepage",
+                   "approval_mechanism", "independently_verified_approval", "oauth_client_id",
+                   "oauth_client_name", "unpublication_request_uuid", "prepared_fingerprint",
+                   "executed_fingerprint"]
+    export_filename = "opal-unpublication-records"
+    search_fields = ["title_en", "title_ar", "unpublished_by_username"]
+    search_backend_name = None
+    list_per_page = 50
+
+    @property
+    def permission_policy(self):
+        from core.wagtail_hooks import ReadOnlyPolicy
+        return ReadOnlyPolicy(self.model)
+
+
+@hooks.register("register_admin_viewset")
+def unpublication_record_viewset():
+    return UnpublicationRecordViewSet("unpublication_records")

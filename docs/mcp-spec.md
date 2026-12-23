@@ -60,11 +60,35 @@ behind it already had.
 | `gallery:read` | by default | See batches and photographs, and previews |
 | `gallery:write` | by default | Create batches, edit text and publication settings |
 | `gallery:publish` | **only by ticking a box on the consent page** | Prepare and execute a publication |
+| `gallery:unpublish` | **only by ticking a second box on the consent page** | Prepare and execute an unpublication |
 | `offline_access` | on request | Refresh tokens |
 
 `offline_access` is understood but deliberately not listed in the resource's `scopes_supported`,
 as the specification advises. `gallery:publish` **is** listed, because a client has to be able to
 discover it.
+
+### Why unpublishing is its own scope
+
+It would have been less work to let `gallery:publish` cover both. It would also have been a quiet
+widening of a consent that was already given. What somebody ticked said *"Allow this application
+to publish photographs I approve in its conversation"*; reading that, months later, as agreement
+that the same application may take photographs **off** the site is reading something into it that
+was never there. Nobody would have been asked, and nothing on screen would have changed.
+
+So `gallery:unpublish` is a separate scope, with its own tick box, its own sentence and its own
+feature flag. The consequence is deliberate and worth stating plainly: **every connector that
+exists today is incapable of unpublishing and stays that way.** A token holds the scope string it
+was granted, a refresh can narrow a token's scopes and never widen them, and no scope is ever
+added to a token after it is issued. Granting the capability means authorising afresh -- remove
+the connector in Claude or ChatGPT, add it again, and tick the second box. Nothing about the
+existing connector breaks in the meantime: it keeps uploading, describing and publishing exactly
+as before, and it will not even see the two tools it cannot call.
+
+The Django permission is **not** new. `core.approve_fieldphoto` is what guards
+`approved_for_publication` in the Wagtail admin, and unpublishing is that same field being
+cleared. An editor who cannot tick it must not be able to untick it through a different door, and
+a second permission meaning almost the same thing would be one more thing to get wrong when
+somebody is set up.
 
 `gallery:publish` is never part of a default grant. The authorization endpoint strips it from
 whatever a client asks for and puts it back only if the person ticks the publication box on the
@@ -76,7 +100,7 @@ remove the connector in Claude, add it again, and tick the box.
 
 ## The tools
 
-Twelve. Seven from phase 1, four from phase 2, and one experimental.
+Sixteen. Seven from phase 1, four from phase 2, four from phase 3, and one experimental.
 
 | Tool | Scope | Read-only | Flag |
 |---|---|---|---|
@@ -92,6 +116,10 @@ Twelve. Seven from phase 1, four from phase 2, and one experimental.
 | `opal_gallery_review` | `gallery:read` | yes | |
 | `opal_gallery_cancel_batch` | `gallery:write` | no | |
 | `opal_gallery_categories` | `gallery:read` | yes | |
+| `opal_gallery_list_published` | `gallery:read` | yes | |
+| `opal_gallery_get_published_preview` | `gallery:read` | yes | `OPAL_MCP_IMAGE_PREVIEW_ENABLED` |
+| `opal_gallery_prepare_unpublication` | `gallery:unpublish` | no | `OPAL_MCP_UNPUBLICATION_ENABLED` |
+| `opal_gallery_unpublish` | `gallery:unpublish` | no | `OPAL_MCP_UNPUBLICATION_ENABLED` |
 
 Read-only tools carry `readOnlyHint`. ChatGPT treats a tool **without** that hint as a write and
 asks the person before each call, which is the behaviour we want for the ones that are not.
@@ -101,8 +129,47 @@ because publishing adds and a photograph can be withdrawn in the admin; and `ide
 because a repeated call with the same request id replays the first outcome instead of publishing
 again.
 
+`opal_gallery_unpublish` carries `destructiveHint: true`: a visitor loses sight of something they
+could see. That is not the same as deletion -- nothing is deleted -- but "destructive" in the
+protocol's sense asks whether the effect subtracts, and this one does.
+
 `tools/list` shows a token only the tools its scopes could call, so a connector authorised before
-phase 2 sees the nine it has always seen.
+phase 2 sees the nine it has always seen, and one authorised before phase 3 sees everything except
+the two unpublication tools.
+
+### Phase 3: the published gallery
+
+The four phase-3 tools are a thin adapter over `sitemcp/unpublication.py`, where the rules live:
+the permission, the flag, the eligibility, the fingerprints and the locking are all enforced in
+service functions that take a user and plain Python arguments. The reason is forward-looking
+rather than tidy-minded: an authenticated REST API for a mobile application should be able to
+offer the same four operations by calling the same four functions, with the same rules, rather
+than reimplementing them beside a second set of tests. A test in
+`sitemcp/tests/test_unpublication.py` asserts the adapter adds no rules of its own.
+
+`opal_gallery_list_published` browses and searches what is on the gallery now: category, free text
+across both languages' titles, alt text and captions, one id, featured, home page, a publication
+date range, pagination (10 by default, 50 at most) and three sort orders. Every entry carries a
+stable `photo_id`, and the result says in as many words that a position in a list is not an id.
+
+`published_at` is **null** unless the site can establish it honestly. `FieldPhoto` has no
+publication timestamp: `created` is when the record was made and `updated` is when anything last
+changed, and neither is when the photograph went public. Where a `PublicationRecord` exists with
+no later unpublication, its `approved_at` is the answer. Where a photograph was unpublished and
+then re-ticked by hand in Wagtail -- which records no time -- the answer is null with
+`published_at_source: "republished_manually"`. Where there is no publication record at all, which
+is every photograph added straight through Wagtail or published before records were kept, it is
+null with `"no_publication_record"`. A date-range filter can only match photographs with a known
+time, and the result says how many were left out for that reason rather than quietly shortening
+the list.
+
+`opal_gallery_get_published_preview` re-uses the phase-2 preview machinery, reading the published
+image through Django's storage instead of a private path, so it works for photographs added by
+hand in Wagtail and for photographs whose upload batch was cleaned up years ago. It refuses
+anything not currently published. It is behind `OPAL_MCP_IMAGE_PREVIEW_ENABLED`, the same flag as
+the private preview: the photograph is already public, but sending it to an AI client is still
+external processing, and one switch for "may this server hand photographs to MCP clients" is
+easier to reason about than two.
 
 ### `opal_gallery_get_preview`
 
@@ -195,6 +262,54 @@ the person, ask plainly whether to publish, and call `opal_gallery_publish` only
 — and that praise, thanks, silence or a vague reply is not an answer to that question. This is
 guidance to a model and is not a control. The controls are the eight items above.
 
+### Unpublishing: the same shape, and one difference
+
+`opal_gallery_prepare_unpublication` takes an explicit list of `photo_id` values -- at most fifty,
+with no "everything" argument and no wildcard anywhere in its schema -- and returns a request id,
+a confirmation reference, a ten-minute expiry, what is included and what is excluded and why, how
+many of them are featured, how many are on the home page now, and what the home page will look
+like afterwards. `opal_gallery_unpublish` takes that id and the reference and nothing else. The
+request is bound to the user, to the OAuth client, and to each photograph's fingerprint: its text,
+its category, its display settings, its publication state and the identity of its image file. A
+publication request id is refused here, and an unpublication request id is refused by
+`opal_gallery_publish`; they are separate tables, so neither can be mistyped into working.
+
+The difference from publication is that **unpublication is all or nothing**. Publishing four
+photographs and reporting that a fifth failed is sensible, because each one is its own addition.
+Taking photographs down is one decision about one set: if any included photograph has moved since
+the summary somebody read, the whole request is refused, the request is cancelled so it cannot be
+retried, nothing on the website changes, and a fresh preparation is required. A photograph that is
+*already* unpublished is not such a change -- it is reported as `already_unpublished`, which is
+what makes repeating the whole operation safe.
+
+What execution does to a photograph is clear one field: `approved_for_publication` becomes false,
+under a row lock, in ascending primary-key order so overlapping removals queue rather than
+deadlock. The bilingual text, the category, `featured`, `show_on_homepage`, `home_order`,
+`sort_order`, the Wagtail image, its renditions, the original file and every `PublicationRecord`
+are untouched. A test asserts that the only columns that differ afterwards are
+`approved_for_publication` and `updated`.
+
+The home page is not re-selected by any of this. It shows the first eight approved photographs
+ticked for it, in home order, and that logic is unchanged -- so if a ninth was ticked and waiting,
+it moves up on its own when one of the eight comes down. Both the preparation summary and the
+result report that, because somebody confirming a removal should know whether the slot empties or
+refills.
+
+### What the audit table says about an unpublication
+
+`UnpublicationRecord`, its own table, written only by this path. It holds the photograph's id and
+image id, its English and Arabic titles and category, who unpublished it and when, the OAuth
+client id and name, `channel: mcp`, the request uuid, the publication state before and after, the
+display settings and home-page visibility beforehand, and the fingerprint both as prepared and as
+found at execution. `approval_mechanism` is `mcp_client_mediated_confirmation` and
+`independently_verified_approval` is false, for the same reason as publication: the server
+verified an identity, a scope, a permission and a prepared request, and it did not see a person.
+
+`PublicationRecord` is never edited or deleted by any of this. "Published on the 3rd" and "came
+down on the 9th" are both true, and a single table that overwrote the first with the second would
+lose the half of the history that is usually the one being asked about. Both screens are in the
+Wagtail admin, read-only to everyone including superusers, and both export.
+
 ## What a person does
 
 ```
@@ -264,16 +379,22 @@ SITE_BASE_URL=https://new.opal-galaxy.com   # the OAuth issuer; must be exact, n
 
 OPAL_MCP_IMAGE_PREVIEW_ENABLED=0            # let MCP clients see private photographs
 OPAL_MCP_PUBLICATION_ENABLED=0              # let MCP clients publish
-OPAL_MCP_PUBLICATION_REQUEST_MINUTES=10     # how long a prepared publication stays usable
+OPAL_MCP_PUBLICATION_REQUEST_MINUTES=10     # how long a prepared publication OR unpublication lasts
+OPAL_MCP_UNPUBLICATION_ENABLED=0            # let MCP clients take photographs off the gallery
 
 OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED=0        # experimental: accept a chat attachment (ChatGPT)
 OPAL_MCP_ATTACHMENT_HOSTS=                  # exact hosts a download URL may be on; empty = none
 ```
 
-Both flags default to **0**. Set them in Coolify under the application's **Environment Variables**
+All three flags default to **0**. Set them in Coolify under the application's **Environment Variables**
 and redeploy; they are read at request time, so no migration or data change is involved in turning
 either on or off. Turning `OPAL_MCP_PUBLICATION_ENABLED` back to 0 stops new publications at once
 and leaves published photographs, audit records and the browser workflow exactly as they are.
+`OPAL_MCP_UNPUBLICATION_ENABLED` behaves the same way and is independent of it: with it off,
+browsing and previewing the published gallery still work, publication is untouched, and only the
+two unpublication tools refuse -- naming the setting, so the refusal is diagnosable. With it on
+but nobody holding `gallery:unpublish`, nothing changes either, because the scope is still
+withheld until somebody ticks for it.
 
 `SITE_BASE_URL` is the issuer identifier **and** the base of the canonical resource
 `https://new.opal-galaxy.com/mcp`. It must match what clients reach, exactly, or discovery fails:
@@ -385,8 +506,17 @@ person authorises again. Full details in `docs/mcp-onboarding.md`.
 * External AI processing stays off until `OPAL_AI_EXTERNAL_PROCESSING` (background providers) or
   `OPAL_MCP_IMAGE_PREVIEW_ENABLED` (previews to MCP clients) is enabled, each of which needs
   Opal's approval.
-* Nothing published over MCP is recorded as independently verified human approval, because it
-  is not.
+* Nothing published or unpublished over MCP is recorded as independently verified human approval,
+  because it is not.
+* No tool deletes a photograph, an image, a rendition, an original file or a historical record.
+  Unpublishing clears one boolean, and `docs/mcp-unpublication-acceptance.md` says exactly what
+  that does and does not achieve.
+* Unpublishing removes photographs from the gallery listings. It does **not** revoke direct media
+  URLs: the files are not deleted and are not access-controlled, so anyone already holding a
+  rendition URL can keep fetching it for as long as the file exists. No code anywhere claims
+  otherwise.
+* No tool edits a published photograph's text or settings. Changing what is on the site is done in
+  the Wagtail admin.
 
 ---
 

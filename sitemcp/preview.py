@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import base64
 import io
+from pathlib import Path
 
 from django.conf import settings
 
@@ -59,8 +60,14 @@ def max_edge_for(size: str | None) -> int:
             f"Unknown preview size {size!r}. One of: {', '.join(sorted(SIZES))}.") from None
 
 
-def render(path, *, max_edge: int = DEFAULT_MAX_EDGE) -> dict:
-    """A JPEG preview of one stored photograph.
+def render(source, *, max_edge: int = DEFAULT_MAX_EDGE) -> dict:
+    """A JPEG preview of one photograph.
+
+    ``source`` is either a filesystem path -- a pending original in private storage -- or an open
+    binary file, which is how a *published* photograph arrives: it lives in Wagtail Images, under
+    MEDIA_ROOT, and is reached through Django's storage rather than by assembling a path. Both go
+    through the same re-encoding, so there is one answer to "what leaves this server", and a
+    published photograph is no more able to carry EXIF or GPS out than a pending one.
 
     Returns the base64 data, its media type, and the preview's own dimensions. Raises
     PreviewUnavailable if the file is not there; the caller turns that into a message that does
@@ -70,7 +77,7 @@ def render(path, *, max_edge: int = DEFAULT_MAX_EDGE) -> dict:
 
     max_edge = max(1, min(int(max_edge), MAX_EDGE))
     try:
-        with Image.open(path) as original:
+        with Image.open(source) as original:
             original.load()
             # Pixels only, into a blank image: the same reason storage.prepare does it. Stored
             # files are already clean, and this makes that independent of their staying clean.
@@ -78,7 +85,15 @@ def render(path, *, max_edge: int = DEFAULT_MAX_EDGE) -> dict:
             clean = Image.new("RGB", flat.size)
             clean.paste(flat)
     except (FileNotFoundError, IsADirectoryError):
-        raise PreviewUnavailable("The photograph is no longer in private storage.") from None
+        # Said differently for the two sources, because they fail for different reasons and a
+        # person reading the chat has to know which: a pending original is swept up by the
+        # scheduled cleanup, a published photograph's file is not and its absence is a fault.
+        raise PreviewUnavailable(
+            "The photograph is no longer in private storage." if isinstance(source, (str, Path))
+            else "The photograph's image file could not be found in storage.") from None
+    except ValueError:
+        # Django's storage raises this for a file reference with nothing behind it.
+        raise PreviewUnavailable("The photograph has no readable image file.") from None
     except (UnidentifiedImageError, OSError):
         raise PreviewUnavailable("The photograph could not be read.") from None
 

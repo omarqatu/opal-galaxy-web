@@ -189,11 +189,13 @@ class ToolListingTests(McpTestCase):
     def test_every_tool_is_listed_with_a_schema(self):
         listed = self.rpc("tools/list").json()["result"]["tools"]
         # A token is shown the tools its scopes could actually call. This one holds read and
-        # write, so it sees everything except the two publication tools.
+        # write, so it sees everything except the two publication and two unpublication tools.
         self.assertEqual({t["name"] for t in listed},
                          {"opal_gallery_create_batch", "opal_gallery_batch_status",
                           "opal_gallery_list_items", "opal_gallery_update_metadata",
                           "opal_gallery_bulk_update_metadata", "opal_gallery_get_preview",
+                          "opal_gallery_list_published",
+                          "opal_gallery_get_published_preview",
                           "opal_gallery_review", "opal_gallery_cancel_batch",
                           "opal_gallery_categories"})
         for tool in listed:
@@ -226,12 +228,24 @@ class ToolListingTests(McpTestCase):
         self.assertTrue(listed["opal_gallery_list_items"]["annotations"]["readOnlyHint"])
         self.assertFalse(listed["opal_gallery_create_batch"]["annotations"]["readOnlyHint"])
 
-    def test_there_is_no_tool_that_publishes(self):
+    def test_this_token_is_shown_no_tool_that_changes_the_public_website(self):
         """The design rests on this: a model must not be able to turn a sentence into a public
-        photograph of a customer's premises."""
-        names = [t["name"] for t in self.rpc("tools/list").json()["result"]["tools"]]
-        for forbidden in ("publish", "approve"):
-            self.assertFalse([n for n in names if forbidden in n], names)
+        photograph of a customer's premises, or into one disappearing from the site.
+
+        This used to be asserted by banning the substrings "publish" and "approve" from every
+        visible tool name. Phase 3 added opal_gallery_list_published, which reads the public
+        gallery and changes nothing, so that spelling would now fail on a tool it has no quarrel
+        with. Asserting the scope instead is both narrower and stronger: it is the scope, not the
+        name, that decides what a token may call, and a tool renamed tomorrow is still caught.
+        """
+        listed = self.rpc("tools/list").json()["result"]["tools"]
+        names = {t["name"] for t in listed}
+        for name in names:
+            self.assertIn(tools.BY_NAME[name]["scope"], ("gallery:read", "gallery:write"), name)
+        # Named as well as derived, so that a scope assigned wrongly cannot pass both checks.
+        for forbidden in ("opal_gallery_prepare_publication", "opal_gallery_publish",
+                          "opal_gallery_prepare_unpublication", "opal_gallery_unpublish"):
+            self.assertNotIn(forbidden, names)
 
     def test_an_unknown_tool_is_a_method_not_found(self):
         result = self.rpc("tools/call", {"name": "opal_gallery_publish_everything"}).json()
