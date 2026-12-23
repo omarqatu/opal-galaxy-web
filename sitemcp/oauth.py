@@ -44,9 +44,22 @@ AUTHORIZATION_CODE_LIFETIME = timezone.timedelta(minutes=5)
 SCOPES = {
     "gallery:read": "See your upload batches and their photographs",
     "gallery:write": "Create batches and edit photograph descriptions",
+    "gallery:publish": "Publish reviewed photographs to the public gallery",
     "offline_access": "Stay signed in",
 }
+
+#: What a client gets when it asks for nothing in particular. ``gallery:publish`` is deliberately
+#: **not** here. Publication is the one capability with a consequence a visitor can see, so it has
+#: to be asked for by name and consented to by name. Keeping it out of the default is also what
+#: stops every token issued before this phase from quietly becoming a publishing token: those rows
+#: hold the scope string they were granted, and no scope is ever added to a token after issue.
 DEFAULT_SCOPES = "gallery:read gallery:write"
+
+#: Every scope a client may request, default or not.
+REQUESTABLE_SCOPES = "gallery:read gallery:write gallery:publish"
+
+#: Named once, because several places have to withhold exactly this one.
+PUBLISH_SCOPE = "gallery:publish"
 
 
 def issuer() -> str:

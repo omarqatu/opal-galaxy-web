@@ -271,6 +271,16 @@ class PhotoBatchItem(models.Model):
                                  on_delete=models.SET_NULL, related_name="+")
     metadata_source = models.CharField(max_length=20, blank=True,
                                        help_text="Which provider suggested the metadata, if any")
+
+    # Proposed publication settings, named exactly as the FieldPhoto fields they feed. They are
+    # proposals in the same sense the text is: nothing reads them until someone publishes, and a
+    # photograph that is never published never has them applied anywhere. Both booleans default to
+    # false, so a photograph published without anyone saying otherwise is neither featured nor on
+    # the home page -- which is what the browser path has always done.
+    featured = models.BooleanField(default=False)
+    show_on_homepage = models.BooleanField(default=False)
+    home_order = models.PositiveIntegerField(default=0)
+    sort_order = models.IntegerField(null=True, blank=True)
     #: Exactly what a simulated provider wrote, field by field. A field still holding its
     #: placeholder has not been written by anyone, and placeholder text must never reach the
     #: website. Stored rather than recomputed so that changing the mock's wording later cannot
@@ -308,6 +318,12 @@ class PhotoBatchItem(models.Model):
     def metadata(self) -> dict:
         return {field: getattr(self, field) for field in
                 ("title_en", "title_ar", "alt_en", "alt_ar", "caption_en", "caption_ar")}
+
+    #: The proposed publication settings, named as the FieldPhoto fields they are copied onto.
+    PUBLICATION_SETTINGS = ("featured", "show_on_homepage", "home_order", "sort_order")
+
+    def publication_settings(self) -> dict:
+        return {field: getattr(self, field) for field in self.PUBLICATION_SETTINGS}
 
     # Captions are optional: a photograph can stand without one. A title and alt text in both
     # languages are not. Alt text is what a blind visitor gets instead of the photograph, and an
@@ -427,13 +443,15 @@ class PhotoBatchItem(models.Model):
                 "This photograph was changed by someone else since you read it.",
                 locked.fingerprint())
 
-        before = locked.metadata()
+        before_text, before_category = locked.metadata(), locked.category_id
         for name, value in changes.items():
             setattr(locked, name, value)
         if category is not _UNSET:
             locked.category = category
-        if locked.metadata() != before or (category is not _UNSET
-                                           and locked.category != before.get("category")):
+        # Only the text and the category count as "a person wrote this". Ticking "featured" is a
+        # publication decision, not a sentence, and treating it as one would stop a failed
+        # description ever being retried because somebody set a flag on it.
+        if locked.metadata() != before_text or locked.category_id != before_category:
             locked.mark_human_edited()
         if locked.status == cls.FAILED and not locked.metadata_problems():
             # Written by hand and complete: the explicit transition to ready. Nothing publishes
@@ -460,10 +478,24 @@ class PhotoBatchItem(models.Model):
         parts = [str(self.uuid), self.status, str(self.category_id or "")]
         parts += [(getattr(self, f) or "") for f in
                   ("title_en", "title_ar", "alt_en", "alt_ar", "caption_en", "caption_ar")]
+        # The proposed publication settings are part of what a reviewer saw, so changing one has
+        # to invalidate a prepared approval exactly as changing a sentence does. A photograph that
+        # was approved as "not on the home page" must not reach the home page because something
+        # ticked a box between the summary and the confirmation.
+        parts += [str(getattr(self, f)) for f in self.PUBLICATION_SETTINGS]
         return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:32]
 
+    def content_fingerprint(self) -> str:
+        """The identity of the *file*, as distinct from the text written about it.
+
+        A prepared publication is bound to both: ``fingerprint`` catches an edit, this catches the
+        bytes being swapped for other bytes.
+        """
+        return self.sha256
+
     @transaction.atomic
-    def publish(self, user, *, category=None, expect_fingerprint=None) -> "core.FieldPhoto":  # noqa: F821
+    def publish(self, user, *, category=None, expect_fingerprint=None,
+                expect_sha256=None, audit=None) -> "core.FieldPhoto":  # noqa: F821
         """Create the Wagtail Image and the FieldPhoto. The only path to publication.
 
         Idempotent: a second call returns the FieldPhoto the first one made rather than creating a
@@ -497,6 +529,17 @@ class PhotoBatchItem(models.Model):
             raise ValueError(_(
                 "This photograph changed after it was reviewed; look at it again before "
                 "publishing."))
+        if expect_sha256 is not None and locked.sha256 != expect_sha256:
+            # The text can be identical and the file different: the row was removed and a new
+            # upload took its place. Binding to the bytes as well is what makes "these exact
+            # photographs" mean the photographs and not merely the captions.
+            raise ValueError(_(
+                "The image file behind this photograph changed after it was reviewed."))
+
+        # Taken before anything is changed: the fingerprint that was reviewed and confirmed. By
+        # the time the record is written the status is "approved", which is part of the
+        # fingerprint, so reading it then would store a value nobody ever saw.
+        reviewed_fingerprint = locked.fingerprint()
 
         image = _wagtail_image_from(locked, open_item, field_gallery_collection, user)
 
@@ -507,10 +550,12 @@ class PhotoBatchItem(models.Model):
             setattr(photo, field, value)
         photo.category = category if category is not None else locked.category
         photo.approved_for_publication = True
-        # Deliberately not inherited from anywhere: a newly published photograph is never featured
-        # and never on the home page until someone says so.
-        photo.featured = False
-        photo.show_on_homepage = False
+        # Carried across from the item's *proposed* settings, which default to false. A photograph
+        # published without anyone saying otherwise is still neither featured nor on the home page;
+        # the difference from before is that somebody can now say otherwise, and whatever they said
+        # is part of the fingerprint they confirmed.
+        for field, value in locked.publication_settings().items():
+            setattr(photo, field, value)
         photo.save()
 
         locked.published_photo = photo
@@ -520,7 +565,9 @@ class PhotoBatchItem(models.Model):
         locked.save(update_fields=["published_photo", "status", "reviewed_at", "reviewed_by",
                                    "updated"])
 
-        PublicationRecord.record(locked, photo, user)
+        PublicationRecord.record(locked, photo, user,
+                                 audit={**(audit or {}),
+                                        "metadata_fingerprint": reviewed_fingerprint})
         self.refresh_from_db()
         return photo
 
@@ -587,6 +634,41 @@ class PublicationRecord(models.Model):
     metadata_source = models.CharField(max_length=20, blank=True)
     published_metadata = models.JSONField(default=dict)
 
+    # ------------------------------------------------------------ how it was published
+    BROWSER = "browser"
+    MCP = "mcp"
+    CHANNELS = [(BROWSER, "Browser review page"), (MCP, "MCP tool")]
+
+    #: Which route published it. The browser confirmation screen and an MCP tool call are not the
+    #: same kind of evidence, and a record that cannot tell them apart cannot answer the only
+    #: question anyone will ever ask of it.
+    channel = models.CharField(max_length=10, choices=CHANNELS, default=BROWSER)
+    #: The OAuth client id for an MCP publication; empty for the browser.
+    oauth_client_id = models.CharField(max_length=64, blank=True)
+    oauth_client_name = models.CharField(max_length=120, blank=True)
+    #: The prepared request this publication was executed from, if any.
+    publication_request_uuid = models.UUIDField(null=True, blank=True, db_index=True)
+
+    #: The FieldPhoto's primary key, copied rather than only referenced, so the record still names
+    #: what it published after the photograph itself is deleted and ``photo`` goes null.
+    photo_pk = models.PositiveIntegerField(null=True, blank=True)
+    #: The fingerprint of the text and settings that were confirmed. ``sha256`` is the image's.
+    metadata_fingerprint = models.CharField(max_length=64, blank=True)
+    #: featured / show_on_homepage / home_order / sort_order as applied.
+    publication_settings = models.JSONField(default=dict, blank=True)
+
+    #: What the server actually observed, in its own words. Never "the user confirmed": the server
+    #: did not see a user, it saw a tool call.
+    approval_mechanism = models.CharField(max_length=60, blank=True)
+    #: False for every MCP publication in this phase. A tool call carrying a request id is a
+    #: model-generated invocation mediated by a client; it is not an attestation the server can
+    #: verify, and recording it as one would make this table lie.
+    independently_verified_approval = models.BooleanField(default=False)
+
+    PUBLISHED = "published"
+    OUTCOMES = [(PUBLISHED, "Published")]
+    outcome = models.CharField(max_length=20, choices=OUTCOMES, default=PUBLISHED)
+
     class Meta:
         ordering = ["-approved_at", "-pk"]
         verbose_name = "Publication record"
@@ -596,11 +678,17 @@ class PublicationRecord(models.Model):
         return f"{self.original_name} published {self.approved_at:%Y-%m-%d}"
 
     @classmethod
-    def record(cls, item: PhotoBatchItem, photo, user) -> "PublicationRecord":
+    def record(cls, item: PhotoBatchItem, photo, user, *, audit=None) -> "PublicationRecord":
+        """Write the permanent record. ``audit`` carries whatever the caller knows about the route.
+
+        The browser passes nothing and gets the honest defaults; the MCP path passes the client,
+        the request and the mechanism it actually used.
+        """
+        audit = audit or {}
         batch = item.batch
         confirmer = batch.privacy_confirmed_by
         return cls.objects.create(
-            photo=photo,
+            photo=photo, photo_pk=photo.pk if photo else None,
             batch_uuid=batch.uuid, item_uuid=item.uuid, batch_title=batch.title,
             original_name=item.original_name, sha256=item.sha256,
             approved_by=user if getattr(user, "pk", None) else None,
@@ -610,4 +698,82 @@ class PublicationRecord(models.Model):
             privacy_confirmed_by_username=getattr(confirmer, "username", "") or "",
             metadata_source=item.metadata_source,
             published_metadata={**item.metadata(),
-                                "category": item.category.slug if item.category else ""})
+                                "category": item.category.slug if item.category else ""},
+            metadata_fingerprint=audit.get("metadata_fingerprint") or item.fingerprint(),
+            publication_settings=item.publication_settings(),
+            channel=audit.get("channel", cls.BROWSER),
+            oauth_client_id=audit.get("oauth_client_id", "") or "",
+            oauth_client_name=audit.get("oauth_client_name", "") or "",
+            publication_request_uuid=audit.get("publication_request_uuid"),
+            approval_mechanism=audit.get(
+                "approval_mechanism", "browser_confirmation_page_signed_in"),
+            independently_verified_approval=bool(
+                audit.get("independently_verified_approval",
+                          audit.get("channel", cls.BROWSER) == cls.BROWSER)),
+        )
+
+
+class PublicationRequest(models.Model):
+    """A prepared, short-lived, single-use intention to publish an exact set of photographs.
+
+    It exists so that ``opal_gallery_publish`` can take one opaque id and nothing else. A tool that
+    took a list of photographs and an ``approved=true`` flag would be a tool where the argument
+    doing the authorising is written by the same model that chose the photographs; binding the two
+    calls together means the second one cannot name anything the first one did not already list and
+    a person did not already see summarised.
+
+    Everything it binds to is copied in, not referenced: the item ids, the hash of each file, the
+    fingerprint of each photograph's text and settings, and the privacy notice version in force.
+    If any of those has moved by the time publish is called, the affected photograph is refused.
+    """
+
+    PENDING = "pending"
+    CONSUMED = "consumed"
+    CANCELLED = "cancelled"
+    STATES = [(s, s) for s in (PENDING, CONSUMED, CANCELLED)]
+
+    uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="publication_requests")
+    batch = models.ForeignKey(PhotoBatch, on_delete=models.CASCADE,
+                              related_name="publication_requests")
+    oauth_client = models.ForeignKey("sitemcp.OAuthClient", null=True, blank=True,
+                                     on_delete=models.SET_NULL, related_name="+")
+
+    state = models.CharField(max_length=12, choices=STATES, default=PENDING)
+    created = models.DateTimeField(default=timezone.now, editable=False)
+    expires = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True, editable=False)
+
+    #: One entry per included photograph: item_id, sha256, fingerprint, metadata, settings.
+    included = models.JSONField(default=list)
+    #: One entry per photograph that was asked for and left out, with its reasons.
+    excluded = models.JSONField(default=list)
+    privacy_notice_version = models.CharField(max_length=32, blank=True)
+    #: The outcome of the single execution, stored so a retry replays it instead of republishing.
+    result = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["-created", "-pk"]
+        verbose_name = "Publication request"
+        verbose_name_plural = "Publication requests"
+
+    def __str__(self):
+        return f"Publication request {self.uuid} ({self.state})"
+
+    @property
+    def expired(self) -> bool:
+        return timezone.now() >= self.expires
+
+    @property
+    def item_uuids(self) -> list[str]:
+        return [entry["item_id"] for entry in self.included]
+
+    def usable(self) -> tuple[bool, str]:
+        if self.state == self.CONSUMED:
+            return False, _("This publication request has already been used.")
+        if self.state == self.CANCELLED:
+            return False, _("This publication request was cancelled.")
+        if self.expired:
+            return False, _("This publication request has expired. Prepare a new one.")
+        return True, ""

@@ -14,14 +14,32 @@
   <h2>Using this account's permissions</h2>
   <ul>{% for line in can_use %}<li>{{ line }}</li>{% endfor %}</ul>
 
+  {% if not may_offer_publish %}
   <div class="help-block help-info">
     <p>It cannot publish anything. Photographs reach the website only when you approve them
        yourself on the review page, signed in here.</p>
   </div>
+  {% endif %}
 
   <p class="help-block">Connecting to: {{ resource }}</p>
 
   <form method="post" action="?{{ query }}">{% csrf_token %}
+    {% if may_offer_publish %}
+    <div class="help-block help-warning">
+      <h2>Publishing</h2>
+      <p>You may also let this application publish photographs to the public gallery, after you
+         have approved them in its conversation. Leave this unticked and it cannot: photographs
+         then reach the website only when you approve them yourself on the review page.</p>
+      <p><label>
+        <input type="checkbox" name="grant_publish" value="yes">
+        Allow this application to publish photographs I approve in its conversation
+        (<code>{{ publish_scope }}</code>)
+      </label></p>
+      <p>The website checks your identity, this permission and the photographs you prepared. It
+         cannot itself verify that you agreed: your confirmation happens in the application, and
+         the audit record says so plainly.</p>
+    </div>
+    {% endif %}
     <button type="submit" name="decision" value="allow" class="button button-primary">Allow</button>
     <button type="submit" name="decision" value="deny" class="button button-secondary">Decline</button>
   </form>

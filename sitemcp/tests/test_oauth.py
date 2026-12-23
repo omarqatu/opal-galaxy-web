@@ -501,3 +501,102 @@ class IssuerConfigurationTests(TestCase):
         self.assertIsNotNone(oauth.authenticate(f"Bearer {access}")[0])
         with override_settings(SITE_BASE_URL="https://somewhere-else.example.com"):
             self.assertIsNone(oauth.authenticate(f"Bearer {access}")[0])
+
+
+@override_settings(SITE_BASE_URL=BASE, ALLOWED_HOSTS=["*"])
+class PublicationScopeTests(BatchTestCase):
+    """gallery:publish is the one scope nothing hands out by itself.
+
+    Phase 2 added a capability with a public consequence, and the rule the spec sets for it is
+    that no token issued before it existed may quietly acquire it. Scopes are stored per token and
+    nothing adds to a token after issue, so the whole of that rule reduces to: the authorization
+    endpoint must not put gallery:publish into a grant unless the person ticked the box asking for
+    it, on a page that only offers the box when the account could actually use it.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.redirect_uri = "https://claude.ai/api/mcp/auth_callback"
+        self.oauth_client, _ = OAuthClient.register(
+            name="Claude", redirect_uris=[self.redirect_uri], public=True,
+            scope=oauth.REQUESTABLE_SCOPES)
+        self.verifier, self.challenge = verifier_and_challenge()
+
+    def query(self, **overrides):
+        values = {"response_type": "code", "client_id": self.oauth_client.client_id,
+                  "redirect_uri": self.redirect_uri, "code_challenge": self.challenge,
+                  "code_challenge_method": "S256", "state": "xyz",
+                  "resource": f"{BASE}/mcp", "scope": oauth.REQUESTABLE_SCOPES}
+        values.update(overrides)
+        return reverse("sitemcp_oauth_authorize") + "?" + urlencode(values)
+
+    def granted_scope(self, user, data, **overrides):
+        self.client.force_login(user)
+        response = self.client.post(self.query(**overrides), data)
+        self.assertEqual(response.status_code, 302, response.content)
+        code = parse_qs(urlparse(response["Location"]).query)["code"][0]
+        return AuthorizationCode.objects.get(code_hash=oauth.hash_token(code)).scope
+
+    def test_the_scope_is_advertised(self):
+        body = self.client.get("/.well-known/oauth-protected-resource").json()
+        self.assertIn("gallery:publish", body["scopes_supported"])
+
+    def test_it_is_not_in_the_default_scopes(self):
+        self.assertNotIn("gallery:publish", oauth.DEFAULT_SCOPES)
+        client, _secret = OAuthClient.register(name="Anything",
+                                               redirect_uris=[self.redirect_uri])
+        self.assertNotIn("gallery:publish", client.scope)
+
+    def test_a_client_registering_for_it_still_has_to_be_granted_it(self):
+        response = self.client.post(
+            "/mcp/register/",
+            data=json.dumps({"client_name": "Claude", "redirect_uris": [self.redirect_uri],
+                             "scope": oauth.REQUESTABLE_SCOPES}),
+            content_type="application/json")
+        self.assertEqual(response.status_code, 201)
+        self.assertIn("gallery:publish", response.json()["scope"])
+
+    @override_settings(OPAL_MCP_PUBLICATION_ENABLED=True)
+    def test_asking_for_it_without_ticking_the_box_does_not_grant_it(self):
+        scope = self.granted_scope(self.approver, {"decision": "allow"})
+        self.assertIn("gallery:read", scope)
+        self.assertNotIn("gallery:publish", scope)
+
+    @override_settings(OPAL_MCP_PUBLICATION_ENABLED=True)
+    def test_ticking_the_box_grants_it(self):
+        scope = self.granted_scope(self.approver,
+                                   {"decision": "allow", "grant_publish": "yes"})
+        self.assertIn("gallery:publish", scope)
+
+    @override_settings(OPAL_MCP_PUBLICATION_ENABLED=True)
+    def test_an_account_without_the_wagtail_permission_is_not_offered_the_box(self):
+        self.client.force_login(self.uploader)
+        page = self.client.get(self.query())
+        self.assertNotContains(page, 'name="grant_publish"')
+        scope = self.granted_scope(self.uploader,
+                                   {"decision": "allow", "grant_publish": "yes"})
+        self.assertNotIn("gallery:publish", scope)
+
+    @override_settings(OPAL_MCP_PUBLICATION_ENABLED=False)
+    def test_with_publication_switched_off_the_box_is_not_offered_or_honoured(self):
+        self.client.force_login(self.approver)
+        page = self.client.get(self.query())
+        self.assertNotContains(page, 'name="grant_publish"')
+        self.assertContains(page, "It cannot publish anything")
+        scope = self.granted_scope(self.approver,
+                                   {"decision": "allow", "grant_publish": "yes"})
+        self.assertNotIn("gallery:publish", scope)
+
+    @override_settings(OPAL_MCP_PUBLICATION_ENABLED=True)
+    def test_a_refresh_cannot_widen_a_token_into_a_publishing_one(self):
+        """The only way to a publishing token is a fresh authorization with the box ticked."""
+        token, _access, refresh = AccessToken.issue(
+            client=self.oauth_client, user=self.approver,
+            scope="gallery:read gallery:write", audience=f"{BASE}/mcp")
+        response = self.client.post("/mcp/token/", {
+            "grant_type": "refresh_token", "refresh_token": refresh,
+            "client_id": self.oauth_client.client_id, "scope": oauth.REQUESTABLE_SCOPES})
+        self.assertEqual(response.status_code, 200, response.content)
+        self.assertNotIn("gallery:publish", response.json()["scope"])
+        token.refresh_from_db()
+        self.assertNotIn("gallery:publish", token.scope)

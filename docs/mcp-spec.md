@@ -4,7 +4,13 @@ A remote MCP server built into the Wagtail site. It lets someone ask Claude or C
 photograph upload for the field gallery, then hands them a link to do the parts that need a person:
 confirming the privacy notice, and approving what gets published.
 
-Endpoint: `https://new.opal-galaxy.com/mcp` (staging).
+Endpoint: `https://new.opal-galaxy.com/mcp`.
+
+**Phase 2** added two capabilities the first design deliberately withheld: a client can *look at* a
+private photograph, and a client can *publish* one. Both are off by default, each behind its own
+environment flag, and the browser review page keeps working regardless of either. Phase 1's
+sentence "there is no tool that publishes" was a product decision, not a security property; the
+product decision changed, so the safeguards were built rather than the wording loosened.
 
 ## What it is, in one paragraph
 
@@ -47,33 +53,135 @@ behind it already had.
 * Tokens are stored hashed, so a leaked database row is not a working credential.
 * There are **no permanent shared access tokens**.
 
-Scopes: `gallery:read`, `gallery:write`. `offline_access` is understood but deliberately not listed
-in the resource's `scopes_supported`, as the specification advises.
+### Scopes
+
+| Scope | Granted | What it allows |
+|---|---|---|
+| `gallery:read` | by default | See batches and photographs, and previews |
+| `gallery:write` | by default | Create batches, edit text and publication settings |
+| `gallery:publish` | **only by ticking a box on the consent page** | Prepare and execute a publication |
+| `offline_access` | on request | Refresh tokens |
+
+`offline_access` is understood but deliberately not listed in the resource's `scopes_supported`,
+as the specification advises. `gallery:publish` **is** listed, because a client has to be able to
+discover it.
+
+`gallery:publish` is never part of a default grant. The authorization endpoint strips it from
+whatever a client asks for and puts it back only if the person ticks the publication box on the
+consent page — a box that appears only when `OPAL_MCP_PUBLICATION_ENABLED` is on **and** the
+signed-in account holds `core.approve_fieldphoto`. A refresh can narrow a token's scope and never
+widen it, and no scope is ever added to a token after it is issued, so **every token issued before
+phase 2 is incapable of publishing and stays that way**. Granting it means a fresh authorization:
+remove the connector in Claude, add it again, and tick the box.
 
 ## The tools
 
-Seven. Six were proposed; `opal_gallery_categories` was added because the metadata rules forbid
-inventing a category and a client cannot choose from a list it has never seen.
+Eleven. Seven from phase 1, four from phase 2.
 
-| Tool | Scope | Read-only |
-|---|---|---|
-| `opal_gallery_create_batch` | `gallery:write` | no |
-| `opal_gallery_batch_status` | `gallery:read` | yes |
-| `opal_gallery_list_items` | `gallery:read` | yes |
-| `opal_gallery_update_metadata` | `gallery:write` | no |
-| `opal_gallery_review` | `gallery:read` | yes |
-| `opal_gallery_cancel_batch` | `gallery:write` | no |
-| `opal_gallery_categories` | `gallery:read` | yes |
+| Tool | Scope | Read-only | Flag |
+|---|---|---|---|
+| `opal_gallery_create_batch` | `gallery:write` | no | |
+| `opal_gallery_batch_status` | `gallery:read` | yes | |
+| `opal_gallery_list_items` | `gallery:read` | yes | |
+| `opal_gallery_update_metadata` | `gallery:write` | no | |
+| `opal_gallery_bulk_update_metadata` | `gallery:write` | no | |
+| `opal_gallery_get_preview` | `gallery:read` | yes | `OPAL_MCP_IMAGE_PREVIEW_ENABLED` |
+| `opal_gallery_prepare_publication` | `gallery:publish` | no | `OPAL_MCP_PUBLICATION_ENABLED` |
+| `opal_gallery_publish` | `gallery:publish` | no | `OPAL_MCP_PUBLICATION_ENABLED` |
+| `opal_gallery_review` | `gallery:read` | yes | |
+| `opal_gallery_cancel_batch` | `gallery:write` | no | |
+| `opal_gallery_categories` | `gallery:read` | yes | |
 
 Read-only tools carry `readOnlyHint`. ChatGPT treats a tool **without** that hint as a write and
-asks the person before each call, which is the behaviour we want for the four that are not.
+asks the person before each call, which is the behaviour we want for the ones that are not.
+`opal_gallery_publish` carries `readOnlyHint: false` and `openWorldHint: true`, because its effect
+is on the public website rather than on this server's own bookkeeping; `destructiveHint: false`,
+because publishing adds and a photograph can be withdrawn in the admin; and `idempotentHint: true`,
+because a repeated call with the same request id replays the first outcome instead of publishing
+again.
 
-**There is no publishing tool, and that is the point.** `opal_gallery_review` returns a link to the
-review page; publication happens there, signed in, behind `core.approve_fieldphoto`. A tool that
-published would let a model turn a sentence into a public photograph of a customer's premises, and
-no amount of careful prompt wording makes that safe. A test asserts that no sequence of tool calls
-publishes anything, and that no tool takes `approved_for_publication`, `featured` or
-`show_on_homepage`.
+`tools/list` shows a token only the tools its scopes could call, so a connector authorised before
+phase 2 sees the nine it has always seen.
+
+### `opal_gallery_get_preview`
+
+A downscaled, re-encoded JPEG of one photograph waiting in a private batch, returned as MCP image
+content so the assistant can write the text itself without a Gemini call. Gemini stays available
+as an optional background provider and is unaffected.
+
+* Longest edge 1280 px by default (`small` 512, `medium` 896, `large` 1280). Nothing else is
+  offered, so no caller can ask for the original back by naming a big enough number.
+* Rebuilt from the pixels into a blank image, so EXIF, GPS, maker notes and colour profiles have
+  no route through it even if a stored file somehow carried them.
+* Quality steps down until the encoded preview is under 1.2 MB.
+* No URL, no cache, no temporary file. The bytes go back in the JSON-RPC response and nowhere else,
+  and are never logged.
+* **Gated.** Handing an unpublished photograph of a customer's premises to an MCP client is
+  external processing by any honest reading, whichever client it is. It has its own flag rather
+  than sharing `OPAL_AI_EXTERNAL_PROCESSING`, because Opal may want one and not the other.
+
+### Publishing: two tools, on purpose
+
+`opal_gallery_prepare_publication` validates a selection against the existing eligibility service,
+writes down exactly what it includes, and publishes nothing. `opal_gallery_publish` takes that one
+request id and a confirmation reference, and can name nothing the preparation did not already list.
+
+A single tool taking a list of photographs and an `approved: true` flag would be a tool where the
+argument doing the authorising is written by the same model that chose the photographs. **A
+standalone `approved=true` can never publish anything here, because `opal_gallery_publish` has no
+argument that could say what to publish.**
+
+A prepared request is bound to, and refused if any of these has moved:
+
+* the exact item ids;
+* each file's SHA-256, so swapping the bytes behind identical text is caught;
+* each photograph's fingerprint — status, category, all six text fields, and all four publication
+  settings;
+* the batch's privacy notice version.
+
+It lives ten minutes (`OPAL_MCP_PUBLICATION_REQUEST_MINUTES`), is claimed under a row lock so two
+simultaneous calls cannot both win, is single use, and a retry replays the stored outcome rather
+than republishing. Partial failure is reported per photograph; the ones that succeeded are not
+re-published by a later retry.
+
+What the server enforces for itself, every time:
+
+1. a valid OAuth identity and an unexpired, audience-bound token;
+2. the `gallery:publish` scope;
+3. `core.approve_fieldphoto` on the account — **re-checked at publish, not only at prepare**, so a
+   permission withdrawn in between stops the publication;
+4. `OPAL_MCP_PUBLICATION_ENABLED`;
+5. the request belongs to the calling user, is unexpired and unused;
+6. every binding above still matches;
+7. the batch's privacy acknowledgement exists;
+8. the existing publication eligibility rules: READY only, both languages complete, real Arabic in
+   the Arabic fields, no unchanged placeholder, the file still in private storage, not already
+   published, and not an identical file published from another batch.
+
+### What the server can and cannot attest to
+
+**Enforced by this server:** everything in the list above.
+
+**Not enforced by this server, and depending entirely on the client and the assistant:** that a
+person was asked, understood the summary, and said yes. The server receives a tool invocation
+generated by a model. It does not receive a person.
+
+So the audit record says `approval_mechanism = mcp_client_mediated_confirmation` and
+`independently_verified_approval = false` for every MCP publication, and the publish response
+repeats it in words. Browser publications record
+`approval_mechanism = browser_confirmation_page_signed_in` and `true`, because a signed-in person
+clicking Publish on a confirmation screen is the strongest evidence this system collects.
+
+Where a client supports per-call approval — Claude asks before each write tool unless the person
+has chosen otherwise for that tool — that is the confirmation in practice. It is the client's
+behaviour, not ours. OTP, passkeys and MCP Apps were deferred to a later phase.
+
+### Publishing: what the assistant is asked to do
+
+The tool descriptions and the server instructions tell it to read the preparation summary back to
+the person, ask plainly whether to publish, and call `opal_gallery_publish` only after a clear yes
+— and that praise, thanks, silence or a vague reply is not an answer to that question. This is
+guidance to a model and is not a control. The controls are the eight items above.
 
 ## What a person does
 
@@ -141,7 +249,16 @@ registration should use DCR rather than a hand-registered client.
 
 ```bash
 SITE_BASE_URL=https://new.opal-galaxy.com   # the OAuth issuer; must be exact, no trailing slash
+
+OPAL_MCP_IMAGE_PREVIEW_ENABLED=0            # let MCP clients see private photographs
+OPAL_MCP_PUBLICATION_ENABLED=0              # let MCP clients publish
+OPAL_MCP_PUBLICATION_REQUEST_MINUTES=10     # how long a prepared publication stays usable
 ```
+
+Both flags default to **0**. Set them in Coolify under the application's **Environment Variables**
+and redeploy; they are read at request time, so no migration or data change is involved in turning
+either on or off. Turning `OPAL_MCP_PUBLICATION_ENABLED` back to 0 stops new publications at once
+and leaves published photographs, audit records and the browser workflow exactly as they are.
 
 `SITE_BASE_URL` is the issuer identifier **and** the base of the canonical resource
 `https://new.opal-galaxy.com/mcp`. It must match what clients reach, exactly, or discovery fails:
@@ -175,15 +292,36 @@ must return **401** with a `WWW-Authenticate` header naming the metadata documen
 connector in Claude and confirm that the consent page appears and that `opal_gallery_categories`
 returns the real categories.
 
+## Wagtail group permissions
+
+Nothing is granted automatically. These are the groups to create in **Settings → Groups**, each
+with the Wagtail **Images: Add** permission on the *Field gallery* collection and
+`wagtailadmin.access_admin`:
+
+| Group | Django permissions | Can do |
+|---|---|---|
+| Gallery contributor | `core.add_fieldphoto` | Create batches, upload, edit text and settings, prepare nothing |
+| Gallery editor | `core.add_fieldphoto`, `core.change_fieldphoto` | The above, plus editing published photographs in the admin |
+| Gallery publisher | the above plus `core.approve_fieldphoto` | Publish, in the browser and — with the scope ticked — over MCP |
+
+An account with contributor or editor permissions can upload and prepare text and never gains the
+ability to publish, whatever scope its token carries: both the scope and the Wagtail permission are
+required, and the permission is checked again at the moment of publication.
+
 ## Deliberate limits
 
-* No tool publishes anything.
+* Publication over MCP is off unless Opal turns it on, and needs a scope no existing token has.
 * No tool creates a gallery category.
+* No tool ticks the privacy acknowledgement, and no assistant may claim it on a person's behalf.
+* No tool returns an original file, and no preview gets a URL.
 * No tool reads or writes anything outside the gallery.
 * Nothing inspects photographs for faces, vehicle plates or personal information, and no text
   anywhere claims it does.
-* External AI processing stays off until `OPAL_AI_EXTERNAL_PROCESSING` is enabled, which needs
-  Opal's written approval.
+* External AI processing stays off until `OPAL_AI_EXTERNAL_PROCESSING` (background providers) or
+  `OPAL_MCP_IMAGE_PREVIEW_ENABLED` (previews to MCP clients) is enabled, each of which needs
+  Opal's approval.
+* Nothing published over MCP is recorded as independently verified human approval, because it
+  is not.
 
 ---
 

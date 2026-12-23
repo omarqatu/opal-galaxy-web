@@ -188,7 +188,14 @@ class ScopeTests(McpTestCase):
 class ToolListingTests(McpTestCase):
     def test_every_tool_is_listed_with_a_schema(self):
         listed = self.rpc("tools/list").json()["result"]["tools"]
-        self.assertEqual(len(listed), 7)
+        # A token is shown the tools its scopes could actually call. This one holds read and
+        # write, so it sees everything except the two publication tools.
+        self.assertEqual({t["name"] for t in listed},
+                         {"opal_gallery_create_batch", "opal_gallery_batch_status",
+                          "opal_gallery_list_items", "opal_gallery_update_metadata",
+                          "opal_gallery_bulk_update_metadata", "opal_gallery_get_preview",
+                          "opal_gallery_review", "opal_gallery_cancel_batch",
+                          "opal_gallery_categories"})
         for tool in listed:
             self.assertTrue(tool["name"].startswith("opal_gallery_"))
             self.assertEqual(tool["inputSchema"]["type"], "object")
@@ -325,12 +332,15 @@ class ToolBehaviourTests(McpTestCase):
             "version": item.fingerprint(), "title_en": "x" * 500})
         self.assertEqual(len(result["item"]["suggested"]["title_en"]), 120)
 
-    def test_review_returns_the_link_and_says_there_is_no_publishing_tool(self):
+    def test_review_returns_the_link_and_offers_no_mcp_publication_while_it_is_off(self):
+        """Publication through MCP is off by default, and the tool says so rather than
+        advertising a route that would be refused."""
         self.batch.confirm_privacy(self.uploader)
         self.add_item()
         result = self.structured("opal_gallery_review", {"batch_id": str(self.batch.uuid)})
         self.assertIn(f"{BASE}/admin/field-gallery/batch/", result["review_url"])
-        self.assertIn("no tool that publishes", result["instructions"])
+        self.assertFalse(result["mcp_publication_enabled"])
+        self.assertNotIn("opal_gallery_publish", result["instructions"])
         self.assertFalse(result["caller_may_publish"])      # the uploader cannot approve
 
     def test_review_tells_an_approver_that_they_may_publish(self):
@@ -362,13 +372,22 @@ class ToolBehaviourTests(McpTestCase):
 
 
 class NoPublicationThroughToolsTests(McpTestCase):
-    """The property the whole design rests on, asserted from the outside."""
+    """Phase 1 held that no tool could ever publish. Phase 2 added two that can, so the property
+    worth asserting from the outside is now the one that still holds everywhere else: with
+    publication through MCP switched off -- which is the default, and the only state staging and
+    production are in until Opal says otherwise -- no sequence of tool calls publishes anything,
+    and no editing tool publishes anything in any configuration.
+
+    The replacement coverage for what this class used to prove lives in test_publication.py:
+    every gate publication has to pass, each asserted on its own.
+    """
 
     def setUp(self):
         super().setUp()
         self.batch.confirm_privacy(self.uploader)
         self.item = self.add_item()
 
+    @override_settings(OPAL_MCP_PUBLICATION_ENABLED=False)
     def test_no_sequence_of_tool_calls_publishes_anything(self):
         for tool in tools.TOOLS:
             arguments = {}
@@ -377,17 +396,41 @@ class NoPublicationThroughToolsTests(McpTestCase):
                 arguments["batch_id"] = str(self.batch.uuid)
             if "item_id" in schema:
                 arguments["item_id"] = str(self.item.uuid)
-            self.call(tool["name"], arguments, access=self.approver_access)
+            response = self.rpc("tools/call",
+                                {"name": tool["name"], "arguments": arguments},
+                                access=self.approver_access)
+            # A publication tool is refused outright: this token carries no gallery:publish, and
+            # an ordinary approver's token never does unless they ticked the box on the consent
+            # page. Everything else answers normally and publishes nothing.
+            self.assertIn(response.status_code, (200, 403), tool["name"])
         self.assertEqual(FieldPhoto.objects.count(), 0)
         self.item.refresh_from_db()
         self.assertNotEqual(self.item.status, PhotoBatchItem.APPROVED)
 
-    def test_no_tool_can_set_approved_for_publication(self):
+    def test_no_tool_takes_approved_for_publication_as_an_argument(self):
+        """The approval flag itself is never a tool argument. featured and show_on_homepage are:
+        they are presentation, they default to false, and they are part of the fingerprint a
+        person confirms. approved_for_publication is the one that makes a photograph public, and
+        it is set in exactly one method, from exactly two call sites."""
         for tool in tools.TOOLS:
             properties = tool["inputSchema"].get("properties", {})
-            for forbidden in ("approved_for_publication", "featured", "show_on_homepage",
-                              "publish", "approve"):
+            for forbidden in ("approved_for_publication", "approve", "approved"):
                 self.assertNotIn(forbidden, properties, tool["name"])
+
+    @override_settings(OPAL_MCP_PUBLICATION_ENABLED=True, OPAL_MCP_IMAGE_PREVIEW_ENABLED=True)
+    def test_the_editing_tools_still_publish_nothing_when_publication_is_on(self):
+        for name in ("opal_gallery_update_metadata", "opal_gallery_bulk_update_metadata",
+                     "opal_gallery_get_preview", "opal_gallery_list_items",
+                     "opal_gallery_batch_status", "opal_gallery_review",
+                     "opal_gallery_categories"):
+            schema = tools.BY_NAME[name]["inputSchema"].get("properties", {})
+            arguments = {}
+            if "batch_id" in schema:
+                arguments["batch_id"] = str(self.batch.uuid)
+            if "item_id" in schema:
+                arguments["item_id"] = str(self.item.uuid)
+            self.call(name, arguments, access=self.approver_access)
+        self.assertEqual(FieldPhoto.objects.count(), 0)
 
 
 class ProtocolNegotiationTests(McpTestCase):
