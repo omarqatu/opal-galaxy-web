@@ -453,9 +453,9 @@ class PhotoBatchItem(models.Model):
         # description ever being retried because somebody set a flag on it.
         if locked.metadata() != before_text or locked.category_id != before_category:
             locked.mark_human_edited()
-        if locked.status == cls.FAILED and not locked.metadata_problems():
+        if locked._describing_itself_complete():
             # Written by hand and complete: the explicit transition to ready. Nothing publishes
-            # straight from failed.
+            # straight from failed or straight from pending; the text has to be there first.
             locked.status = cls.READY
             locked.error = ""
             locked.metadata_source = locked.metadata_source or "manual"
@@ -465,6 +465,29 @@ class PhotoBatchItem(models.Model):
     def mark_human_edited(self) -> None:
         """A person has written this text. Background processing leaves it alone from now on."""
         self.human_edited_at = timezone.now()
+
+    def _describing_itself_complete(self) -> bool:
+        """Whether this edit has just finished describing the photograph.
+
+        ``failed`` means a provider could not describe it, and complete text written afterwards is
+        the description -- that transition was always here.
+
+        ``pending`` means a provider has not described it *yet*, and the same reasoning applies
+        for the same reason: once the text is complete, the photograph is described, and by the
+        better of the two authors. process_photo_batches already encodes exactly this -- it finds
+        a queued item somebody has written and marks it ready rather than overwriting them -- but
+        it only gets to say so when it next runs. Waiting for a scheduled job to agree that
+        finished work is finished is what left a photograph unpublishable minutes after its text
+        was complete.
+
+        Only when a person has written it: a pending item is not described by someone ticking
+        "featured" on metadata that arrived with it.
+        """
+        if self.metadata_problems():
+            return False
+        if self.status == self.FAILED:
+            return True
+        return self.status == self.PENDING and self.human_edited_at is not None
 
     # -------------------------------------------------------------- publication
     def fingerprint(self) -> str:
