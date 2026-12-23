@@ -27,6 +27,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 from django.utils import timezone
 
+from . import oauth
 from .models import PhotoBatch, PhotoBatchItem, PublicationRecord, PublicationRequest
 
 #: The largest selection one prepared request may hold.
@@ -66,6 +67,19 @@ def gallery_url() -> str:
     page = ContentPage.objects.live().filter(kind="gallery").first()
     if page is None:
         return ""
+    # The path from Wagtail, the host from SITE_BASE_URL -- the same source every other absolute
+    # URL this server hands out already uses.
+    #
+    # page.full_url builds the host from the Wagtail Site record, which on this deployment says
+    # "localhost". That is harmless for a page Wagtail renders, because nothing reads the host,
+    # and wrong the moment the value is handed to somebody: a published photograph came back as
+    # http://localhost/gallery/, which looks like an address and is not one. SITE_BASE_URL is the
+    # host this site is actually reached at -- it has to be, because the OAuth issuer is built
+    # from it and discovery fails if it is wrong.
+    path = page.url or ""
+    base = oauth.issuer()
+    if base and path.startswith("/"):
+        return f"{base}{path}"
     return page.full_url or ""
 
 

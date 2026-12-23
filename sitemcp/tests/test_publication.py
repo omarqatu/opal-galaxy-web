@@ -1161,3 +1161,62 @@ class DescribingAPendingPhotographTests(PublicationTestCase):
         item.refresh_from_db()
         self.assertEqual(item.status, PhotoBatchItem.READY)
         self.assertEqual(item.title_ar, self.COMPLETE["title_ar"])
+
+
+@override_settings(**ON)
+class GalleryUrlHostTests(PublicationTestCase):
+    """A published photograph must come back with an address that works.
+
+    Found on the live site: publishing returned http://localhost/gallery/#gallery. The path was
+    right and the host was Wagtail's Site record, which says "localhost" on that deployment. It
+    reads like an address, it is not one, and the project rule is that a URL this server hands
+    out is either real or absent.
+    """
+
+    def a_gallery_page(self):
+        from django.core.management import call_command
+
+        from core.models import ContentPage
+        call_command("seed_site", verbosity=0)
+        home = HomePage.objects.get()
+        gallery = ContentPage(title="Gallery", slug="gallery", kind="gallery",
+                              title_en="Our work", show_quote_form=False)
+        home.add_child(instance=gallery)
+        gallery.save_revision().publish()
+        return gallery
+
+    def test_the_host_comes_from_site_base_url_not_from_the_wagtail_site(self):
+        from wagtail.models import Site
+        self.a_gallery_page()
+        site = Site.objects.get(is_default_site=True)
+        self.assertEqual(site.hostname, "localhost", "the fixture must reproduce the live setup")
+
+        url = publication.gallery_url()
+        self.assertTrue(url.startswith(BASE), url)
+        self.assertNotIn("localhost", url)
+        self.assertTrue(url.endswith("/gallery/"), url)
+
+    def test_a_published_photograph_reports_that_address(self):
+        self.a_gallery_page()
+        item = self.add_item()
+        result = self.publish(self.prepare(item_ids=[item.uuid]))["structuredContent"]
+        entry = result["results"][0]
+        self.assertEqual(entry["gallery_url"], f"{BASE}/gallery/#gallery")
+        self.assertEqual(entry["category_url"],
+                         f"{BASE}/gallery/?category=installations#gallery")
+        for value in (entry["gallery_url"], entry["category_url"]):
+            self.assertNotIn("localhost", value)
+
+    @override_settings(SITE_BASE_URL="")
+    def test_without_site_base_url_it_falls_back_rather_than_inventing_a_host(self):
+        """No issuer configured is a deployment mistake, not a licence to guess. The Wagtail
+        value is at least the one the site itself would render."""
+        self.a_gallery_page()
+        self.assertEqual(publication.gallery_url(), "http://localhost/gallery/")
+
+    def test_no_gallery_page_still_returns_nothing_rather_than_a_guess(self):
+        self.assertEqual(publication.gallery_url(), "")
+        item = self.add_item()
+        result = self.publish(self.prepare(item_ids=[item.uuid]))["structuredContent"]
+        self.assertEqual(result["results"][0]["gallery_url"], "")
+        self.assertIn("no public URL", result["results"][0]["note"])
