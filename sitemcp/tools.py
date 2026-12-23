@@ -676,8 +676,10 @@ TOOLS = [
         "title": "Open the review page",
         "description": (
             "Return the link to the secure review page, where a person looks at each photograph "
-            "and decides. Publication happens only there, and only with the 'approve field "
-            "photos' permission. There is no tool that publishes."),
+            "and decides in a browser, signed in. Publishing there needs the 'approve field "
+            "photos' permission. The result says whether publication through this connection is "
+            "available as well; where it is, opal_gallery_prepare_publication and "
+            "opal_gallery_publish do it, and only after the person has clearly agreed."),
         "inputSchema": {"type": "object", "properties": {"batch_id": _STRING},
                         "required": ["batch_id"]},
         "annotations": {"title": "Open the review page", "readOnlyHint": True},
