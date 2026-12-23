@@ -1,86 +1,161 @@
 # Can a photograph attached to a chat reach this server?
 
-Checked on 2026-12-23, against each client's own current documentation, because the whole
-conversational workflow would be shorter if the person could drop twenty photographs into Claude
-instead of opening a browser.
+Re-checked on 2026-12-23 against each client's own current documentation, after an earlier reading
+of this page got ChatGPT wrong.
 
-**Conclusion: not yet, for this connector, in either client. Nothing was implemented.** The secure
-upload page stays as it is, and the preview and publication work did not wait on this.
+**Correction.** The first version of this page said ChatGPT's path "runs through the Apps SDK
+widget". That is wrong. OpenAI documents file inputs on the **tool descriptor**, not on a UI
+component, and says plainly that *"Custom UI is optional"* and *"Keep the MCP tools useful without
+a component so ChatGPT and Codex can complete the workflow without UI."* The earlier conclusion
+rested on a third-party summary rather than on the reference page, and it ruled out something that
+is worth trying.
 
-The thing to keep straight: a model being shown a photograph is not the same as the server being
-able to fetch its bytes. The model sees an image the client rendered into its context. That tells
-us nothing about whether an MCP server can get the original file, and the two clients answer that
-question differently and both answer "no" for a connector like Opal's.
+| | Claude | ChatGPT |
+|---|---|---|
+| Documented mechanism | `io.modelcontextprotocol/files` | `_meta["openai/fileParams"]` |
+| Needs a UI component | no | **no** |
+| Needs a public directory listing | **yes** | not stated |
+| Usable by a connector added by URL | **no** | UNCONFIRMED — worth testing |
+| Built here | no | yes, experimental, flag-gated |
+
+The thing to keep straight throughout: a model being *shown* a photograph is not the server being
+able to *fetch* it. The model sees a rendering in its context. Whether the server can get the
+original file is a separate question that the two clients answer differently.
 
 ## The protocol itself
 
-MCP revision 2025-06-18, which this server speaks, has no binary input type. Tool *results* may
-carry `text`, `image`, `audio`, `resource_link` and embedded `resource` content; tool *arguments*
-are plain JSON against an `inputSchema`. Sending a file in means base64 inside an argument, which
-every public write-up treats as a convention rather than a feature, and which is impractical past
-a few hundred kilobytes — a single phone photograph is 3–8 MB, so twenty of them is 80–200 MB of
-base64 through a model's context. That is not a transport.
+MCP revision 2025-06-18, which this server speaks, has no binary input type: tool *results* may
+carry `text`, `image`, `audio`, `resource_link` and embedded `resource`, but tool *arguments* are
+plain JSON. Both clients therefore solve this above the protocol, in their own way, and the two
+ways have nothing in common.
 
-There is an experimental extension, `io.modelcontextprotocol/files`
-([File Uploads and Downloads](https://github.com/modelcontextprotocol/experimental-ext-file-uploads/blob/main/specification/draft/file-uploads.md)),
-which does solve it properly: the bytes go from the client's infrastructure straight to a storage
-URL the server hands back, never through the model. It needs MCP revision **2026-07-28**, which
-this server does not yet speak. Its own documentation says to expect breaking changes.
+Base64 in an argument is not a third way. A 3 MB photograph is about 4 MB of base64, which is on
+the order of a million tokens through a model's context — and the model does not have the bytes to
+emit in the first place. It is ruled out on both counts, and the project rule against it stands.
 
-## Claude
+## ChatGPT — implemented, experimental
 
-Anthropic documents this at
-[claude.com/docs/connectors/building/files](https://claude.com/docs/connectors/building/files).
-The mechanism is real and well specified: a tool marks an argument with `x-mcp-file`, Claude calls
-the tool twice — once to be given an upload target, then again once Anthropic's servers have sent
-the bytes to that target — and the server runs the tool on the second call.
+From <https://developers.openai.com/plugins/reference>:
 
-The blockers are not technical:
+* The key is `_meta["openai/fileParams"]` on the **tool descriptor**, type `string[]`, described as
+  *"List of top-level input fields that represent files"*. The example is
+  `"_meta": { "openai/fileParams": ["file"] }` beside `inputSchema`.
+* The file object is declared in `inputSchema` through `$defs` and referenced with `$ref`.
+* All four of `download_url`, `file_id`, `mime_type`, `file_name` must be declared;
+  `download_url` and `file_id` must be **required**; `mime_type` and `file_name` must **not** be.
+  A schema that breaks these rules is rejected by their tool scan and at submission.
+* ChatGPT passes *"with snake case fields"* and *"always includes `download_url` and `file_id`; it
+  may omit `mime_type` and `file_name`"*.
+* For several files, the top-level field becomes an array with the same object in `items`.
 
-* **Directory listing required.** Claude transfers files only for connectors people add from the
-  Connectors Directory, at an address that exactly matches the listing. A connector added by URL —
-  which is how Opal's is added, and the only way it can be added today — is not linked to a
-  listing. Claude then sends it no files **and returns no error**: the file is silently dropped.
-* **Approved file hosts.** Anthropic must approve, by review, every host that stores the
-  connector's files, including this server's own host. That means submitting the connector to the
-  directory first.
-* **Revision 2026-07-28** over Streamable HTTP, alongside the revisions served today, and an SDK
-  version that supports it.
-* **Organisation settings.** On Team and Enterprise an Owner has to turn file uploads on, and some
-  organisations cannot use the feature at all.
+**UNCONFIRMED, and the reason this ships behind a flag:** which host `download_url` points at, how
+long it lives, whether it needs a credential, whether a plain developer-mode connector added by URL
+receives file values at all, and whether any size, count or MIME limits apply. None of that is in
+the documentation. Only a real client answers it.
 
-So the smallest compatible implementation is not small: it is "list the Opal connector in
-Anthropic's public directory, pass review, and get its hosts approved". That is a decision for
-Opal about a public listing, not an engineering task, and it is not obviously wanted — this
-connector exists for one company's staff.
+### What was built
 
-## ChatGPT
+`opal_gallery_upload_attachment`, `gallery:write`, hidden unless
+`OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED` is on. One photograph per call. It reuses the whole existing
+path and adds nothing to it: `storage.prepare` validates the file and rebuilds it from the pixels
+so EXIF and GPS cannot survive, `PhotoBatch.accept_item` applies the per-batch lock and the
+50-photograph limit, and the `(batch, sha256)` constraint catches duplicates.
 
-OpenAI's path runs through the Apps SDK. The app's **widget** uploads a user-selected file and
-receives a `fileId`; a tool may declare a file parameter carrying `download_url` and `file_id`,
-and the server fetches the bytes from that URL. Both halves assume an MCP App with a UI component.
+The one genuinely new thing is `sitemcp/fetching.py`, which fetches a URL something else chose.
+That is a request-forgery primitive unless it is fenced, so:
 
-This phase was explicitly told not to implement MCP Apps, and doing so for file transfer alone
-would be a larger piece of work than the upload page it would replace. A private connector added
-by URL, with no widget, receives no attachments.
+* **An allowlist of exact hosts**, `OPAL_MCP_ATTACHMENT_HOSTS`, **empty by default.** Not a
+  pattern, not "any https". The host ChatGPT uses is undocumented, and a guess written into the
+  code would read as knowledge.
+* **Every resolved address must be public.** An allowlist entry is not a promise about where the
+  name points today — loopback, private ranges, link-local and the cloud metadata address are all
+  refused.
+* **Redirects are followed by hand, at most twice, each hop re-checked from scratch**, allowlist
+  included. Letting the HTTP library follow them would apply the allowlist to the first URL only.
+* **Bounded in time and bytes**, streamed and abandoned mid-download the moment it is over the
+  limit, so a server that lies about `Content-Length` cannot fill the disk.
+* **The URL never appears anywhere** — not in a log, not in a response, not in an error. A signed
+  download URL is a credential while it lives. A refusal names the **host** only, because a
+  hostname is not a secret and is exactly what someone needs to decide whether to allow it.
 
-## What is implemented instead
+### The privacy acknowledgement still needs a browser, once
 
-* The existing secure upload page: one request per file, each retried on its own, EXIF and GPS
-  stripped on arrival, privacy notice enforced server-side before any byte is accepted.
-* `opal_gallery_get_preview`, which closes most of the gap the attachment question was really
-  about. The person uploads in the browser; the assistant then *looks at* each photograph and
-  writes the text, with no Gemini call and no second tool.
+The notice is enforced server-side per file, and no tool and no assistant may tick it. So the first
+photograph in a batch is refused with a link to the upload page; once a person has read the notice
+and ticked the box there, the rest of that batch can be attached in the conversation.
 
-## When to look again
+This is the existing product rule, unchanged. Removing the browser step entirely would mean
+changing it, which is Opal's decision and not an implementation detail.
 
-Revisit if any of these changes:
+### How to find out whether it works
 
-1. Opal decides to list the connector in the Claude Connectors Directory for its own reasons. File
-   transfers then become a few days' work rather than a policy question.
-2. `io.modelcontextprotocol/files` leaves experimental status and clients support it for
-   self-hosted connectors.
-3. The server moves to MCP revision 2026-07-28 for other reasons.
+1. Deploy, then set on the application: `OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED=1`. Leave
+   `OPAL_MCP_ATTACHMENT_HOSTS` empty for the first run.
+2. Add the server to ChatGPT as a custom MCP connector at `https://opalgalaxy.ae/mcp` and sign in.
+3. `opal_gallery_create_batch`, then open the upload URL once and tick the privacy confirmation.
+4. Attach a photograph you own to the conversation and ask it to upload it to that batch.
+5. Read the refusal. There are three informative outcomes:
+   * **"The host X is not allowed"** — it works. ChatGPT supplied a real `download_url`, and `X`
+     is the host to put in `OPAL_MCP_ATTACHMENT_HOSTS`. Set it, redeploy, try again.
+   * **"did not attach the file"** — the tool was called with no `download_url`. ChatGPT did not
+     supply the file to a connector added by URL.
+   * **The tool is never called, or ChatGPT says it cannot** — the mechanism is not available
+     here at all.
+6. Record which one happened. That is the answer to the UNCONFIRMED question above, and it belongs
+   in this file.
 
-Until then, implementing anything here would mean building against a mechanism that drops files
-silently, which is worse than not having it.
+The host is the only thing the first run reveals, and revealing it is safe and deliberate: without
+it the allowlist cannot be filled, and the alternative — logging the URL — would log a credential.
+
+## Claude — still no route for this connector
+
+From <https://claude.com/docs/connectors/building/files>:
+
+* *"Claude transfers files for connectors that people add from the Connectors Directory."*
+* *"Adding your server by URL doesn't link the connector to your listing."*
+* *"If a connector isn't linked, Claude sends it no files and removes any files from its tools'
+  results. **Your server receives no error.**"*
+* *"To test with Claude, you need a published directory listing with approved hosts."*
+
+A private, unlisted or organisation-only listing is **UNCONFIRMED** — no page describes one. A
+Team or Enterprise owner adding a connector "for the organization" still adds it from the
+directory.
+
+### MCP Apps are not the fallback
+
+Worth stating plainly, because it is the natural guess: **Claude documents no way for an MCP App
+view to upload a file to its server.** `app.downloadFile` exists and goes the other way. The only
+documented upload path is Claude calling a tool with an `x-mcp-file` argument — the same
+directory-gated route. Whether `app.callServerTool` could carry bytes is UNCONFIRMED.
+
+One untested possibility remains: an App view is a web view, so it could in principle render a
+plain file input that posts to this server directly. That is not a documented capability, embedded
+websites *"aren't available in every organization"*, and for directory connectors they need a
+**Verified** listing. Nothing has been built on it.
+
+### What the directory route would cost
+
+Recorded so the decision can be made on facts, not estimated again later:
+
+* Submit at `claude.ai/directory/manage`; automatic scan approves as a **Community** connector;
+  **Publish** is a separate step. Human review for some submissions, *"review times vary with
+  queue volume"* — no timeline given.
+* Listing materials: documentation URL, privacy policy URL, support contact, icon, permanent slug,
+  seven compliance acknowledgements, and confirmation that every tool has been run.
+* Separately, **file hosts approved by review** (up to 50). Changing a server URL pauses them.
+* **MCP revision 2026-07-28** over Streamable HTTP alongside what we serve now; an SDK that
+  supports it; `io.modelcontextprotocol/files` advertised in `server/discover` within two seconds;
+  a two-call `input_required` flow; strict rules on the storage target; 10 files per call; a reply
+  within 60 seconds.
+* The extension is experimental: *"Expect breaking changes to the extension."*
+* Some organisations cannot use file transfers at all — HIPAA settings, zero data retention,
+  customer-managed keys, an IP allowlist.
+
+**Nothing has been submitted, and nothing will be without Omar's explicit approval.**
+
+## What stays either way
+
+The browser upload page remains, and remains the only route that works in every client. It is not
+a stopgap: it is where the privacy notice is read and ticked, and that is a person's job.
+`opal_gallery_get_preview` already removes the larger part of the friction — the person uploads,
+and the assistant then looks at each photograph and writes the bilingual text itself.
