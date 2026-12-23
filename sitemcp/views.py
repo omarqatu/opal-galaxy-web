@@ -22,6 +22,7 @@ from django.urls import reverse
 from django.utils import timezone
 from django.utils.translation import gettext as _
 from django.views.decorators.http import require_POST
+from wagtail.log_actions import log
 
 from core.models import GalleryCategory
 
@@ -31,9 +32,31 @@ from .models import (MAX_ITEMS_PER_BATCH, BatchFull, PhotoBatch, PhotoBatchItem,
 
 
 def can_upload(user) -> bool:
+    """Whether this account may put photographs into a gallery batch.
+
+    Two permissions, and the second one is about a place. ``user_has_permission(user, "add")``
+    asks whether the account may add an image to *some* collection, which is not the question:
+    an account trusted with brand artwork is not thereby trusted with field photographs of a
+    customer's premises, and a published field photograph always lands in one collection. So the
+    question asked is whether they may add to **that** collection.
+
+    Wagtail's collection permissions are inherited, so a group granted "add images" on the root --
+    which is how most sites are set up -- still passes. One granted it on a different branch of
+    the tree no longer does, which is the point.
+    """
     from wagtail.images.permissions import permission_policy as image_permissions
-    return (user.has_perm("core.add_fieldphoto")
-            and image_permissions.user_has_permission(user, "add"))
+
+    from core.models import field_gallery_collection
+
+    if not user.has_perm("core.add_fieldphoto"):
+        return False
+    collection = field_gallery_collection()
+    if collection is None:
+        # Created by core 0022, so this means something has removed it. Refusing is the safe
+        # answer: there is nowhere for a published photograph to go.
+        return False
+    return (image_permissions.collections_user_has_permission_for(user, "add")
+            .filter(pk=collection.pk).exists())
 
 
 def can_approve(user) -> bool:
@@ -396,3 +419,63 @@ def new_batch(request):
     batch, token = PhotoBatch.start(request.user, request.POST.get("title", ""))
     request.session[f"batch-token:{batch.uuid}"] = token
     return redirect(reverse("sitemcp_upload", args=[batch.uuid]))
+
+
+# ---------------------------------------------------------------- MCP connections
+def can_revoke_tokens(user) -> bool:
+    """Who may cut another account's MCP connections.
+
+    A dedicated permission rather than "can manage users": the two are different acts, and the
+    person trusted to edit accounts is not thereby trusted to sever their connectors. Superusers
+    pass as they pass everything.
+    """
+    return bool(user.is_superuser or user.has_perm("sitemcp.revoke_mcp_tokens"))
+
+
+@login_required
+def connections(request):
+    """Every account with live MCP connections, and a way to cut them.
+
+    Cutting is deliberately separate from deactivating the account: an account whose connector
+    has gone somewhere it should not be should lose the connector, not the ability to work.
+    """
+    from django.contrib.auth import get_user_model
+
+    from .oauth import AccessToken
+
+    if not can_revoke_tokens(request.user):
+        raise PermissionDenied
+    i18n.activate(request)
+
+    if request.method == "POST":
+        if request.POST.get("action") != "revoke":
+            raise Http404
+        target = get_object_or_404(get_user_model(), pk=request.POST.get("user", ""))
+        cut = AccessToken.revoke_all_for(target)
+        # Written down because it is an act performed on somebody else's access, and the only
+        # record of it would otherwise be the absence of rows.
+        log(instance=target, action="sitemcp.revoke_tokens", user=request.user,
+            data={"tokens_revoked": cut, "username": target.get_username()})
+        messages.success(request, _("%(count)d connection(s) revoked for %(user)s. They must "
+                                    "authorise again to reconnect.")
+                         % {"count": cut, "user": target.get_username()})
+        return redirect(reverse("sitemcp_connections"))
+
+    live = (AccessToken.objects.filter(revoked_at__isnull=True, expires__gt=timezone.now())
+            .select_related("user", "client").order_by("user__username", "-created"))
+    by_user = {}
+    for token in live:
+        entry = by_user.setdefault(token.user, {"user": token.user, "tokens": 0, "clients": set(),
+                                                "scopes": set(), "last_used": None})
+        entry["tokens"] += 1
+        entry["clients"].add(str(token.client))
+        entry["scopes"].update(token.scope.split())
+        if token.last_used and (entry["last_used"] is None
+                                or token.last_used > entry["last_used"]):
+            entry["last_used"] = token.last_used
+    rows = sorted(by_user.values(), key=lambda e: e["user"].get_username())
+    for row in rows:
+        row["clients"] = sorted(row["clients"])
+        row["scopes"] = sorted(row["scopes"])
+    return render(request, "sitemcp/connections.html",
+                  {**i18n.context(request), "rows": rows})

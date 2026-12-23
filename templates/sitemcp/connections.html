@@ -1,0 +1,43 @@
+{% extends "wagtailadmin/base.html" %}
+{% block titletag %}MCP connections{% endblock %}
+{% block content %}
+{% include "wagtailadmin/shared/header.html" with title="MCP connections" icon="link" %}
+<div class="nice-padding">
+
+  <p class="help-block help-info">
+    Every account with a live connection to this site from Claude, ChatGPT or another MCP client.
+    Revoking cuts that account's access and refresh tokens at once. It does <strong>not</strong>
+    change the account: the person keeps their login and their permissions, and can connect again
+    by authorising from their client. Revocations are written to the admin log.
+  </p>
+
+  {% if rows %}
+  <table class="listing">
+    <thead><tr>
+      <th>Account</th><th>Connections</th><th>Clients</th><th>Scopes</th><th>Last used</th><th></th>
+    </tr></thead>
+    <tbody>
+      {% for row in rows %}
+      <tr>
+        <td>{{ row.user }}{% if not row.user.is_active %} <span class="status-tag">inactive</span>{% endif %}</td>
+        <td>{{ row.tokens }}</td>
+        <td>{% for c in row.clients %}{{ c }}{% if not forloop.last %}, {% endif %}{% endfor %}</td>
+        <td>{% for s in row.scopes %}<code>{{ s }}</code>{% if not forloop.last %} {% endif %}{% endfor %}</td>
+        <td>{{ row.last_used|default:"never" }}</td>
+        <td>
+          <form method="post" onsubmit="return confirm('Revoke every MCP connection for {{ row.user }}? They will have to authorise again.');">
+            {% csrf_token %}
+            <input type="hidden" name="action" value="revoke">
+            <input type="hidden" name="user" value="{{ row.user.pk }}">
+            <button type="submit" class="button button-small button-secondary no">Revoke all</button>
+          </form>
+        </td>
+      </tr>
+      {% endfor %}
+    </tbody>
+  </table>
+  {% else %}
+  <p>No account has a live MCP connection.</p>
+  {% endif %}
+</div>
+{% endblock %}

@@ -1947,7 +1947,11 @@ class FieldPhotoTests(TestCase):
         before = set(Image.objects.values_list("pk", flat=True))
         self.addCleanup(self.cleanup_images, before)
         self.login(superuser=True)
-        self.assertFalse(Collection.objects.filter(name=FIELD_GALLERY_COLLECTION).exists())     # no migration creates it
+        # core 0022 creates the collection, because can_upload now asks whether an account may
+        # add images *to it* and that question needs it to exist. What this test is about is the
+        # upload page, so what matters here is that the page sends the uploader at that
+        # collection and that nothing arriving through it is approved.
+        self.assertTrue(Collection.objects.filter(name=FIELD_GALLERY_COLLECTION).exists())
         go = self.client.get("/admin/field-gallery/upload/")
         collection = Collection.objects.get(name=FIELD_GALLERY_COLLECTION)
         self.assertRedirects(go, f"/admin/images/multiple/add/?collection_id={collection.pk}", fetch_redirect_response=False)
@@ -2016,12 +2020,17 @@ class FieldPhotoTests(TestCase):
         self.assertEqual(Image.objects.count(), len(before))
 
     def test_upload_is_closed_without_permission(self):
-        from core.models import FIELD_GALLERY_COLLECTION
+        from core.models import FIELD_GALLERY_COLLECTION, FieldPhoto
+        from wagtail.images.models import Image
         from wagtail.models import Collection
         self.assertEqual(self.client.get("/admin/field-gallery/upload/").status_code, 302)      # not signed in: login
         self.login("view_fieldphoto")
         self.assertIn(self.client.get("/admin/field-gallery/upload/").status_code, (302, 403))
-        self.assertFalse(Collection.objects.filter(name=FIELD_GALLERY_COLLECTION).exists())
+        # The collection exists from core 0022 onwards, so its absence is no longer what proves
+        # the refusal. Nothing having been put in it is.
+        collection = Collection.objects.get(name=FIELD_GALLERY_COLLECTION)
+        self.assertEqual(Image.objects.filter(collection=collection).count(), 0)
+        self.assertEqual(FieldPhoto.objects.filter(image__collection=collection).count(), 0)
 
 
 class MaintenancePageTests(TestCase):

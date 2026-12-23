@@ -309,19 +309,40 @@ returns the real categories.
 
 ## Wagtail group permissions
 
-Nothing is granted automatically. These are the groups to create in **Settings → Groups**, each
-with the Wagtail **Images: Add** permission on the *Field gallery* collection and
-`wagtailadmin.access_admin`:
+Nothing is granted automatically. Two groups, created in **Settings → Groups**, each with
+`wagtailadmin.access_admin` and **Images: Add on the *Field gallery* collection**:
 
 | Group | Django permissions | Can do |
 |---|---|---|
-| Gallery contributor | `core.add_fieldphoto` | Create batches, upload, edit text and settings, prepare nothing |
-| Gallery editor | `core.add_fieldphoto`, `core.change_fieldphoto` | The above, plus editing published photographs in the admin |
-| Gallery publisher | the above plus `core.approve_fieldphoto` | Publish, in the browser and — with the scope ticked — over MCP |
+| Gallery Editor | `core.add_fieldphoto` | Create batches, upload, preview, edit text and settings. Cannot publish, and cannot touch photographs already on the site. |
+| Gallery Publisher | the above plus `core.change_fieldphoto`, `core.approve_fieldphoto` | Everything, including publishing and maintaining the live gallery |
 
-An account with contributor or editor permissions can upload and prepare text and never gains the
-ability to publish, whatever scope its token carries: both the scope and the Wagtail permission are
-required, and the permission is checked again at the moment of publication.
+`core.change_fieldphoto` is deliberately **not** in the editor role: it is permission to edit
+photographs that are already published, which is not an editor's job, and withholding it means
+there is no edit form for them to reach rather than a form with a field hidden.
+
+Every tool requires one of these two roles — including the read-only ones. Permissions are checked
+on each call against the account as it is then, so removing one takes effect immediately rather
+than at token expiry, and a refresh token will not mint a new token for an account that has lost
+them.
+
+An editor never gains the ability to publish whatever scope its token carries: the scope, the
+Wagtail permission and the site flag are all required, and the permission is re-checked at the
+moment of publication, not only when the publication was prepared.
+
+**Images: Add must be on the Field gallery collection** (or an ancestor of it, since Wagtail
+inherits collection permissions downwards). Permission to add images to some other collection is
+not permission to add field photographs: a published one always lands in that collection.
+
+### Revoking a person's connections
+
+**MCP connections** in the admin menu lists every account with a live connection and cuts all of
+its access and refresh tokens at once, without touching the account. It needs
+`sitemcp.revoke_mcp_tokens` — a dedicated permission, not general user management — and every
+revocation is written to the admin log.
+
+Deactivating an account also cuts its tokens, and reactivating does **not** bring them back: the
+person authorises again. Full details in `docs/mcp-onboarding.md`.
 
 ## Deliberate limits
 

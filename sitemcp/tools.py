@@ -122,6 +122,8 @@ def create_batch(user, *, title: str = "", **_) -> dict:
 
 
 def batch_status(user, *, batch_id: str, **_) -> dict:
+    _require(can_upload(user) or can_approve(user),
+             "This account has no gallery permissions.")
     batch = _batch_for(user, batch_id, owner_only=False)
     summary = _batch_summary(batch)
     if not batch.privacy_confirmed_at:
@@ -131,6 +133,8 @@ def batch_status(user, *, batch_id: str, **_) -> dict:
 
 
 def list_items(user, *, batch_id: str, status: str = "", **_) -> dict:
+    _require(can_upload(user) or can_approve(user),
+             "This account has no gallery permissions.")
     batch = _batch_for(user, batch_id, owner_only=False)
     items = batch.items.select_related("category", "published_photo")
     if status:
@@ -511,6 +515,8 @@ def _client_of(extra: dict):
 
 def review(user, *, batch_id: str, **_) -> dict:
     """Hand back the link to the one page where publication can happen."""
+    _require(can_upload(user) or can_approve(user),
+             "This account has no gallery permissions.")
     batch = _batch_for(user, batch_id, owner_only=False)
     counts = batch.counts()
     publishable = sum(1 for item in batch.items.select_related("batch", "category")
@@ -538,6 +544,8 @@ def review(user, *, batch_id: str, **_) -> dict:
 
 
 def cancel_batch(user, *, batch_id: str, **_) -> dict:
+    _require(can_upload(user) or can_approve(user),
+             "This account has no gallery permissions.")
     batch = _batch_for(user, batch_id)
     _require(batch.is_open, batch.closed_reason)
     published = batch.items.filter(status=PhotoBatchItem.APPROVED).count()
@@ -554,6 +562,8 @@ def cancel_batch(user, *, batch_id: str, **_) -> dict:
 
 
 def categories(user, **_) -> dict:
+    _require(can_upload(user) or can_approve(user),
+             "This account has no gallery permissions.")
     rows = GalleryCategory.objects.all().order_by("sort_order", "name_en")
     return {
         "categories": [{"slug": c.slug, "name_en": c.name_en, "name_ar": c.name_ar} for c in rows],

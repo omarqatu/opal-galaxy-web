@@ -221,6 +221,22 @@ class AccessToken(models.Model):
 
     class Meta:
         ordering = ["-created"]
+        permissions = [
+            # Its own permission rather than "can manage users": cutting an account's connectors
+            # is a different act from editing accounts, and whoever is trusted with one is not
+            # thereby trusted with the other.
+            ("revoke_mcp_tokens", "Can revoke a user's MCP connections"),
+        ]
+
+    @classmethod
+    def revoke_all_for(cls, user) -> int:
+        """Cut every live MCP connection this account has; returns how many were cut.
+
+        Both halves of each pair go at once. Revoking an access token alone would leave its
+        refresh token able to mint another one a moment later, which is not revocation.
+        """
+        return cls.objects.filter(user=user, revoked_at__isnull=True).update(
+            revoked_at=timezone.now())
 
     @classmethod
     def issue(cls, *, client, user, scope, audience, with_refresh=True) -> tuple["AccessToken",
@@ -291,3 +307,31 @@ def challenge_header(*, error: str = "", scope: str = "") -> str:
 def redirect_with(uri: str, **parameters) -> str:
     joiner = "&" if "?" in uri else "?"
     return f"{uri}{joiner}{urlencode({k: v for k, v in parameters.items() if v})}"
+
+
+def _revoke_on_deactivation(sender, instance, **kwargs):
+    """Cut an account's MCP connections the moment it is deactivated.
+
+    Without this, deactivation only hides the tokens: ``authenticate`` refuses them while the
+    account is inactive, and the moment somebody ticks Active again every token that was issued
+    before — up to thirty days of refresh — works again. Reactivating an account is not meant to
+    be a way of restoring access that was taken away, so the tokens are cut rather than paused,
+    and coming back means authorising again.
+
+    Hooked to the user model rather than to the admin, so it holds whichever path deactivates
+    the account. ``queryset.update(is_active=False)`` sends no signal and is the one way round
+    it; the Revoke page is there for that.
+    """
+    if kwargs.get("raw") or getattr(instance, "is_active", True):
+        return
+    AccessToken.revoke_all_for(instance)
+
+
+def _connect_deactivation_signal():
+    from django.apps import apps as django_apps
+    from django.conf import settings as django_settings
+    from django.db.models.signals import post_save
+    post_save.connect(
+        _revoke_on_deactivation,
+        sender=django_apps.get_model(django_settings.AUTH_USER_MODEL, require_ready=False),
+        dispatch_uid="sitemcp-revoke-tokens-on-deactivation")
