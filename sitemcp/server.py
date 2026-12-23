@@ -33,7 +33,36 @@ logger = logging.getLogger(__name__)
 PROTOCOL_VERSION = "2025-06-18"
 SUPPORTED_PROTOCOL_VERSIONS = ("2025-06-18", "2025-03-26")
 
-SERVER_INFO = {"name": "opal-galaxy-site", "version": "2.0.0"}
+SERVER_VERSION = "2.0.0"
+
+
+def build_sha() -> str:
+    """The first seven characters of the commit this image was built from, or "".
+
+    Seven characters identify a commit and carry nothing else: not the branch, not the build
+    time, not a path, not a hostname. Which code a public endpoint is running is not a secret --
+    the repository is the client's own, and knowing it is what makes "has the deploy landed?" a
+    question with an answer instead of a guess.
+    """
+    from django.conf import settings
+    return (getattr(settings, "OPAL_BUILD_SHA", "") or "")[:7]
+
+
+def server_info() -> dict:
+    """The server's identity, with the build appended to the version where there is one.
+
+    ``2.0.0+7506d30`` rather than a field of its own: semantic versioning keeps everything after
+    a ``+`` for exactly this, build metadata that identifies the artefact without changing what
+    the version means. A client that compares versions ignores it; a person reading it does not.
+    """
+    sha = build_sha()
+    version = f"{SERVER_VERSION}+{sha}" if sha else SERVER_VERSION
+    return {"name": "opal-galaxy-site", "version": version}
+
+
+#: Kept for the places that want the plain dict. Built per call, because the build is read from
+#: settings and a module-level dict would freeze whatever was set when this module first loaded.
+SERVER_INFO = server_info()
 
 #: Shown to the client as guidance. The first 512 characters have to stand on their own, because
 #: that is all some clients read.
@@ -137,7 +166,8 @@ def endpoint(request):
             {"error": "method_not_allowed",
              "error_description": "This MCP server does not provide an SSE stream. Send "
                                   "JSON-RPC 2.0 requests by POST to this URL.",
-             "server": SERVER_INFO,
+             "server": server_info(),
+             "build": build_sha(),
              "protocol_versions": list(SUPPORTED_PROTOCOL_VERSIONS),
              "transport": "streamable-http",
              "authorization": f"{oauth.issuer()}/.well-known/oauth-protected-resource"},
@@ -207,7 +237,7 @@ def _dispatch(request, method, parameters, request_id, *, is_notification, versi
         return _rpc_result(request_id, {
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
-            "serverInfo": SERVER_INFO,
+            "serverInfo": server_info(),
             "instructions": INSTRUCTIONS,
         })
 

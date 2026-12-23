@@ -411,6 +411,35 @@ python manage.py cleanup_photo_batches    # retention; daily
 
 Both are safe to run at any time, alongside the site and alongside each other.
 
+## Which commit is running
+
+The image carries the commit it was built from, and the server reports the first seven characters
+of it. One command, no sign-in, no guessing:
+
+```bash
+curl -s https://opalgalaxy.ae/mcp | python3 -c 'import json,sys; print(json.load(sys.stdin)["build"])'
+```
+
+It also appears in the version the handshake returns, as semantic versioning's build metadata:
+
+```bash
+curl -s -X POST https://opalgalaxy.ae/mcp \
+  -H 'Content-Type: application/json' -H 'Accept: application/json, text/event-stream' \
+  -d '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18"}}' \
+  | python3 -c 'import json,sys; print(json.load(sys.stdin)["result"]["serverInfo"]["version"])'
+# 2.0.0+7506d30
+```
+
+Compare it with `git log --oneline origin/main -1`. If they differ, the deploy has not landed,
+whatever GitHub says — the `deploy` job only asks Coolify to deploy and returns, so a green job
+means the request was accepted, not that the image is serving.
+
+An empty `build` means the code is running from a checkout rather than from a built image.
+Neither response is cached: both carry `Cache-Control: no-store`.
+
+Seven characters of a commit hash and nothing else. Not the branch, not the build time, not a
+path, not a hostname.
+
 ## Staging verification
 
 After deploying, check in order:
