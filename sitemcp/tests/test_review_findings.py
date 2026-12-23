@@ -87,9 +87,15 @@ class PublicationEligibilityTests(BatchTestCase):
         self.assertEqual(FieldPhoto.objects.count(), 0)
 
     def test_each_required_field_is_required(self):
-        for field, label in (("title_en", "English title"), ("title_ar", "Arabic title"),
-                             ("alt_en", "English alt text"), ("alt_ar", "Arabic alt text")):
-            item = self.add_item(colour=(hash(field) % 200, 40, 60), **{field: ""})
+        # The colour has to differ per item, because identical pixels hash identically and the
+        # batch refuses a second photograph with the same sha256. It is taken from the loop index,
+        # not from hash(field): str hashing is salted per process, so two fields could land on the
+        # same colour in one run and not the next -- which is exactly how this failed in CI after
+        # passing locally.
+        for index, (field, label) in enumerate(
+                (("title_en", "English title"), ("title_ar", "Arabic title"),
+                 ("alt_en", "English alt text"), ("alt_ar", "Arabic alt text"))):
+            item = self.add_item(colour=(index * 37 + 11, 40, 60), **{field: ""})
             problems = " ".join(item.metadata_problems())
             self.assertIn(label, problems)
             self.assertIn("empty", problems)
@@ -900,8 +906,10 @@ class ReadyOnlyPublicationTests(BatchTestCase):
         return response.json()["result"]
 
     def test_only_ready_publishes(self):
-        for status in (PhotoBatchItem.PENDING, PhotoBatchItem.FAILED, PhotoBatchItem.REJECTED):
-            item = self.add_item(status=status, colour=(hash(status) % 200, 30, 40))
+        # Index, not hash(status): see the note in test_each_required_field_is_required.
+        for index, status in enumerate((PhotoBatchItem.PENDING, PhotoBatchItem.FAILED,
+                                        PhotoBatchItem.REJECTED)):
+            item = self.add_item(status=status, colour=(index * 41 + 7, 30, 40))
             self.assertTrue(item.publication_blockers(), status)
             with self.assertRaises(ValueError, msg=status):
                 item.publish(self.approver)
