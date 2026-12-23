@@ -186,6 +186,10 @@ OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED = env_bool("OPAL_MCP_ATTACHMENT_UPLOAD_ENABLE
 # default: the host ChatGPT uses is not documented, and a guess in the code would read as fact.
 OPAL_MCP_ATTACHMENT_HOSTS = os.environ.get("OPAL_MCP_ATTACHMENT_HOSTS", "")
 
+# The commit this image was built from, set by the Dockerfile at build time. Empty in a checkout
+# that was never built into an image, which is the honest answer there.
+OPAL_BUILD_SHA = os.environ.get("OPAL_BUILD_SHA", "")
+
 DATA_UPLOAD_MAX_NUMBER_FIELDS = 10000
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

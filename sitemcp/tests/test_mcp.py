@@ -504,3 +504,66 @@ class ProtocolNegotiationTests(McpTestCase):
 
     def test_no_header_at_all_still_works(self):
         self.assertEqual(self.rpc("tools/list", protocol="").status_code, 200)
+
+
+SHA = "7506d3063a8f2db7fd14e7d4b4ce94141e576d41"
+
+
+class BuildIdentificationTests(McpTestCase):
+    """Which commit is serving, answerable from outside without signing in.
+
+    Twice in one day the question "has the deploy landed?" could not be answered: every response
+    looked the same before and after a merge, so the only way to tell was to find a behaviour
+    that had changed and hope it was observable. It usually was not.
+    """
+
+    @override_settings(OPAL_BUILD_SHA=SHA)
+    def test_initialize_reports_the_build_in_the_version(self):
+        info = self.rpc("initialize", {"protocolVersion": "2025-06-18"},
+                        access="").json()["result"]["serverInfo"]
+        self.assertEqual(info["name"], "opal-galaxy-site")
+        self.assertEqual(info["version"], "2.0.0+7506d30")
+
+    @override_settings(OPAL_BUILD_SHA=SHA)
+    def test_get_reports_it_too_and_is_still_a_405(self):
+        response = self.client.get("/mcp")
+        self.assertEqual(response.status_code, 405)
+        self.assertEqual(response["Allow"], "POST")
+        body = response.json()
+        self.assertEqual(body["build"], "7506d30")
+        self.assertEqual(body["server"]["version"], "2.0.0+7506d30")
+        self.assertEqual(body["transport"], "streamable-http")
+
+    @override_settings(OPAL_BUILD_SHA=SHA)
+    def test_the_build_is_never_cached(self):
+        """A cached answer to "which commit is running" is worse than none."""
+        self.assertEqual(self.client.get("/mcp")["Cache-Control"], "no-store")
+        response = self.rpc("initialize", {"protocolVersion": "2025-06-18"}, access="")
+        self.assertEqual(response["Cache-Control"], "no-store")
+
+    @override_settings(OPAL_BUILD_SHA="")
+    def test_without_a_build_the_version_is_plain_and_nothing_is_invented(self):
+        info = self.rpc("initialize", {"protocolVersion": "2025-06-18"},
+                        access="").json()["result"]["serverInfo"]
+        self.assertEqual(info["version"], "2.0.0")
+        self.assertEqual(self.client.get("/mcp").json()["build"], "")
+
+    @override_settings(OPAL_BUILD_SHA=SHA)
+    def test_only_the_short_commit_leaves_the_server(self):
+        """Seven characters identify a commit and carry nothing else. Not the branch, not the
+        build time, not a path, not a hostname."""
+        body = self.client.get("/mcp").json()
+        self.assertEqual(len(body["build"]), 7)
+        self.assertNotIn(SHA, response_text := json.dumps(body))
+        for leak in ("/app", "/home", "python", "gunicorn", "postgres", "SECRET"):
+            self.assertNotIn(leak.lower(), response_text.lower(), leak)
+        self.assertEqual(set(body), {"error", "error_description", "server", "build",
+                                     "protocol_versions", "transport", "authorization"})
+
+    @override_settings(OPAL_BUILD_SHA=SHA)
+    def test_the_tools_and_the_handshake_are_otherwise_unchanged(self):
+        result = self.rpc("initialize", {"protocolVersion": "2025-06-18"},
+                          access="").json()["result"]
+        self.assertEqual(result["protocolVersion"], "2025-06-18")
+        self.assertIn("tools", result["capabilities"])
+        self.assertEqual(self.rpc("tools/list").status_code, 200)
