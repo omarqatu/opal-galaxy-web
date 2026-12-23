@@ -46,8 +46,17 @@ featuring, fixing a caption after the fact.
 | See and edit **their own** batches | ✅ | ✅ |
 | See and edit **anyone's** batches | ❌ | ✅ |
 | Prepare and publish | ❌ | ✅ |
+| Browse and search the **published** gallery | ✅ | ✅ |
+| Preview a **published** photograph | ✅ | ✅ |
+| Prepare and execute an **unpublication** | ❌ | ✅ |
 | Edit photographs already on the site | ❌ | ✅ |
 | Revoke another person's MCP connections | ❌ | ❌ |
+
+Browsing and previewing what is already on the public website needs no more than a gallery role,
+because it is already on the public website. Taking something off it needs *Can approve field
+photos* — the same permission that put it there, because it is literally the same tick box being
+cleared. No new Django permission was added for unpublishing, so an existing Gallery Publisher
+needs nothing done to their account.
 
 Uploading into a batch and cancelling it are **always** the owner's alone, publisher included.
 Reviewing someone else's work is not the same as adding to it.
@@ -100,15 +109,36 @@ editor. Deliberately not the same as managing users: editing accounts and severi
 connectors are different acts, and whoever is trusted with one is not automatically trusted with
 the other. Superusers have it implicitly.
 
+## Unpublishing: the extra step nobody can skip
+
+A Gallery Publisher's Wagtail permissions are enough to unpublish **in the admin**. Doing it from
+Claude or ChatGPT needs two more things, and both are deliberate:
+
+1. `OPAL_MCP_UNPUBLICATION_ENABLED=1` on the application in Coolify (see below). Off by default.
+2. A connector authorised **again**, ticking the new box *"Allow this application to unpublish
+   photographs I confirm in its conversation"*.
+
+The second point matters when somebody says "but it already has permission". It does not. The
+`gallery:unpublish` scope is separate from `gallery:publish`, and what a person agreed to when
+they connected was publishing. Their existing connector keeps working for everything it does
+today and simply will not list the two unpublication tools. To grant them: remove the connector in
+the client, add it again, and tick **both** boxes on the consent page. Nothing about the account,
+the group or the permissions changes.
+
+If the tick box is not on the consent page, one of two things is true: the flag is off, or the
+account does not hold *Can approve field photos*. The page does not offer a capability the account
+could not use.
+
 ## Site-wide settings, not per person
 
 | Variable | What it allows |
 |---|---|
 | `OPAL_MCP_IMAGE_PREVIEW_ENABLED` | Assistants may see photographs that are not published yet |
-| `OPAL_MCP_PUBLICATION_ENABLED` | Publishing over MCP at all, and the consent tick box |
+| `OPAL_MCP_PUBLICATION_ENABLED` | Publishing over MCP at all, and the publishing consent tick box |
+| `OPAL_MCP_UNPUBLICATION_ENABLED` | Unpublishing over MCP at all, and its own consent tick box |
 | `OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED` + `OPAL_MCP_ATTACHMENT_HOSTS` | Uploading a photograph attached to a conversation |
 
-All three are off by default and apply to everyone at once. Adding a person changes nothing in
+All of them are off by default and apply to everyone at once. Adding a person changes nothing in
 Coolify.
 
 ## The two clients are not the same
@@ -127,9 +157,28 @@ Both can preview, describe and publish.
 | Cannot complete the sign-in when connecting | No *Can access Wagtail admin* |
 | "This account cannot upload gallery photographs" | No *Can add field photo*, or no **Add images on the Field gallery collection** — permission on a different collection does not count |
 | No publication tick box on the consent page | `OPAL_MCP_PUBLICATION_ENABLED` is off, or the account has no *Can approve field photos* |
+| No unpublication tick box on the consent page | `OPAL_MCP_UNPUBLICATION_ENABLED` is off, or the account has no *Can approve field photos* |
+| The client cannot see the unpublication tools | The connector was authorised before the box existed, or without ticking it: remove it and add it again |
+| "This token does not carry the gallery:unpublish scope" | The same thing, said by the server |
 | The publication tools are missing from the tool list | The token has no `gallery:publish`. It cannot be added to an existing token: disconnect, reconnect, tick the box |
 | "This account has no gallery permissions" | They are in neither group |
 | "No batch …" for a batch that exists | It belongs to somebody else and the account is not a publisher |
+
+## Unpublishing is not deleting
+
+Worth saying to anyone who will use it, because the words are easy to mix up:
+
+- **Unpublishing** clears *Approved for publication*. The photograph leaves the gallery page, its
+  category filters, the featured row and the home page, in both languages, immediately. Everything
+  else stays: the image, its text, its settings, and the record of its publication. Putting it
+  back is one tick in **Field gallery**, by hand — nothing republishes automatically.
+- **Deleting** is a Wagtail admin action and is not available over MCP at all, to anyone, in any
+  role, with any flag.
+
+One honest caveat to pass on: unpublishing removes photographs from the gallery **listings**. The
+image files are not deleted and are not password-protected, so somebody who already has a direct
+image link can still open it. If a photograph must be unreachable rather than merely unlisted,
+delete the image in Wagtail.
 
 ## What the server cannot tell you
 

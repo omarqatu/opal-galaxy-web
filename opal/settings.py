@@ -172,8 +172,17 @@ OPAL_MCP_IMAGE_PREVIEW_ENABLED = env_bool("OPAL_MCP_IMAGE_PREVIEW_ENABLED", Fals
 # Publication through MCP. Off by default: it is the one tool whose effect a visitor can see.
 # The browser review page publishes regardless of this flag and always has.
 OPAL_MCP_PUBLICATION_ENABLED = env_bool("OPAL_MCP_PUBLICATION_ENABLED", False)
-# How long a prepared publication request stays usable.
+# How long a prepared publication request stays usable. A prepared *unpublication* uses the same
+# number: "how long may a prepared decision sit before it goes stale" is one question, and two
+# settings for it would drift apart and be documented separately and wrongly.
 OPAL_MCP_PUBLICATION_REQUEST_MINUTES = int(os.environ.get("OPAL_MCP_PUBLICATION_REQUEST_MINUTES", "10"))
+# Taking published photographs back off the gallery through MCP. Its own switch, independent of
+# publication: letting an assistant put photographs up is not the same decision as letting it take
+# them down, and a site may well want one without the other. Off by default. With it off, browsing
+# and previewing the published gallery still work and publication is untouched; only the two
+# unpublication tools refuse. The Wagtail admin can always untick "Approved for publication",
+# whatever this says.
+OPAL_MCP_UNPUBLICATION_ENABLED = env_bool("OPAL_MCP_UNPUBLICATION_ENABLED", False)
 
 # ---------------------------------------------------------------- MCP attachment upload (experimental)
 # Let an MCP client hand the server a photograph the person attached to the conversation, instead

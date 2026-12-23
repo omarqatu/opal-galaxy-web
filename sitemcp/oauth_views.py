@@ -161,8 +161,10 @@ def authorize(request):
     # would be no capability at all.
     requested = oauth.normalise_scope(request.GET.get("scope", "") or client.scope,
                                       allowed=client.scope)
-    scope = " ".join(s for s in requested.split() if s != oauth.PUBLISH_SCOPE)
+    scope = " ".join(s for s in requested.split()
+                     if s not in oauth.CONSENT_ONLY_SCOPES)
     may_offer_publish = _publication_offerable(request.user)
+    may_offer_unpublish = _unpublication_offerable(request.user)
 
     def refuse(code, description):
         return redirect(oauth.redirect_with(redirect_uri, error=code,
@@ -183,7 +185,10 @@ def authorize(request):
             return refuse("access_denied", "The request was declined.")
         granted = scope
         if may_offer_publish and request.POST.get("grant_publish") == "yes":
-            granted = f"{scope} {oauth.PUBLISH_SCOPE}".strip()
+            granted = f"{granted} {oauth.PUBLISH_SCOPE}".strip()
+        # Its own box, answered on its own. Ticking "publish" never implies this one.
+        if may_offer_unpublish and request.POST.get("grant_unpublish") == "yes":
+            granted = f"{granted} {oauth.UNPUBLISH_SCOPE}".strip()
         code_record, code = AuthorizationCode.issue(
             client=client, user=request.user, redirect_uri=redirect_uri,
             code_challenge=challenge, scope=granted,
@@ -199,6 +204,9 @@ def authorize(request):
         "may_offer_publish": may_offer_publish,
         "publish_scope": oauth.PUBLISH_SCOPE,
         "publish_description": oauth.SCOPES[oauth.PUBLISH_SCOPE],
+        "may_offer_unpublish": may_offer_unpublish,
+        "unpublish_scope": oauth.UNPUBLISH_SCOPE,
+        "unpublish_description": oauth.SCOPES[oauth.UNPUBLISH_SCOPE],
         "resource": resource or oauth.canonical_resource(),
         "query": request.GET.urlencode(),
         "can_use": _summarise_permissions(request.user),
@@ -220,6 +228,19 @@ def _publication_offerable(user) -> bool:
     """
     from .views import can_approve
     return bool(getattr(settings, "OPAL_MCP_PUBLICATION_ENABLED", False)
+                and can_approve(user))
+
+
+def _unpublication_offerable(user) -> bool:
+    """Whether this consent page may offer the unpublication scope at all.
+
+    Its own flag, asked separately from publication's. The two capabilities are turned on
+    independently -- a site may well want one without the other -- so a page that offered the
+    tick box on the strength of the publication flag would be offering something that is switched
+    off, and a refusal at the first tool call is a worse place to learn that than this page.
+    """
+    from .views import can_approve
+    return bool(getattr(settings, "OPAL_MCP_UNPUBLICATION_ENABLED", False)
                 and can_approve(user))
 
 

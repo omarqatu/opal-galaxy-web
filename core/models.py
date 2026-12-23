@@ -1035,6 +1035,50 @@ class FieldPhoto(models.Model):
     def __str__(self):
         return self.title_en or self.alt_en or self.image.title
 
+    #: Everything a prepared unpublication is bound to. Named once so the fingerprint and the
+    #: audit record can never describe different sets of fields.
+    PUBLICATION_SETTINGS = ("featured", "show_on_homepage", "home_order", "sort_order")
+
+    def fingerprint(self) -> str:
+        """The identity of this photograph as it is published right now.
+
+        A prepared unpublication is bound to this, so anything that moved in between is refused
+        rather than swept along. Three kinds of change have to be caught:
+
+        * the **text or the settings**, which is what somebody summarising the photograph saw;
+        * the **file**, which can be replaced while the Wagtail image id stays the same -- so the
+          image's own hash and size are in here, not merely its primary key;
+        * the **publication state itself**, including a photograph unpublished and published again
+          between preparation and execution. ``updated`` is ``auto_now``, so any save moves it,
+          which is the conservative direction: a request is invalidated by a change that turns out
+          to be harmless far more readily than one is honoured after a change that was not.
+
+        The file is identified three ways rather than one, because each catches what the others
+        miss. Wagtail's ``file_hash`` and ``file_size`` are recomputed when an image is replaced
+        through the admin form, which is how a replacement actually happens; the stored file name
+        changes too, because Wagtail gives a new upload a new name. Bytes swapped on disk
+        underneath Wagtail, keeping the same name and never saving the row, would move none of
+        them -- nothing in this project does that, and no code here claims these prove more than
+        they do. Hashing the file itself on every call would be a real answer to that and a
+        prohibitive one for a listing.
+        """
+        import hashlib
+        image = self.image
+        parts = [str(self.pk), str(self.image_id),
+                 getattr(image, "file_hash", "") or "", str(getattr(image, "file_size", "") or ""),
+                 getattr(getattr(image, "file", None), "name", "") or "",
+                 str(getattr(image, "width", "") or ""), str(getattr(image, "height", "") or ""),
+                 str(self.category_id or ""), str(self.approved_for_publication)]
+        parts += [(getattr(self, f) or "") for f in
+                  ("title_en", "title_ar", "alt_en", "alt_ar", "caption_en", "caption_ar")]
+        parts += [str(getattr(self, f)) for f in self.PUBLICATION_SETTINGS]
+        parts.append(self.updated.isoformat() if self.updated else "")
+        return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:32]
+
+    def publication_settings(self) -> dict:
+        """The display settings, in the shape the audit record and the summaries both store."""
+        return {field: getattr(self, field) for field in self.PUBLICATION_SETTINGS}
+
     def thumbnail(self):
         return self.image.get_rendition("fill-96x96|format-webp").img_tag({"loading": "lazy"})
     thumbnail.short_description = "Photo"

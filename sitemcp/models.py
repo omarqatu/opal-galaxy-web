@@ -805,3 +805,176 @@ class PublicationRequest(models.Model):
         if self.expired:
             return False, _("This publication request has expired. Prepare a new one.")
         return True, ""
+
+
+class UnpublicationRequest(models.Model):
+    """A prepared, short-lived, single-use intention to unpublish an exact set of photographs.
+
+    A separate table from :class:`PublicationRequest`, not a flag on it, and deliberately so. The
+    two operations must never be substitutable for one another: a publication request id handed to
+    ``opal_gallery_unpublish`` has to fail because there is no such row to find, not because a
+    column said the wrong word. Nothing can be mistyped into working.
+
+    What it binds to is copied in, not referenced: the photograph ids and each photograph's
+    fingerprint as it was summarised. If any of those has moved by the time execution is asked
+    for, the whole request is refused and a fresh preparation is required -- an unpublication is
+    one decision about one set of photographs, and honouring half of it would be answering a
+    question nobody asked.
+    """
+
+    PENDING = "pending"
+    CONSUMED = "consumed"
+    CANCELLED = "cancelled"
+    STATES = [(s, s) for s in (PENDING, CONSUMED, CANCELLED)]
+
+    uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="unpublication_requests")
+    oauth_client = models.ForeignKey("sitemcp.OAuthClient", null=True, blank=True,
+                                     on_delete=models.SET_NULL, related_name="+")
+
+    state = models.CharField(max_length=12, choices=STATES, default=PENDING)
+    created = models.DateTimeField(default=timezone.now, editable=False)
+    expires = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True, editable=False)
+
+    #: One entry per included photograph: photo_id, titles, category, settings, fingerprint.
+    included = models.JSONField(default=list)
+    #: One entry per photograph that was asked for and left out, with its reasons.
+    excluded = models.JSONField(default=list)
+    #: The outcome of the single execution, stored so a retry replays it instead of running again.
+    result = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["-created", "-pk"]
+        verbose_name = "Unpublication request"
+        verbose_name_plural = "Unpublication requests"
+
+    def __str__(self):
+        return f"Unpublication request {self.uuid} ({self.state})"
+
+    @property
+    def expired(self) -> bool:
+        return timezone.now() >= self.expires
+
+    @property
+    def photo_ids(self) -> list[int]:
+        return [int(entry["photo_id"]) for entry in self.included]
+
+    def usable(self) -> tuple[bool, str]:
+        if self.state == self.CONSUMED:
+            return False, _("This unpublication request has already been used.")
+        if self.state == self.CANCELLED:
+            return False, _("This unpublication request is no longer valid. Prepare a new one.")
+        if self.expired:
+            return False, _("This unpublication request has expired. Prepare a new one.")
+        return True, ""
+
+
+class UnpublicationRecord(models.Model):
+    """What was removed from the public gallery, by whom, and what the server actually verified.
+
+    Its own table, written only by the unpublication path. :class:`PublicationRecord` is never
+    edited and never deleted by any of this: the history of a publication is not rewritten because
+    the photograph later came down, and a record that said "published" one day and nothing the
+    next would answer no question at all. Reading both tables together gives the photograph's
+    whole story, which is the point of keeping them apart.
+
+    Everything is copied in rather than referenced, for the same reason the publication record
+    does it: the photograph itself may be deleted in the admin one day, and a foreign key to a
+    deleted row answers nothing.
+
+    **What this table does not cover.** Only the MCP path writes to it. Unticking "Approved for
+    publication" in the Wagtail admin, or using the *Withdraw approval* bulk action, writes
+    nothing here -- those go through Wagtail's own admin log, which is where an administrator
+    looks for them. ``channel`` keeps a ``browser`` value all the same, so that a browser-side
+    record can be added later without a migration that rewrites history; until something writes
+    one, no absence from this table should be read as evidence that a photograph was not taken
+    down by hand.
+    """
+    uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    photo = models.ForeignKey("core.FieldPhoto", null=True, blank=True, on_delete=models.SET_NULL,
+                              related_name="unpublication_records")
+    #: Copied, so the record still names what it removed after the photograph is gone.
+    photo_pk = models.PositiveIntegerField(db_index=True)
+    image_id = models.PositiveIntegerField(null=True, blank=True)
+
+    title_en = models.CharField(max_length=120, blank=True)
+    title_ar = models.CharField(max_length=120, blank=True)
+    category_slug = models.CharField(max_length=60, blank=True)
+
+    unpublished_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True,
+                                       on_delete=models.SET_NULL, related_name="+")
+    unpublished_by_username = models.CharField(max_length=150, blank=True)
+    unpublished_at = models.DateTimeField(default=timezone.now, db_index=True)
+
+    #: ``approved_for_publication`` before and after. Both stored: "it was published and now it is
+    #: not" is the whole content of the record, and inferring half of it from the action name
+    #: would make an already-unpublished photograph indistinguishable from one taken down.
+    previous_approved_for_publication = models.BooleanField(default=True)
+    new_approved_for_publication = models.BooleanField(default=False)
+    #: featured / show_on_homepage / home_order / sort_order as they stood beforehand. They are
+    #: not changed by unpublication; they are recorded so that restoring by hand in Wagtail can be
+    #: checked against what was actually there.
+    previous_publication_settings = models.JSONField(default=dict, blank=True)
+    was_on_homepage = models.BooleanField(default=False)
+    was_featured = models.BooleanField(default=False)
+
+    #: The fingerprint the request was prepared against, and the one found at execution. Equal in
+    #: every successful row; stored so the check is evidenced rather than merely asserted.
+    prepared_fingerprint = models.CharField(max_length=64, blank=True)
+    executed_fingerprint = models.CharField(max_length=64, blank=True)
+
+    BROWSER = "browser"
+    MCP = "mcp"
+    CHANNELS = [(BROWSER, "Wagtail admin"), (MCP, "MCP tool")]
+    channel = models.CharField(max_length=10, choices=CHANNELS, default=MCP)
+    oauth_client_id = models.CharField(max_length=64, blank=True)
+    oauth_client_name = models.CharField(max_length=120, blank=True)
+    unpublication_request_uuid = models.UUIDField(null=True, blank=True, db_index=True)
+
+    #: What the server observed, in its own words. Never "the user confirmed": the server did not
+    #: see a user, it saw a tool call.
+    approval_mechanism = models.CharField(max_length=60, blank=True)
+    independently_verified_approval = models.BooleanField(default=False)
+
+    UNPUBLISHED = "unpublished"
+    ALREADY = "already_unpublished"
+    OUTCOMES = [(UNPUBLISHED, "Unpublished"), (ALREADY, "Already unpublished")]
+    outcome = models.CharField(max_length=24, choices=OUTCOMES, default=UNPUBLISHED)
+
+    class Meta:
+        ordering = ["-unpublished_at", "-pk"]
+        verbose_name = "Unpublication record"
+        verbose_name_plural = "Unpublication records"
+
+    def __str__(self):
+        return f"Photo {self.photo_pk} unpublished {self.unpublished_at:%Y-%m-%d}"
+
+    @classmethod
+    def record(cls, photo, user, *, previous: dict, audit=None, outcome: str = UNPUBLISHED,
+               prepared_fingerprint: str = "", executed_fingerprint: str = "") -> "UnpublicationRecord":
+        audit = audit or {}
+        settings_before = previous.get("publication_settings") or {}
+        return cls.objects.create(
+            photo=photo, photo_pk=photo.pk, image_id=photo.image_id,
+            title_en=photo.title_en or "", title_ar=photo.title_ar or "",
+            category_slug=photo.category.slug if photo.category_id and photo.category else "",
+            unpublished_by=user if getattr(user, "pk", None) else None,
+            unpublished_by_username=getattr(user, "username", "") or "",
+            previous_approved_for_publication=bool(previous.get("approved_for_publication", True)),
+            new_approved_for_publication=False,
+            previous_publication_settings=settings_before,
+            was_on_homepage=bool(previous.get("visible_on_homepage", False)),
+            was_featured=bool(settings_before.get("featured", False)),
+            prepared_fingerprint=prepared_fingerprint,
+            executed_fingerprint=executed_fingerprint,
+            channel=audit.get("channel", cls.MCP),
+            oauth_client_id=audit.get("oauth_client_id", "") or "",
+            oauth_client_name=audit.get("oauth_client_name", "") or "",
+            unpublication_request_uuid=audit.get("unpublication_request_uuid"),
+            approval_mechanism=audit.get("approval_mechanism", ""),
+            independently_verified_approval=bool(
+                audit.get("independently_verified_approval", False)),
+            outcome=outcome,
+        )

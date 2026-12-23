@@ -45,6 +45,7 @@ SCOPES = {
     "gallery:read": "See your upload batches and their photographs",
     "gallery:write": "Create batches and edit photograph descriptions",
     "gallery:publish": "Publish reviewed photographs to the public gallery",
+    "gallery:unpublish": "Remove published photographs from the public gallery",
     "offline_access": "Stay signed in",
 }
 
@@ -56,10 +57,22 @@ SCOPES = {
 DEFAULT_SCOPES = "gallery:read gallery:write"
 
 #: Every scope a client may request, default or not.
-REQUESTABLE_SCOPES = "gallery:read gallery:write gallery:publish"
+REQUESTABLE_SCOPES = "gallery:read gallery:write gallery:publish gallery:unpublish"
 
 #: Named once, because several places have to withhold exactly this one.
 PUBLISH_SCOPE = "gallery:publish"
+
+#: Removing photographs from the public gallery, and deliberately **not** part of
+#: ``gallery:publish``. Somebody who ticked "publish photographs I approve in its conversation"
+#: agreed to photographs going up; reading that as agreement to photographs coming down would be
+#: widening a consent after the fact, without asking. So it is its own scope, its own tick box and
+#: its own sentence on the consent page, and every token issued before this existed is incapable
+#: of unpublishing and stays that way -- a token holds the scope string it was granted, and no
+#: scope is ever added to a token after issue. Granting it means authorising the connector again.
+UNPUBLISH_SCOPE = "gallery:unpublish"
+
+#: The scopes the consent page withholds unless the person ticks their box.
+CONSENT_ONLY_SCOPES = (PUBLISH_SCOPE, UNPUBLISH_SCOPE)
 
 
 def issuer() -> str:
