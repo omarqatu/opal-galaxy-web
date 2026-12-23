@@ -175,6 +175,17 @@ OPAL_MCP_PUBLICATION_ENABLED = env_bool("OPAL_MCP_PUBLICATION_ENABLED", False)
 # How long a prepared publication request stays usable.
 OPAL_MCP_PUBLICATION_REQUEST_MINUTES = int(os.environ.get("OPAL_MCP_PUBLICATION_REQUEST_MINUTES", "10"))
 
+# ---------------------------------------------------------------- MCP attachment upload (experimental)
+# Let an MCP client hand the server a photograph the person attached to the conversation, instead
+# of the person opening the upload page. Experimental: the mechanism is ChatGPT's documented
+# openai/fileParams, and whether a custom connector added by URL receives the file at all is not
+# documented either way. Off by default; see docs/mcp-direct-attachments.md.
+OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED = env_bool("OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED", False)
+# The exact hosts a client may hand the server a download URL on, comma separated. A leading dot
+# allows subdomains (".files.example.com"). Empty means no URL is accepted at all, which is the
+# default: the host ChatGPT uses is not documented, and a guess in the code would read as fact.
+OPAL_MCP_ATTACHMENT_HOSTS = os.environ.get("OPAL_MCP_ATTACHMENT_HOSTS", "")
+
 DATA_UPLOAD_MAX_NUMBER_FIELDS = 10000
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

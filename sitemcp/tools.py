@@ -26,13 +26,17 @@ permission checks are the same functions the web pages use.
 """
 from __future__ import annotations
 
+from django.core.exceptions import ValidationError
+from django.core.files.base import ContentFile
+from django.db import IntegrityError
 from django.urls import reverse
 from django.utils import timezone
 
 from core.models import GalleryCategory
 
-from . import oauth, preview, privacy, publication
-from .models import MAX_ITEMS_PER_BATCH, PhotoBatch, PhotoBatchItem, StaleEdit, _UNSET
+from . import fetching, oauth, preview, privacy, publication, storage
+from .models import (MAX_ITEMS_PER_BATCH, BatchFull, PhotoBatch, PhotoBatchItem, StaleEdit,
+                     _UNSET)
 from .views import can_approve, can_upload
 
 
@@ -300,6 +304,96 @@ def bulk_update_metadata(user, *, batch_id: str, updates: list, **_) -> dict:
             "failed": len(updates) - saved_count, "results": results,
             "homepage_slots": publication.homepage_slots(),
             "note": "Saved as suggestions. Nothing is published by this tool."}
+
+
+def attachment_upload_enabled() -> bool:
+    from django.conf import settings
+    return bool(getattr(settings, "OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED", False))
+
+
+def upload_attachment(user, *, batch_id: str, file=None, **_) -> dict:
+    """Receive one photograph the person attached to the conversation.
+
+    The client does the part a server cannot: it takes the file the person attached and gives us
+    somewhere to read it from. Everything after that is the existing upload path, unchanged --
+    the same validation, the same rebuild-from-pixels that drops EXIF and GPS, the same private
+    directory, the same duplicate constraint, the same per-batch limit.
+
+    What it deliberately does NOT do is confirm the privacy notice. That is a person ticking a box
+    after reading it, enforced server-side, and no tool and no assistant may stand in for them. A
+    batch without it is refused here and the person is sent to the page to tick it.
+    """
+    _require(attachment_upload_enabled(),
+             "Uploading an attached photograph is switched off on this site "
+             "(OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED). Use the upload URL from "
+             "opal_gallery_create_batch.")
+    _require(can_upload(user),
+             "This account cannot upload gallery photographs. It needs the 'add field photo' "
+             "permission and permission to add images in Wagtail.")
+    _require(isinstance(file, dict),
+             "file must be the attached photograph, as the client supplies it.")
+
+    url = str(file.get("download_url") or "").strip()
+    _require(url, "The attachment has no download_url, so there is nothing to fetch. This "
+                  "usually means the client did not attach the file to the tool call.")
+    declared_name = str(file.get("file_name") or "").strip() or "attachment.jpg"
+    declared_type = str(file.get("mime_type") or "").strip().lower()
+    if declared_type and not declared_type.startswith("image/"):
+        raise ToolError(f"{declared_type} is not a photograph. Only images are accepted.")
+
+    batch = _batch_for(user, batch_id)
+    allowed, reason = batch.upload_allowed(user)
+    if not allowed:
+        if not batch.privacy_confirmed_at:
+            # The one refusal with something to do about it, so it comes back with the link
+            # rather than only a complaint.
+            raise ToolError(
+                "This batch has no privacy confirmation, so no photograph can be added to it "
+                "yet. Ask the person to open "
+                f"{_absolute(reverse('sitemcp_upload', args=[batch.uuid]))} in a browser, signed "
+                "in to the website, read the privacy notice and tick the confirmation. You must "
+                "not tick it for them and you must not say it has been given. Photographs are "
+                "NOT checked automatically for faces, vehicle plates or personal information, so "
+                "the person has to have prepared them. Once the confirmation is given, "
+                "photographs can be attached here.")
+        raise ToolError(reason)
+
+    try:
+        data, served_type = fetching.fetch_image(url, max_bytes=storage.MAX_BYTES)
+    except fetching.FetchRefused as refusal:
+        raise ToolError(str(refusal)) from None
+    except fetching.FetchFailed as failure:
+        raise ToolError(str(failure)) from None
+    if served_type and not served_type.startswith("image/"):
+        raise ToolError(f"The download was {served_type}, not a photograph.")
+
+    uploaded = ContentFile(data, name=storage.safe_name(declared_name))
+    try:
+        prepared = storage.prepare(uploaded, batch.uuid)
+    except ValidationError as problem:
+        raise ToolError("; ".join(problem.messages)) from None
+
+    try:
+        item = batch.accept_item(user, prepared,
+                                 original_name=storage.safe_name(declared_name))
+    except IntegrityError:
+        storage.discard(batch.uuid, prepared["stored_name"])
+        raise ToolError("This photograph is already in the batch.") from None
+    except (BatchFull, PermissionError) as refusal:
+        storage.discard(batch.uuid, prepared["stored_name"])
+        raise ToolError(str(refusal)) from None
+
+    batch.refresh_status()
+    return {
+        "batch_id": str(batch.uuid),
+        "item": _item_summary(item),
+        "counts": batch.counts(),
+        "next_step": (
+            "The photograph is in private storage and is not on the website. Describe it with "
+            "opal_gallery_update_metadata, in English and formal Modern Standard Arabic, and "
+            "choose a category from opal_gallery_categories. Nothing is published until a person "
+            "approves it."),
+    }
 
 
 def get_preview(user, *, batch_id: str, item_id: str, size: str = "", **_) -> dict:
@@ -589,6 +683,57 @@ TOOLS = [
         "scope": "gallery:write",
     },
     {
+        "name": "opal_gallery_upload_attachment",
+        "title": "Upload an attached photograph",
+        "description": (
+            "Upload a photograph the person attached to this conversation into their private "
+            "Opal Galaxy batch, so they do not have to pick the same file again in a browser. "
+            "Pass the attached file in 'file'; the client fills it in. The photograph goes to "
+            "private storage only: all metadata including GPS is removed, nothing is published, "
+            "and nothing is visible on the website until a person approves it. The batch's "
+            "privacy confirmation must already have been given by a person in a browser -- you "
+            "must never tick it or claim it on their behalf. Photographs are NOT checked "
+            "automatically for faces, vehicle plates or personal information."),
+        # OpenAI's documented way of saying "this argument is a file the user attached": a
+        # top-level field named in the tool descriptor's _meta, with the file object declared in
+        # $defs exactly as their reference requires -- all four properties present, download_url
+        # and file_id required, mime_type and file_name declared but optional. Getting this shape
+        # wrong is rejected by their tool scan rather than silently ignored.
+        "_meta": {"openai/fileParams": ["file"]},
+        "inputSchema": {
+            "type": "object",
+            "$defs": {
+                "OpenAIFile": {
+                    "type": "object",
+                    "properties": {
+                        "download_url": {"type": "string"},
+                        "file_id": {"type": "string"},
+                        "mime_type": {"type": "string"},
+                        "file_name": {"type": "string"},
+                    },
+                    "required": ["download_url", "file_id"],
+                },
+            },
+            "properties": {
+                "batch_id": {"type": "string",
+                             "description": "From opal_gallery_create_batch."},
+                "file": {"$ref": "#/$defs/OpenAIFile",
+                         "description": "The photograph the person attached. One per call."},
+            },
+            "required": ["batch_id", "file"]},
+        # openWorldHint: it reaches a host outside this server to read the file. destructiveHint
+        # is false and idempotentHint is false: each call adds one photograph, and the batch's
+        # duplicate constraint is what stops the same bytes landing twice.
+        "annotations": {"title": "Upload an attached photograph", "readOnlyHint": False,
+                        "destructiveHint": False, "idempotentHint": False,
+                        "openWorldHint": True},
+        "handler": upload_attachment,
+        "scope": "gallery:write",
+        # Experimental, and hidden rather than listed-and-refusing: a tool carrying file
+        # parameters that cannot work would be scanned and offered by a client for nothing.
+        "hidden_unless": attachment_upload_enabled,
+    },
+    {
         "name": "opal_gallery_get_preview",
         "title": "Look at a photograph",
         "description": (
@@ -676,8 +821,10 @@ TOOLS = [
         "title": "Open the review page",
         "description": (
             "Return the link to the secure review page, where a person looks at each photograph "
-            "and decides. Publication happens only there, and only with the 'approve field "
-            "photos' permission. There is no tool that publishes."),
+            "and decides in a browser, signed in. Publishing there needs the 'approve field "
+            "photos' permission. The result says whether publication through this connection is "
+            "available as well; where it is, opal_gallery_prepare_publication and "
+            "opal_gallery_publish do it, and only after the person has clearly agreed."),
         "inputSchema": {"type": "object", "properties": {"batch_id": _STRING},
                         "required": ["batch_id"]},
         "annotations": {"title": "Open the review page", "readOnlyHint": True},
@@ -719,9 +866,10 @@ def public_listing(scopes=None) -> list[dict]:
     issued before ``gallery:publish`` existed therefore sees the connector it has always seen.
     Passing nothing lists everything, which is what documentation and tests want.
     """
-    if scopes is None:
-        wanted = TOOLS
-    else:
+    wanted = [tool for tool in TOOLS
+              if "hidden_unless" not in tool or tool["hidden_unless"]()]
+    if scopes is not None:
         held = set(scopes)
-        wanted = [tool for tool in TOOLS if tool["scope"] in held]
-    return [{k: v for k, v in tool.items() if k not in ("handler", "scope")} for tool in wanted]
+        wanted = [tool for tool in wanted if tool["scope"] in held]
+    return [{k: v for k, v in tool.items() if k not in ("handler", "scope", "hidden_unless")}
+            for tool in wanted]

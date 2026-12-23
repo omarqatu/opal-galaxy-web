@@ -201,6 +201,19 @@ class ToolListingTests(McpTestCase):
             self.assertEqual(tool["inputSchema"]["type"], "object")
             self.assertTrue(tool["description"])
 
+    def test_no_tool_description_claims_that_nothing_publishes(self):
+        """The catalogue a client reads has to agree with the server it describes.
+
+        Phase 2 changed opal_gallery_review's runtime text and left its registry description
+        saying "There is no tool that publishes", which is what a connected client was shown
+        while two publishing tools existed. A description is not documentation; it is what the
+        model decides on.
+        """
+        for tool in tools.TOOLS:
+            words = f"{tool['description']} {tool.get('title', '')}".lower()
+            self.assertNotIn("no tool that publishes", words, tool["name"])
+            self.assertNotIn("publication happens only there", words, tool["name"])
+
     def test_handlers_and_scopes_are_not_exposed(self):
         for tool in self.rpc("tools/list").json()["result"]["tools"]:
             self.assertNotIn("handler", tool)

@@ -76,7 +76,7 @@ remove the connector in Claude, add it again, and tick the box.
 
 ## The tools
 
-Eleven. Seven from phase 1, four from phase 2.
+Twelve. Seven from phase 1, four from phase 2, and one experimental.
 
 | Tool | Scope | Read-only | Flag |
 |---|---|---|---|
@@ -86,6 +86,7 @@ Eleven. Seven from phase 1, four from phase 2.
 | `opal_gallery_update_metadata` | `gallery:write` | no | |
 | `opal_gallery_bulk_update_metadata` | `gallery:write` | no | |
 | `opal_gallery_get_preview` | `gallery:read` | yes | `OPAL_MCP_IMAGE_PREVIEW_ENABLED` |
+| `opal_gallery_upload_attachment` | `gallery:write` | no | `OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED` |
 | `opal_gallery_prepare_publication` | `gallery:publish` | no | `OPAL_MCP_PUBLICATION_ENABLED` |
 | `opal_gallery_publish` | `gallery:publish` | no | `OPAL_MCP_PUBLICATION_ENABLED` |
 | `opal_gallery_review` | `gallery:read` | yes | |
@@ -119,6 +120,17 @@ as an optional background provider and is unaffected.
 * **Gated.** Handing an unpublished photograph of a customer's premises to an MCP client is
   external processing by any honest reading, whichever client it is. It has its own flag rather
   than sharing `OPAL_AI_EXTERNAL_PROCESSING`, because Opal may want one and not the other.
+
+### `opal_gallery_upload_attachment` (experimental)
+
+Takes a photograph the person attached to the conversation, using OpenAI's documented
+`_meta["openai/fileParams"]`, and puts it in a private batch through the existing upload path.
+Hidden unless its flag is on, and refuses every URL unless its host is listed in
+`OPAL_MCP_ATTACHMENT_HOSTS`, which is empty by default. The batch's privacy confirmation must
+already have been given by a person in a browser; the tool refuses with the link and never gives
+it. Claude cannot use this: it transfers files only for connectors listed in its own directory.
+The whole question, the evidence and the acceptance procedure are in
+`docs/mcp-direct-attachments.md`.
 
 ### Publishing: two tools, on purpose
 
@@ -253,6 +265,9 @@ SITE_BASE_URL=https://new.opal-galaxy.com   # the OAuth issuer; must be exact, n
 OPAL_MCP_IMAGE_PREVIEW_ENABLED=0            # let MCP clients see private photographs
 OPAL_MCP_PUBLICATION_ENABLED=0              # let MCP clients publish
 OPAL_MCP_PUBLICATION_REQUEST_MINUTES=10     # how long a prepared publication stays usable
+
+OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED=0        # experimental: accept a chat attachment (ChatGPT)
+OPAL_MCP_ATTACHMENT_HOSTS=                  # exact hosts a download URL may be on; empty = none
 ```
 
 Both flags default to **0**. Set them in Coolify under the application's **Environment Variables**
