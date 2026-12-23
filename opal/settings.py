@@ -162,6 +162,19 @@ OPAL_AI_MODEL = os.environ.get("OPAL_AI_MODEL", "")
 # Sending Opal's photographs to a third party needs Opal's written approval. Until this is on, the
 # Gemini provider refuses to run; it is deliberately not something a default can turn on.
 OPAL_AI_EXTERNAL_PROCESSING = env_bool("OPAL_AI_EXTERNAL_PROCESSING", False)
+
+# ---------------------------------------------------------------- MCP gallery phase 2
+# Handing a private, unpublished photograph to an MCP client means handing it to whatever model
+# that client runs. That is external processing by any honest reading, so it sits behind its own
+# switch rather than inside OPAL_AI_EXTERNAL_PROCESSING: Opal may want Gemini and not Claude, or
+# Claude and not Gemini, and one flag could not express that.
+OPAL_MCP_IMAGE_PREVIEW_ENABLED = env_bool("OPAL_MCP_IMAGE_PREVIEW_ENABLED", False)
+# Publication through MCP. Off by default: it is the one tool whose effect a visitor can see.
+# The browser review page publishes regardless of this flag and always has.
+OPAL_MCP_PUBLICATION_ENABLED = env_bool("OPAL_MCP_PUBLICATION_ENABLED", False)
+# How long a prepared publication request stays usable.
+OPAL_MCP_PUBLICATION_REQUEST_MINUTES = int(os.environ.get("OPAL_MCP_PUBLICATION_REQUEST_MINUTES", "10"))
+
 DATA_UPLOAD_MAX_NUMBER_FIELDS = 10000
 
 SECURE_PROXY_SSL_HEADER = ("HTTP_X_FORWARDED_PROTO", "https")

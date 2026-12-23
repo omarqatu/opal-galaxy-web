@@ -3,12 +3,16 @@
 They sit under the existing Field gallery menu rather than becoming a new top-level area: an
 editor uploading photographs is doing gallery work, not "MCP" work, and the menu should say so.
 """
+import django_filters
 from django.urls import path, reverse
 from django.utils.translation import gettext_lazy as _
 from wagtail import hooks
+from wagtail.admin.filters import DateRangePickerWidget, WagtailFilterSet
 from wagtail.admin.menu import MenuItem
+from wagtail.admin.viewsets.model import ModelViewSet
 
 from . import oauth_views, views
+from .models import PublicationRecord
 
 
 @hooks.register("register_admin_urls")
@@ -34,3 +38,56 @@ def batches_menu_item():
                     icon_name="upload", order=161)
     item.is_shown = lambda request: views.can_upload(request.user)
     return item
+
+
+# ---------------------------------------------------------------- the audit trail
+class PublicationRecordFilterSet(WagtailFilterSet):
+    approved_at = django_filters.DateFromToRangeFilter(label="Published",
+                                                        widget=DateRangePickerWidget)
+
+    class Meta:
+        model = PublicationRecord
+        fields = ["approved_at", "channel", "independently_verified_approval"]
+
+
+class PublicationRecordViewSet(ModelViewSet):
+    """What was published, by whom, through which route, and what the server actually verified.
+
+    Read-only for everyone, superusers included. The point of a permanent record is that it cannot
+    be tidied up afterwards, and an admin screen that could edit it would not be one.
+    """
+
+    model = PublicationRecord
+    icon = "history"
+    menu_label = "Publication records"
+    menu_order = 162
+    add_to_admin_menu = True
+    inspect_view_enabled = True
+    copy_view_enabled = False
+    form_fields = []
+    filterset_class = PublicationRecordFilterSet
+    list_display = ["approved_at", "original_name", "approved_by_username", "channel",
+                    "independently_verified_approval", "oauth_client_name"]
+    list_export = ["approved_at", "original_name", "approved_by_username", "channel",
+                   "approval_mechanism", "independently_verified_approval", "oauth_client_id",
+                   "oauth_client_name", "publication_request_uuid", "batch_uuid", "item_uuid",
+                   "photo_pk", "sha256", "metadata_fingerprint", "publication_settings",
+                   "privacy_notice_version", "privacy_confirmed_at",
+                   "privacy_confirmed_by_username", "metadata_source", "published_metadata",
+                   "outcome"]
+    export_filename = "opal-publication-records"
+    search_fields = ["original_name", "approved_by_username", "batch_title"]
+    search_backend_name = None
+    list_per_page = 50
+
+    @property
+    def permission_policy(self):
+        # Imported here rather than at module level: core.wagtail_hooks imports this app's models,
+        # so a top-level import closes a circle during app loading.
+        from core.wagtail_hooks import ReadOnlyPolicy
+        return ReadOnlyPolicy(self.model)
+
+
+@hooks.register("register_admin_viewset")
+def publication_record_viewset():
+    return PublicationRecordViewSet("publication_records")

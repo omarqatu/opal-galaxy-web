@@ -99,7 +99,10 @@ def register(request):
     public = payload.get("token_endpoint_auth_method", "none") == "none"
     client, secret = OAuthClient.register(
         name=str(payload.get("client_name", ""))[:120], redirect_uris=uris, public=public,
-        scope=oauth.normalise_scope(payload.get("scope", "")) or oauth.DEFAULT_SCOPES)
+        # A client may declare that it would like to publish. Declaring it grants nothing: the
+        # scope is still withheld at the consent page unless the person ticks it there.
+        scope=oauth.normalise_scope(payload.get("scope", ""),
+                                    allowed=oauth.REQUESTABLE_SCOPES) or oauth.DEFAULT_SCOPES)
 
     body = {
         "client_id": client.client_id,
@@ -148,8 +151,18 @@ def authorize(request):
     challenge = request.GET.get("code_challenge", "")
     method = request.GET.get("code_challenge_method", "")
     resource = request.GET.get("resource", "")
-    scope = oauth.normalise_scope(request.GET.get("scope", "") or client.scope,
-                                  allowed=client.scope)
+    # Publication is never part of what a client simply asks for. It is removed here and can only
+    # come back by way of the tick box below, which the person has to find and tick themselves.
+    # That is what "renewed consent" means in practice: a token issued before this phase existed
+    # holds the scope string it was granted, and no scope is ever added to a token after issue.
+    # The client's registered scope still bounds everything it asks for, as before. The one
+    # exception is below: publication is granted by the person, not by what the client declared,
+    # because MCP clients register without naming custom scopes and an unreachable capability
+    # would be no capability at all.
+    requested = oauth.normalise_scope(request.GET.get("scope", "") or client.scope,
+                                      allowed=client.scope)
+    scope = " ".join(s for s in requested.split() if s != oauth.PUBLISH_SCOPE)
+    may_offer_publish = _publication_offerable(request.user)
 
     def refuse(code, description):
         return redirect(oauth.redirect_with(redirect_uri, error=code,
@@ -168,9 +181,12 @@ def authorize(request):
     if request.method == "POST":
         if request.POST.get("decision") != "allow":
             return refuse("access_denied", "The request was declined.")
+        granted = scope
+        if may_offer_publish and request.POST.get("grant_publish") == "yes":
+            granted = f"{scope} {oauth.PUBLISH_SCOPE}".strip()
         code_record, code = AuthorizationCode.issue(
             client=client, user=request.user, redirect_uri=redirect_uri,
-            code_challenge=challenge, scope=scope,
+            code_challenge=challenge, scope=granted,
             resource=resource or oauth.canonical_resource())
         client.last_used = timezone.now()
         client.save(update_fields=["last_used"])
@@ -180,10 +196,26 @@ def authorize(request):
     return render(request, "sitemcp/authorize.html", {
         "client": client,
         "scopes": [(name, oauth.SCOPES[name]) for name in scope.split()],
+        "may_offer_publish": may_offer_publish,
+        "publish_scope": oauth.PUBLISH_SCOPE,
+        "publish_description": oauth.SCOPES[oauth.PUBLISH_SCOPE],
         "resource": resource or oauth.canonical_resource(),
         "query": request.GET.urlencode(),
         "can_use": _summarise_permissions(request.user),
     })
+
+
+def _publication_offerable(user) -> bool:
+    """Whether this consent page may offer the publication scope at all.
+
+    Three things have to be true: the site has publication through MCP switched on, the account
+    actually holds the Wagtail permission, and -- implicitly -- the person is reading this page
+    while signed in as that account. Offering a tick box for a capability the account does not
+    have would be theatre.
+    """
+    from .views import can_approve
+    return bool(getattr(settings, "OPAL_MCP_PUBLICATION_ENABLED", False)
+                and can_approve(user))
 
 
 def _summarise_permissions(user) -> list[str]:
