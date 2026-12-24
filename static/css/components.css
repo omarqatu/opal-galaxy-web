@@ -974,13 +974,17 @@ a.service-row:hover .service-row__go svg,.cat-card:hover .cat-card__go svg{trans
   .site-header .logo{gap:.5rem;min-inline-size:0;flex:1 1 auto}
   .site-header .logo img{inline-size:46px;block-size:32px}
   .site-header .logo b{font-size:var(--fs-body)}
-  .site-header .logo span{min-inline-size:0;overflow:hidden}
-  .site-header .logo b,.site-header .logo small{white-space:nowrap;overflow:hidden;text-overflow:clip}
+  .site-header .logo span{min-inline-size:0}
+  /* The name wraps rather than being chopped: below about 360 px the row leaves 82 px for text
+     while "OPAL GALAXY" wants 118 px, and clipping it read as "L GALAXY" in Arabic, where the
+     cut falls at the start of the line. It stays on one line wherever it fits. */
+  .site-header .logo b{white-space:normal;line-height:1.15}
+  .site-header .logo small{white-space:nowrap;overflow:hidden;text-overflow:clip}
   .tools{gap:.25rem}
   .burger{margin-inline-end:-.375rem}
 }
 @media (max-width:480px){:lang(en) .site-header .logo small{letter-spacing:.04em}}
-@media (max-width:399px){:lang(en) .site-header .logo small{display:none}}
+@media (max-width:399px){.site-header .logo small{display:none}}
 
 html[dir=ltr] p.tech__foot{max-width:none}
 
