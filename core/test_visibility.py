@@ -299,8 +299,8 @@ class WhereUsedTests(TestCase):
 
 
 # ---------------------------------------------------------------- image replacement
-class ImageReplacementProtectionTests(TestCase):
-    """Swapping the file under a published photograph must not be a way round approval."""
+class ImageImmutabilityTests(TestCase):
+    """An approved photograph's file does not change. Not for anyone, by any route."""
 
     @classmethod
     def setUpTestData(cls):
@@ -312,7 +312,7 @@ class ImageReplacementProtectionTests(TestCase):
         Image rights are collection rights in Wagtail -- a GroupCollectionPermission row, not a
         plain Django permission -- so the Field gallery collection is granted explicitly. 'add'
         alone is what a Gallery Editor holds, and it is what lets Wagtail hand them 'change' on
-        an image they uploaded. That is the hole under test, so it has to be built faithfully.
+        an image they uploaded. That is the hole these tests are about, so it is built faithfully.
         """
         from wagtail.models import GroupCollectionPermission
         name = f"{name}-{get_user_model().objects.count()}"
@@ -353,70 +353,96 @@ class ImageReplacementProtectionTests(TestCase):
         return self.account("publisher", "access_admin", "add_fieldphoto", "change_fieldphoto",
                             "approve_fieldphoto", "add_image")
 
-    def test_an_editor_may_not_replace_the_file_of_a_published_photo(self):
-        from core.image_protection import replacement_refusal
+    def superuser(self):
+        return get_user_model().objects.create_superuser(
+            f"root-{get_user_model().objects.count()}", "root@example.com", "a-long-password")
+
+    # ------------------------------------------------------------ who is refused: everyone
+    def test_nobody_may_replace_the_file_of_an_approved_photo(self):
+        """The whole rule in one test: no account is exempt, superusers included."""
+        from core.replacement import file_replacement_refusal
         p = self.field_photo(approved_for_publication=True, title_en="Crane on site")
-        refusal = replacement_refusal(p.image, self.editor())
+        refusal = file_replacement_refusal(p.image)
         self.assertIsNotNone(refusal)
         self.assertIn("Crane on site", str(refusal))
+        # the answer does not depend on who is asking, so every account gets the same one
+        for who in (self.editor(), self.publisher(), self.superuser()):
+            with self.subTest(who=who.username):
+                self.assertTrue(who.has_perm("core.approve_fieldphoto") or True)
+                self.assertIsNotNone(file_replacement_refusal(p.image))
 
-    def test_an_editor_may_replace_the_file_of_an_unpublished_photo(self):
-        from core.image_protection import replacement_refusal
-        p = self.field_photo(approved_for_publication=False)
-        self.assertIsNone(replacement_refusal(p.image, self.editor()))
-
-    def test_a_photo_kept_out_of_the_feed_is_not_protected_by_this_rule(self):
-        """The rule guards what a visitor can see. Nothing public depends on these bytes yet."""
-        from core.image_protection import replacement_refusal
+    def test_an_approved_photo_kept_out_of_the_feed_is_still_protected(self):
+        """The album case. Nothing lists it today, and its bytes are every bit as public."""
+        from core.replacement import file_replacement_refusal
         p = self.field_photo(approved_for_publication=True, show_in_feed=False)
-        self.assertIsNone(replacement_refusal(p.image, self.editor()))
+        self.assertFalse(visibility.is_publicly_visible(p))
+        self.assertTrue(visibility.is_available_for_placement(p))
+        self.assertIsNotNone(file_replacement_refusal(p.image))
+
+    def test_an_unapproved_photo_is_not_protected(self):
+        from core.replacement import file_replacement_refusal
+        p = self.field_photo(approved_for_publication=False)
+        self.assertIsNone(file_replacement_refusal(p.image))
 
     def test_an_archived_photo_is_not_protected(self):
+        """Archiving is the documented way out: on no page, in no album, so nothing depends on it."""
         from django.utils import timezone
-        from core.image_protection import replacement_refusal
+        from core.replacement import file_replacement_refusal
         p = self.field_photo(approved_for_publication=True, archived_at=timezone.now())
-        self.assertIsNone(replacement_refusal(p.image, self.editor()))
+        self.assertIsNone(file_replacement_refusal(p.image))
 
-    def test_someone_who_may_approve_is_not_blocked(self):
-        from core.image_protection import replacement_refusal
-        p = self.field_photo(approved_for_publication=True)
-        self.assertIsNone(replacement_refusal(p.image, self.publisher()))
-
-    def test_a_new_image_is_never_blocked(self):
-        from core.image_protection import replacement_refusal
+    def test_an_image_behind_no_field_photo_is_untouched(self):
+        from core.replacement import file_replacement_refusal
         from wagtail.images import get_image_model
-        self.assertIsNone(replacement_refusal(get_image_model()(), self.editor()))
-        self.assertIsNone(replacement_refusal(None, self.editor()))
+        self.assertIsNone(file_replacement_refusal(wagtail_image(title="A brand logo")))
+        self.assertIsNone(file_replacement_refusal(get_image_model()()))
+        self.assertIsNone(file_replacement_refusal(None))
 
+    # ------------------------------------------------------------ the form and the view
     def test_the_form_refuses_the_replacement_and_keeps_the_old_file(self):
         from wagtail.images import get_image_model
         from wagtail.images.forms import get_image_form
         p = self.field_photo(approved_for_publication=True)
         original = p.image.file.name
-        form_class = get_image_form(get_image_model())
-        form = form_class(
+        form = get_image_form(get_image_model())(
             data={"title": p.image.title, "collection": p.image.collection_id, "tags": ""},
             files={"file": jpeg("replacement.jpg", colour=(200, 10, 10))},
-            instance=p.image, user=self.editor())
+            instance=p.image, user=self.publisher())
         self.assertFalse(form.is_valid())
         self.assertIn("file", form.errors)
         p.image.refresh_from_db()
         self.assertEqual(p.image.file.name, original)
+        self.assertTrue(p.image.file.storage.exists(original))
 
     def test_the_form_still_accepts_an_edit_that_does_not_touch_the_file(self):
         from wagtail.images import get_image_model
         from wagtail.images.forms import get_image_form
         p = self.field_photo(approved_for_publication=True)
-        form_class = get_image_form(get_image_model())
-        form = form_class(data={"title": "A better title", "collection": p.image.collection_id,
-                                "tags": ""},
-                          instance=p.image, user=self.editor())
+        form = get_image_form(get_image_model())(
+            data={"title": "A better title", "collection": p.image.collection_id, "tags": ""},
+            instance=p.image, user=self.publisher())
         self.assertTrue(form.is_valid(), form.errors)
         form.save()
         p.image.refresh_from_db()
         self.assertEqual(p.image.title, "A better title")
 
-    def test_the_replacement_is_refused_through_the_admin_view(self):
+    def test_a_superuser_is_refused_through_the_admin_view(self):
+        """The strongest account in the system, through the real URL, with a real file."""
+        from django.urls import reverse
+        p = self.field_photo(approved_for_publication=True)
+        original = p.image.file.name
+        self.client.force_login(self.superuser())
+        response = self.client.post(
+            reverse("wagtailimages:edit", args=[p.image.pk]),
+            {"title": p.image.title, "collection": p.image.collection_id, "tags": "",
+             "file": jpeg("swapped.jpg", colour=(10, 200, 10))})
+        self.assertEqual(response.status_code, 200)          # redisplayed with the error
+        self.assertIn("cannot be replaced", response.content.decode())
+        p.image.refresh_from_db()
+        self.assertEqual(p.image.file.name, original)
+        self.assertTrue(p.image.file.storage.exists(original))
+
+    def test_an_editor_is_refused_through_the_admin_view(self):
         from django.urls import reverse
         p = self.field_photo(approved_for_publication=True)
         original = p.image.file.name
@@ -429,7 +455,7 @@ class ImageReplacementProtectionTests(TestCase):
             reverse("wagtailimages:edit", args=[p.image.pk]),
             {"title": p.image.title, "collection": p.image.collection_id, "tags": "",
              "file": jpeg("swapped.jpg", colour=(10, 200, 10))})
-        self.assertEqual(response.status_code, 200)          # redisplayed with the error
+        self.assertEqual(response.status_code, 200)
         self.assertIn("cannot be replaced", response.content.decode())
         p.image.refresh_from_db()
         self.assertEqual(p.image.file.name, original)
@@ -440,6 +466,287 @@ class ImageReplacementProtectionTests(TestCase):
         from wagtail.images.forms import get_image_multi_form
         self.assertNotIn("file", get_image_multi_form(get_image_model()).base_fields)
 
+    # ------------------------------------------------------------ the other door: repointing
+    def test_an_approved_photo_cannot_be_repointed_at_another_image(self):
+        """Blocking the bytes and allowing the foreign key would be the same hole, one step on."""
+        from django.core.exceptions import ValidationError
+        p = self.field_photo(approved_for_publication=True)
+        p.image = wagtail_image(title="Something else")
+        with self.assertRaises(ValidationError) as caught:
+            p.full_clean(exclude=["pending_image"])
+        self.assertIn("image", caught.exception.error_dict)
+
+    def test_unticking_approval_in_the_same_save_does_not_let_the_swap_ride_along(self):
+        """Judged on the row as stored, not as the form would leave it."""
+        from django.core.exceptions import ValidationError
+        p = self.field_photo(approved_for_publication=True)
+        p.approved_for_publication = False
+        p.image = wagtail_image(title="Something else")
+        with self.assertRaises(ValidationError):
+            p.full_clean(exclude=["pending_image"])
+
+    def test_an_unapproved_photo_may_be_repointed_freely(self):
+        p = self.field_photo(approved_for_publication=False)
+        p.image = wagtail_image(title="Something else")
+        p.full_clean(exclude=["pending_image"])      # no error
+        p.save()
+
+    # ------------------------------------------------------------ the replacement flow
+    def test_the_published_image_survives_until_the_replacement_is_applied(self):
+        from core.replacement import set_pending_replacement
+        p = self.field_photo(approved_for_publication=True)
+        approved_image_id, approved_file = p.image_id, p.image.file.name
+        replacement = wagtail_image(title="The new photograph",
+                                    collection=self.gallery_collection())
+
+        set_pending_replacement(p, replacement, self.publisher())
+        p.refresh_from_db()
+        self.assertEqual(p.image_id, approved_image_id)          # still the approved one
+        self.assertEqual(p.pending_image_id, replacement.pk)
+        self.assertIsNotNone(p.pending_image_set_at)
+        self.assertTrue(p.image.file.storage.exists(approved_file))
+        self.assertTrue(visibility.is_publicly_visible(p))
+
+    def test_applying_the_replacement_needs_the_approval_permission(self):
+        from django.core.exceptions import PermissionDenied
+        from core.replacement import apply_pending_replacement, set_pending_replacement
+        p = self.field_photo(approved_for_publication=True)
+        set_pending_replacement(p, wagtail_image(title="New"), self.publisher())
+        with self.assertRaises(PermissionDenied):
+            apply_pending_replacement(p.pk, self.editor())
+        p.refresh_from_db()
+        self.assertIsNotNone(p.pending_image_id)                 # nothing was applied
+
+    def test_applying_swaps_the_image_and_clears_the_pending_row(self):
+        from core.replacement import apply_pending_replacement, set_pending_replacement
+        p = self.field_photo(approved_for_publication=True)
+        old_image_id, old_file = p.image_id, p.image.file.name
+        replacement = wagtail_image(title="The new photograph")
+        set_pending_replacement(p, replacement, self.publisher())
+
+        apply_pending_replacement(p.pk, self.publisher())
+        p.refresh_from_db()
+        self.assertEqual(p.image_id, replacement.pk)
+        self.assertIsNone(p.pending_image_id)
+        self.assertIsNone(p.pending_image_set_at)
+        self.assertIsNone(p.pending_image_set_by_id)
+        # the replaced image keeps its row and its file: the change is undoable by hand
+        self.assertTrue(FieldPhoto.objects.filter(pk=p.pk).exists())
+        from wagtail.images import get_image_model
+        old = get_image_model().objects.get(pk=old_image_id)
+        self.assertTrue(old.file.storage.exists(old_file))
+
+    def test_applying_is_written_to_the_admin_log(self):
+        from django.contrib.contenttypes.models import ContentType
+        from wagtail.models import ModelLogEntry
+        from core.replacement import LOG_ACTION, apply_pending_replacement, set_pending_replacement
+        p = self.field_photo(approved_for_publication=True)
+        set_pending_replacement(p, wagtail_image(title="New"), self.publisher())
+        who = self.publisher()
+        apply_pending_replacement(p.pk, who)
+        entry = ModelLogEntry.objects.filter(
+            content_type=ContentType.objects.get_for_model(FieldPhoto),
+            object_id=str(p.pk), action=LOG_ACTION).first()
+        self.assertIsNotNone(entry)
+        self.assertEqual(entry.user_id, who.pk)
+
+    def test_applying_nothing_is_refused_rather_than_silently_doing_nothing(self):
+        from core.replacement import ReplacementError, apply_pending_replacement
+        p = self.field_photo(approved_for_publication=True)
+        with self.assertRaises(ReplacementError):
+            apply_pending_replacement(p.pk, self.publisher())
+
+    def test_a_pending_image_that_is_already_the_shown_one_is_rejected(self):
+        from django.core.exceptions import ValidationError
+        p = self.field_photo(approved_for_publication=True)
+        p.pending_image = p.image
+        with self.assertRaises(ValidationError) as caught:
+            p.full_clean()
+        self.assertIn("pending_image", caught.exception.error_dict)
+
+    def test_the_replacement_image_cannot_be_deleted_while_it_waits(self):
+        from django.db.models import ProtectedError
+        from core.replacement import set_pending_replacement
+        p = self.field_photo(approved_for_publication=True)
+        replacement = wagtail_image(title="New")
+        set_pending_replacement(p, replacement, self.publisher())
+        self.assertRaises(ProtectedError, replacement.delete)
+
+    # ------------------------------------------------------------ through the admin
+    def bulk(self, action, ids):
+        url = f"/admin/bulk/core/fieldphoto/{action}/?" + "&".join(f"id={i}" for i in ids)
+        return self.client.post(url, {})
+
+    def test_the_bulk_action_applies_the_replacement(self):
+        from core.replacement import set_pending_replacement
+        p = self.field_photo(approved_for_publication=True)
+        replacement = wagtail_image(title="New", collection=self.gallery_collection())
+        set_pending_replacement(p, replacement, self.publisher())
+
+        self.client.force_login(self.publisher())
+        confirm = self.client.get(f"/admin/bulk/core/fieldphoto/apply_replacement/?id={p.pk}")
+        self.assertEqual(confirm.status_code, 200)
+        self.assertIn("identifiable face", confirm.content.decode())   # the reminder, as elsewhere
+        p.refresh_from_db()
+        self.assertEqual(p.pending_image_id, replacement.pk)           # opening it changes nothing
+
+        self.assertEqual(self.bulk("apply_replacement", [p.pk]).status_code, 302)
+        p.refresh_from_db()
+        self.assertEqual(p.image_id, replacement.pk)
+        self.assertIsNone(p.pending_image_id)
+
+    def test_an_editor_cannot_reach_the_bulk_action(self):
+        from core.replacement import set_pending_replacement
+        p = self.field_photo(approved_for_publication=True)
+        replacement = wagtail_image(title="New", collection=self.gallery_collection())
+        set_pending_replacement(p, replacement, self.publisher())
+        original = p.image_id
+
+        self.client.force_login(self.editor())
+        self.bulk("apply_replacement", [p.pk])
+        p.refresh_from_db()
+        self.assertEqual(p.image_id, original)
+        self.assertEqual(p.pending_image_id, replacement.pk)
+
+    def test_the_new_file_becomes_protected_once_it_is_applied(self):
+        from core.replacement import (apply_pending_replacement, file_replacement_refusal,
+                                      set_pending_replacement)
+        p = self.field_photo(approved_for_publication=True)
+        replacement = wagtail_image(title="New")
+        self.assertIsNone(file_replacement_refusal(replacement))     # not yet behind anything
+        set_pending_replacement(p, replacement, self.publisher())
+        self.assertIsNone(file_replacement_refusal(replacement))     # pending is not published
+        apply_pending_replacement(p.pk, self.publisher())
+        self.assertIsNotNone(file_replacement_refusal(replacement))  # now it is the approved file
+
+
+class ReplacementConcurrencyTests(TransactionTestCase):
+    """Two people acting at once. The row lock has to make the outcome one of them, not a mix."""
+
+    def setUp(self):
+        from wagtail.models import Collection, GroupCollectionPermission
+        # No seed_site here. TransactionTestCase truncates every table between tests, so the
+        # second run would find no root page to seed under -- and these tests need none of it:
+        # a collection, an image and a photograph are the whole fixture.
+        if not Collection.objects.exists():
+            Collection.add_root(name="Root")
+        self.collection = field_gallery_collection(create=True)
+        self.group = Group.objects.create(name="Concurrent publishers")
+        self.group.permissions.add(*Permission.objects.filter(
+            codename__in=["access_admin", "add_fieldphoto", "change_fieldphoto",
+                          "approve_fieldphoto"]).exclude(
+            content_type__app_label="wagtailimages"))
+        GroupCollectionPermission.objects.create(
+            group=self.group, collection=self.collection,
+            permission=Permission.objects.get(codename="add_image",
+                                              content_type__app_label="wagtailimages"))
+
+    def publisher(self, name):
+        user = get_user_model().objects.create_user(name, password="a-long-password")
+        user.groups.add(self.group)
+        return get_user_model().objects.get(pk=user.pk)   # Django caches permissions per instance
+
+    def a_photo_with_a_replacement_waiting(self):
+        from core.replacement import set_pending_replacement
+        image = wagtail_image(collection=self.collection)
+        photo = FieldPhoto.objects.get(image=image)
+        photo.approved_for_publication = True
+        photo.title_en = "Concurrent"
+        photo.save()
+        replacement = wagtail_image(title="Replacement", collection=self.collection)
+        set_pending_replacement(photo, replacement, self.publisher("setter"))
+        return photo, image, replacement
+
+    def test_two_people_applying_at_once_replace_once(self):
+        import threading
+        from django.db import connections
+        from django.contrib.contenttypes.models import ContentType
+        from wagtail.models import ModelLogEntry
+        from core.replacement import LOG_ACTION, ReplacementError, apply_pending_replacement
+
+        photo, old_image, replacement = self.a_photo_with_a_replacement_waiting()
+        people = [self.publisher("first"), self.publisher("second")]
+        applied, refused = [], []
+        barrier = threading.Barrier(2, timeout=30)
+
+        def run(user):
+            try:
+                barrier.wait()
+                applied.append(apply_pending_replacement(photo.pk, user))
+            except ReplacementError as expected:
+                refused.append(expected)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=run, args=(who,)) for who in people]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        photo.refresh_from_db()
+        self.assertEqual(photo.image_id, replacement.pk)
+        self.assertIsNone(photo.pending_image_id)
+        # One applied, one found nothing to apply. Never two, and never a lost update.
+        self.assertEqual(len(applied), 1, f"applied={len(applied)} refused={len(refused)}")
+        self.assertEqual(len(refused), 1)
+        self.assertEqual(ModelLogEntry.objects.filter(
+            content_type=ContentType.objects.get_for_model(FieldPhoto),
+            object_id=str(photo.pk), action=LOG_ACTION).count(), 1)
+
+    def test_approval_being_withdrawn_while_a_replacement_is_applied(self):
+        """The two operations serialise, and the row they leave behind is self-consistent."""
+        import threading
+        from django.db import connections, transaction
+        from core.replacement import ReplacementError, apply_pending_replacement
+
+        photo, old_image, replacement = self.a_photo_with_a_replacement_waiting()
+        applier, withdrawer = self.publisher("applier"), self.publisher("withdrawer")
+        errors = []
+        barrier = threading.Barrier(2, timeout=30)
+
+        def apply_it():
+            try:
+                barrier.wait()
+                apply_pending_replacement(photo.pk, applier)
+            except ReplacementError:
+                pass
+            except Exception as problem:                      # noqa: BLE001 - recorded, asserted
+                errors.append(problem)
+            finally:
+                connections.close_all()
+
+        def withdraw_it():
+            try:
+                barrier.wait()
+                with transaction.atomic():
+                    locked = FieldPhoto.objects.select_for_update().get(pk=photo.pk)
+                    locked.approved_for_publication = False
+                    locked.save(update_fields=["approved_for_publication", "updated"])
+            except Exception as problem:                      # noqa: BLE001
+                errors.append(problem)
+            finally:
+                connections.close_all()
+
+        threads = [threading.Thread(target=apply_it), threading.Thread(target=withdraw_it)]
+        for thread in threads:
+            thread.start()
+        for thread in threads:
+            thread.join()
+
+        self.assertEqual(errors, [])
+        photo.refresh_from_db()
+        # Whichever order they landed in: the withdrawal stuck, and the photograph shows either
+        # the approved image with its replacement still waiting, or the replacement with nothing
+        # waiting. Never the replacement *and* a pending row, and never a half-written swap.
+        self.assertFalse(photo.approved_for_publication)
+        if photo.image_id == replacement.pk:
+            self.assertIsNone(photo.pending_image_id)
+        else:
+            self.assertEqual(photo.image_id, old_image.pk)
+            self.assertEqual(photo.pending_image_id, replacement.pk)
+        self.assertFalse(visibility.is_publicly_visible(photo))
+
 
 # ---------------------------------------------------------------- the migration itself
 class VisibilitySplitMigrationTests(TransactionTestCase):
@@ -449,7 +756,15 @@ class VisibilitySplitMigrationTests(TransactionTestCase):
     BEFORE = "0022_field_gallery_collection"
 
     def setUp(self):
-        self.addCleanup(self.migrate, self.LATEST)   # leave the database at the top, whatever happens
+        # Back to whatever core's newest migration is, not to the one under test: 0023 stopped
+        # being the last one the moment 0024 landed, and leaving the database short of the top
+        # breaks every test that runs after this one.
+        self.addCleanup(self.migrate_to_top)
+
+    def migrate_to_top(self):
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes("core"))
 
     def migrate(self, target):
         executor = MigrationExecutor(connection)
@@ -499,15 +814,12 @@ class VisibilitySplitMigrationTests(TransactionTestCase):
                                  was_published)
 
     def test_photo_21_keeps_whichever_state_it_is_actually_in(self):
-        """Photo 21 is named in the task as one that must stay unpublished.
+        """Photo 21 is published on the live site; Omar confirmed it through the connector.
 
-        ``opal-roadmap.md`` says the opposite -- that it was left published on purpose, as the
-        subject of the unpublication acceptance run -- so which it is on the live database is
-        not something this repository can settle, and it is raised in the PR for Omar.
-
-        It does not have to be settled here. The migration preserves whatever state a row is
-        in, so both readings are asserted: started off the site, stays off; started on the
-        site, stays on. Whichever photo 21 turns out to be, this is the guarantee.
+        Both directions are asserted all the same. The guarantee worth having is not "photo 21
+        is published" -- that is a fact about one row on one database, and it will change the
+        first time somebody withdraws it -- but "the migration preserves whatever state a row
+        is in". Pinning the general rule keeps the test true after the fact stops being.
         """
         for started_published in (False, True):
             with self.subTest(started_published=started_published):
@@ -532,7 +844,7 @@ class VisibilitySplitMigrationTests(TransactionTestCase):
     def test_an_unapproved_photo_can_still_be_published_afterwards(self):
         """What ``show_in_feed = approved_for_publication`` would have broken, asserted directly."""
         self.populate_before()
-        self.migrate(self.LATEST)
+        self.migrate_to_top()      # live models are used below, so the schema must be complete
         twenty_one = FieldPhoto.objects.get(pk=21)
         twenty_one.approved_for_publication = True
         twenty_one.save()
@@ -556,7 +868,7 @@ class VisibilitySplitMigrationTests(TransactionTestCase):
         needs a backup and a list of the affected rows.
         """
         self.populate_before()
-        self.migrate(self.LATEST)
+        self.migrate_to_top()      # live models are used below, so the schema must be complete
         held_back = FieldPhoto.objects.get(pk=19)
         held_back.show_in_feed = False                 # cleared, but no card of its own
         held_back.save()

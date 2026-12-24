@@ -1810,7 +1810,8 @@ class FieldPhotoTests(TestCase):
         # this read worked by luck; 0023 adds two columns and ends that. Running forward is also
         # the more honest comparison: it asks whether the data survived the whole path, not only
         # the hop that this test drives.
-        MigrationExecutor(connection).migrate([("core", "0023_gallery_visibility_split")])
+        forward = MigrationExecutor(connection)
+        forward.migrate(forward.loader.graph.leaf_nodes("core"))
         self.assertEqual((list(FieldPhoto.objects.order_by("pk").values()), list(GalleryCategory.objects.values()),
                           list(Image.objects.order_by("pk").values_list("pk", "file"))), before)
         for name in files:

@@ -1029,6 +1029,16 @@ class FieldPhoto(models.Model):
     archived_at = models.DateTimeField(
         "Archived", null=True, blank=True, editable=False,
         help_text="When set, the photo is hidden everywhere and no file is deleted.")
+    pending_image = models.ForeignKey(
+        "wagtailimages.Image", null=True, blank=True, on_delete=models.PROTECT, related_name="+",
+        verbose_name="Replacement image awaiting approval",
+        help_text="Upload the new photograph as a new image and choose it here. The photo keeps "
+                  "showing its approved image until somebody who can approve photographs applies "
+                  "the replacement from the Photos list.")
+    pending_image_set_at = models.DateTimeField(null=True, blank=True, editable=False)
+    pending_image_set_by = models.ForeignKey(
+        settings.AUTH_USER_MODEL, null=True, blank=True, on_delete=models.SET_NULL,
+        related_name="+", editable=False)
     featured = models.BooleanField("Featured photo", default=False,
                                    help_text="Shown larger in the gallery. Only the first two featured photos lead.")
     show_on_homepage = models.BooleanField(
@@ -1046,6 +1056,7 @@ class FieldPhoto(models.Model):
 
     panels = [
         FieldPanel("image"),
+        FieldPanel("pending_image"),
         bi("alt"), bi("title"), bi("caption"),
         FieldRowPanel([FieldPanel("category"), FieldPanel("featured")]),
         FieldRowPanel([FieldPanel("show_on_homepage"), FieldPanel("home_order")]),
@@ -1120,6 +1131,19 @@ class FieldPhoto(models.Model):
     def thumbnail(self):
         return self.image.get_rendition("fill-96x96|format-webp").img_tag({"loading": "lazy"})
     thumbnail.short_description = "Photo"
+
+    def replacement_state(self):
+        """Admin column: whether a replacement image is waiting on this photo."""
+        if self.pending_image_id is None:
+            return ""
+        return "Replacement waiting · بديل بانتظار الاعتماد"
+    replacement_state.short_description = "Replacement?"
+
+    def clean(self):
+        """An approved photograph's image is not changed in place; a replacement is applied."""
+        super().clean()
+        from .replacement import validate
+        validate(self)
 
     def visibility_state(self):
         """One admin column that answers "can a visitor see this?" without reading tick boxes.

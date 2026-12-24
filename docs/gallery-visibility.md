@@ -50,6 +50,10 @@ that product equal `approved_for_publication` — the rule that was in force the
 migration ran. Nothing appears that was not already appearing; nothing disappears. An unapproved
 photograph (photo 21 among them) stays unapproved and stays off the site.
 
+Photo 21 is **published** on the live site (confirmed by Omar through the Opal MCP connector),
+and the backfill preserves that: approval is untouched and the feed flag is on, so it stays
+exactly where it was.
+
 The Phase 0 report proposed `show_in_feed = approved_for_publication`. **That was wrong**, and
 this is the correction. It gives the same gallery today and a broken one tomorrow: every
 currently unapproved photograph would be left with the feed flag off, so approving it later would
@@ -87,6 +91,16 @@ from core.visibility import state_of
 Nothing in this migration touches a file, a Wagtail image, a publication record or an
 unpublication record, so a rollback never loses media or audit history.
 
+### `core 0024` (the pending replacement columns)
+
+`migrate core 0023` drops `pending_image`, `pending_image_set_at` and `pending_image_set_by`.
+A replacement that had been attached but not yet applied is lost — which image was proposed,
+when, and by whom. **Nothing public moves**, because a pending replacement was never public, and
+no image file is deleted: the proposed image stays in Wagtail Images and can be attached again.
+
+Replacements that were already *applied* are unaffected. The swap is an ordinary value in
+`image`, and the Wagtail admin log entry recording it survives.
+
 ## Replacing the file under a published photograph
 
 ### What was open
@@ -122,28 +136,66 @@ One web path, so one guard, placed on the form base that every view builds its f
 
 ### What is enforced now
 
-`core/image_protection.py` refuses to replace the file of an image behind a **publicly visible**
-photograph unless the user holds `core.approve_fieldphoto`.
+**The file behind an approved, unarchived field photograph is immutable, for everyone.** No
+permission exempts an account — publishers and superusers are refused exactly as editors are.
+Holding `core.approve_fieldphoto` means being trusted to decide what goes on the site; it does
+not mean being able to change what is already on the site without that decision being made and
+recorded.
 
-Purely restrictive. Nobody gains an ability. An image behind nothing public, behind a photograph
-that is not approved, behind one kept out of the feed, or behind an archived one, is edited
-exactly as before — and every other field on the form (title, description, collection, tags,
-focal point) is untouched in every case.
+Protection follows **approval**, not the gallery feed:
 
-### What is deliberately **not** enforced, and needs a decision
+```
+protected = approved_for_publication AND NOT archived
+```
 
-A user who **does** hold `core.approve_fieldphoto` can still replace the file, and that still
-leaves no publication record. Closing it means choosing what should happen instead, and every
-option changes what the public sees as a side effect of an admin action — which is an editorial
-workflow decision, not a bug fix. The options, for Omar:
+That is `core.visibility.AVAILABLE_FOR_PLACEMENT`, the same predicate an album will use to
+decide whether it may show something. A photograph cleared for publication but deliberately kept
+out of the feed is protected too — that is exactly the state an album asset will be in, and its
+bytes are every bit as public.
 
-| Option | Behaviour | For | Against |
-|---|---|---|---|
-| **A. Leave it** | A publisher may replace; no record | Publishers hold approval authority anyway | The live gallery changes with no audit trail |
-| **B. Refuse for everyone** | Withdraw the photo first, then replace | Simplest rule, no surprises | Blocks a legitimate correction behind two extra steps |
-| **C. Accept and withdraw** | The file is replaced and `approved_for_publication` is cleared, so the photo leaves the site until it is approved again | Fails closed; the new bytes are never live unapproved; matches "must not bypass approval" exactly | A photograph silently disappears from the site as a side effect of editing an image |
+**Archiving is the way out.** An archived photograph is on no page and in no album, so nothing
+public depends on its bytes and they become editable again.
 
-**Recommendation: C**, with the withdrawal written to the admin log and shown as a message on
-the form. It is the only one of the three in which new bytes can never be public without someone
-approving them, and the surprise it causes is in the safe direction. Not implemented: it is a
-change to what the public sees, and P1 was scoped to make no such change.
+Two doors are guarded, not one. Blocking the file but letting the foreign key swing at a
+different image would be the same hole with one more step in it:
+
+| Door | Guard | Where |
+|---|---|---|
+| Replacing the image's file | `replacement.file_replacement_refusal` | `ProtectedImageForm.clean_file`, via `WAGTAILIMAGES_IMAGE_FORM_BASE` |
+| Repointing a photo at another image | `replacement.image_change_refusal` | `FieldPhoto.clean` |
+
+The second is judged on the row **as stored**, not as the form would leave it, so a save that
+unticks approval and swings the image at once cannot let the second change ride on the first.
+
+### How a published photograph is changed
+
+1. **Upload the new photograph as a new image.** The approved file is never overwritten, so it
+   is still there if the replacement turns out to be wrong.
+2. **Attach it** under *Replacement image awaiting approval* (`pending_image`) on the field
+   photo. Nothing public changes: the site still serves the approved image.
+3. **Someone who may approve photographs applies it** — Field gallery → Photos → select →
+   *Apply replacement image*, which shows a confirmation listing exactly what will change.
+4. The swap happens under a row lock, the pending fields are cleared, and the Wagtail admin log
+   records who applied it, when, and which image was replaced.
+
+The replaced Wagtail image keeps its row, its file and its renditions. Nothing is deleted, so
+the change can be undone by hand, and anything else still pointing at that image keeps working.
+
+`apply_pending_replacement` is the only thing in the project that moves `pending_image` onto
+`image`. It takes the row lock first, so two people applying at once resolve to one application
+and one no-op rather than to two log entries and a lost update.
+
+> **A PostgreSQL note worth keeping.** The lock is taken on the bare row, with no
+> `select_related`. A locking `SELECT` across a join can fail to find the row at all once the
+> transaction it waited for has updated it, because the re-check after the lock is released runs
+> against the join rather than the single row — and `select_related` on a nullable foreign key
+> produces an outer join, which PostgreSQL refuses to lock in the first place.
+> `test_two_people_applying_at_once_replace_once` found this; it is not theoretical.
+
+### What this costs
+
+- Correcting a published photograph is three steps instead of one, and the second and third are
+  done by different people when the editor is not a publisher. That is the point.
+- Storage grows: the replaced image is kept rather than deleted. A field photograph is a few
+  hundred kilobytes, and keeping the file someone approved is worth more than the space.
+- An image behind no field photograph — brand artwork, page heroes — is completely unaffected.
