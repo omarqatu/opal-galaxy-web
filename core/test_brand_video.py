@@ -565,6 +565,15 @@ class PlayerStylesOnPhones(TestCase):
         start = css.index("@media (max-width:860px){")
         return css[start:css.index("\n}", start)]
 
+    def test_a_closed_player_is_not_left_sitting_in_the_page(self):
+        """The phone rules give .vmodal a display of its own, and an author rule beats the
+        browser's "a closed dialog is hidden". Without the guard below, the closed player stayed
+        on the page as a full-screen navy panel over the equipment cards — which is exactly what
+        happened on the live site."""
+        css = self.css()
+        self.assertIn(".vmodal:not([open]){display:none}", css)
+        self.assertIn("display:grid", self.phone_block())    # the rule the guard is there for
+
     def test_the_close_button_is_a_solid_surface(self):
         rule = self.css().split(".vmodal__close{")[1].split("}")[0]
         self.assertIn("background:var(--navy)", rule)

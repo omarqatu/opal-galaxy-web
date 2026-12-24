@@ -59,6 +59,10 @@
 .vmodal{border:0;padding:0;background:transparent;overflow:visible;
   inline-size:min(92vw,70rem);max-inline-size:min(92vw,70rem);max-block-size:92vh}
 .vmodal::backdrop{background:rgba(11,26,43,.92)}
+/* A dialog is hidden until it is opened — but the phone rules below give .vmodal a display of its
+   own, and an author rule beats the browser's. Without this the closed player stayed in the page
+   as a full-screen navy panel, absolutely positioned over the equipment cards. */
+.vmodal:not([open]){display:none}
 .vmodal__frame{position:relative;display:grid;place-items:center}
 .vmodal__video{display:block;inline-size:100%;max-block-size:82vh;background:var(--navy);
   object-fit:contain;border-radius:var(--radius-s)}
