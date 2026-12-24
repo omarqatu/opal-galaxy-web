@@ -546,3 +546,44 @@ class DraftPreviewPermissions(BrandVideoBase):
         self.client.force_login(user)
         # the page right opens the draft; the collection password still stands in the way
         self.assertEqual(self.client.get(self.url).status_code, 404)
+
+
+class PlayerStylesOnPhones(TestCase):
+    """The phone viewer's two rules that a careless edit would quietly undo.
+
+    Both were real defects found on the live site: a translucent close button that disappeared
+    against the navy backdrop and washed out over a pale frame, and a video whose height came from
+    its own aspect ratio, so a 9:16 cut sat under the close button and ran past the screen.
+    """
+
+    def css(self):
+        from django.conf import settings
+        return (settings.BASE_DIR / "static/css/additions.css").read_text()
+
+    def phone_block(self):
+        css = self.css()
+        start = css.index("@media (max-width:860px){")
+        return css[start:css.index("\n}", start)]
+
+    def test_the_close_button_is_a_solid_surface(self):
+        rule = self.css().split(".vmodal__close{")[1].split("}")[0]
+        self.assertIn("background:var(--navy)", rule)
+        self.assertIn("border:2px solid var(--white)", rule)
+        self.assertNotIn("rgba", rule)              # nothing translucent to vanish into the backdrop
+
+    def test_the_picture_is_measured_against_a_definite_track(self):
+        block = self.phone_block()
+        self.assertIn("grid-template-rows:minmax(0,1fr)", block)
+        self.assertIn("max-block-size:100%", block)
+        self.assertNotIn("calc(100dvh - 5rem)", block)   # the old rule the picture could outgrow
+
+    def test_the_close_button_has_a_band_of_its_own_above_the_picture(self):
+        block = self.phone_block()
+        self.assertIn("padding-block:calc(env(safe-area-inset-top,0px) + 3.75rem)", block)
+        # 3.75rem is 60px: the button is 44px tall and sits 12px down, so the picture starts below it
+        self.assertIn("inset-block-start:calc(env(safe-area-inset-top,0px) + .75rem)", block)
+
+    def test_a_sideways_phone_sizes_the_poster_from_the_screen_height(self):
+        css = self.css()
+        self.assertIn("@media (max-width:860px) and (max-height:520px){", css)
+        self.assertIn("block-size:68vh", css)

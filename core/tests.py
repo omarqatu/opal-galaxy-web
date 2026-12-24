@@ -917,6 +917,18 @@ class DesignSystemTests(TestCase):
             found |= set(re.findall(r"(?:max|min)-width:\s*(\d+)px", self.css(name)))
         self.assertLessEqual(found - {"399", "400", "641"}, {"480", "640", "860", "1024", "1180", "1380"})
 
+    def test_the_header_name_wraps_instead_of_being_chopped(self):
+        """On a 320 px phone the header row leaves 82 px for the name while "OPAL GALAXY" wants
+        118 px. It used to be cut mid-word — in Arabic the cut falls at the start of the line, so
+        the header read "L GALAXY". It now wraps, and still sits on one line wherever it fits."""
+        css = self.css("components.css")
+        phones = css[css.index("/* phones: the header row must fit logo"):]
+        phones = phones[:phones.index("\n}")]
+        self.assertIn(".site-header .logo b{white-space:normal", phones)
+        self.assertNotIn(".site-header .logo b,.site-header .logo small{white-space:nowrap", phones)
+        # the tagline goes on the narrowest phones in both languages, not English alone
+        self.assertIn("@media (max-width:399px){.site-header .logo small{display:none}}", css)
+
     def test_type_scale_and_new_colour_tokens(self):
         import re
         tokens = self.css("tokens.css")
