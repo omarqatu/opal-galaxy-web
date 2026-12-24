@@ -1805,6 +1805,13 @@ class FieldPhotoTests(TestCase):
                          ("عنوان", "تعليق", "نص بديل", category.pk, True, True, photos[0].image_id))
         self.assertEqual((rows[0]["field_photo_id"], rows[1]["field_photo_id"]), (photos[0].pk, None))
         self.assertNotIn("core_galleryitem", connection.introspection.table_names())
+        # Back to the top before comparing with the live models. Until core 0023 no migration
+        # after 0012 altered FieldPhoto, so the model and the 0012 schema happened to agree and
+        # this read worked by luck; 0023 adds two columns and ends that. Running forward is also
+        # the more honest comparison: it asks whether the data survived the whole path, not only
+        # the hop that this test drives.
+        forward = MigrationExecutor(connection)
+        forward.migrate(forward.loader.graph.leaf_nodes("core"))
         self.assertEqual((list(FieldPhoto.objects.order_by("pk").values()), list(GalleryCategory.objects.values()),
                           list(Image.objects.order_by("pk").values_list("pk", "file"))), before)
         for name in files:

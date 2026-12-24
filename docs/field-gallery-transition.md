@@ -10,7 +10,11 @@ The gallery is a native Wagtail feature built on one model, `FieldPhoto`, manage
 
 ## How it works
 
-- A photo is public only when "Approved for publication" is ticked.
+- A photo is public only when "Approved for publication" is ticked. Since `core 0023` that
+  is the gate and not the whole rule: "Show as its own gallery entry" must be ticked too
+  for the photo to get a card of its own. Both are on by default for every photo that
+  existed before that migration, so nothing changed for them. See
+  [gallery-visibility.md](gallery-visibility.md).
 - Home page: up to eight approved photos with "Show on homepage", lowest "Homepage order" first.
 - Gallery page: photos with a manual number first (lowest first), then the rest newest first; 24 per page; category filter.
 - The image file exists once, in Wagtail Images. A photo record cannot lose its image: an image in use cannot be deleted.

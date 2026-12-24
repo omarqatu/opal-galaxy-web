@@ -33,6 +33,8 @@ from django.core.exceptions import ValidationError
 from django.db import models, transaction
 from django.utils import timezone
 
+from core import visibility
+
 from . import oauth, preview
 from .models import PublicationRecord, UnpublicationRecord, UnpublicationRequest
 from .publication import gallery_url, photo_urls  # the one source of public URLs
@@ -123,12 +125,18 @@ def _require_enabled():
 def published_photos():
     """Every photograph a visitor can see, by the site's own rule and no other.
 
-    ``approved_for_publication`` is the whole of public eligibility on this site -- the home page,
-    the gallery page and the category filter all start from exactly this queryset -- so this is
-    the one place that rule is read, rather than a second opinion about it.
+    The rule is ``core.visibility``'s and no other: approved by a person, wanted as an entry of
+    its own, not archived. The home page, the gallery page and the category filter all start
+    from the same function, so this is one reading of that rule rather than a second opinion
+    about it.
+
+    Before the feed flag was split out of approval the rule was a single boolean, and for every
+    photograph that existed then the two say the same thing -- the migration saw to that. What
+    changes is that a photograph deliberately kept out of the feed is no longer described as
+    published, which is what an honest answer requires.
     """
-    from core.models import FieldPhoto
-    return FieldPhoto.objects.filter(approved_for_publication=True)
+    from core.visibility import feed_photos
+    return feed_photos()
 
 
 def homepage_photo_ids() -> list[int]:
@@ -212,9 +220,16 @@ def describe(photo, *, on_homepage_ids=None, publication_time=None) -> dict:
         "show_on_homepage": photo.show_on_homepage,
         "home_order": photo.home_order,
         "sort_order": photo.sort_order,
-        "published": photo.approved_for_publication,
-        "publication_status": ("published" if photo.approved_for_publication
+        # Whether a visitor can find it, not merely whether a person cleared it. The two fields
+        # below say which of the two answers moved, so a client never has to guess.
+        "published": visibility.is_publicly_visible(photo),
+        "publication_status": ("published" if visibility.is_publicly_visible(photo)
                                else "not_published"),
+        # Added, never replacing anything: an existing client reads the keys it always read.
+        "approved_for_publication": photo.approved_for_publication,
+        "show_in_feed": photo.show_in_feed,
+        "archived": visibility.is_archived(photo),
+        "visibility_state": visibility.state_of(photo),
         "published_at": when.isoformat() if when else None,
         "published_at_source": source,
         "version": photo.fingerprint(),
@@ -487,7 +502,7 @@ def prepare(user, *, photo_ids, oauth_client=None) -> tuple[UnpublicationRequest
             excluded.append({"photo_id": pk, "title_en": "", "title_ar": "",
                              "reasons": ["There is no photograph with this id."]})
             continue
-        if not photo.approved_for_publication:
+        if not visibility.is_publicly_visible(photo):
             excluded.append({"photo_id": pk, "title_en": photo.title_en or "",
                              "title_ar": photo.title_ar or "",
                              **_category_names(photo),
@@ -701,7 +716,7 @@ def _apply(user, record: UnpublicationRequest, *, oauth_client=None) -> dict:
         if photo is None:
             changed.append(f"{pk}: the photograph no longer exists")
             continue
-        if not photo.approved_for_publication:
+        if not visibility.is_publicly_visible(photo):
             # Not a change that invalidates anything: the request asked for it to be off the
             # gallery and it already is. Reported as already_unpublished, which is what makes a
             # repeat of the whole operation safe.
@@ -735,7 +750,7 @@ def _apply(user, record: UnpublicationRequest, *, oauth_client=None) -> dict:
                    "title_en": entry.get("title_en", ""),
                    "title_ar": entry.get("title_ar", ""),
                    "category": entry.get("category", "")}
-        if not photo.approved_for_publication:
+        if not visibility.is_publicly_visible(photo):
             already += 1
             results.append({**outcome, "status": "already_unpublished",
                             **photo_urls(photo)})

@@ -2,6 +2,7 @@ import django_filters
 from wagtail.snippets.models import register_snippet
 from django import forms
 from django.db.models import F
+from django.core.exceptions import PermissionDenied
 from django.shortcuts import redirect
 from django.template.loader import render_to_string
 from django.urls import path, reverse
@@ -22,9 +23,11 @@ class FieldPhotoViewSet(SnippetViewSet):
     model = FieldPhoto
     icon = "image"
     menu_label = "Photos"
-    list_display = ["thumbnail", "__str__", "category", "approved_for_publication", "featured",
+    list_display = ["thumbnail", "__str__", "category", "visibility_state",
+                    "replacement_state", "approved_for_publication", "show_in_feed", "featured",
                     "show_on_homepage", "created"]
-    list_filter = ["category", "approved_for_publication", "featured", "show_on_homepage"]
+    list_filter = ["category", "approved_for_publication", "show_in_feed", "featured",
+                   "show_on_homepage"]
     search_fields = ["title_en", "title_ar", "caption_en", "caption_ar", "alt_en", "alt_ar", "image__title"]
     list_per_page = 50
     ordering = [F("sort_order").asc(nulls_last=True), "-created", "-pk"]
@@ -171,8 +174,52 @@ class SetCategoryBulkAction(FieldPhotoBulkAction):
         return {"category": self.cleaned_form.cleaned_data["category"]}
 
 
-for _action in (ApproveBulkAction, WithdrawBulkAction, ShowOnHomeBulkAction, HideFromHomeBulkAction, SetCategoryBulkAction):
+class ApplyReplacementBulkAction(FieldPhotoBulkAction):
+    """Apply the replacement image waiting on a photo. The only way an approved file changes.
+
+    A bulk action rather than a tick box on the edit form, because Wagtail gives it a
+    confirmation screen listing exactly which photographs are about to change -- and "explicit
+    approval" ought to look like somebody reading a list and pressing a button.
+    """
+    display_name = "Apply replacement image"
+    action_type = "apply_replacement"
+    aria_label = "Apply the replacement image waiting on the selected photos"
+    action_priority = 15
+    permission = "core.approve_fieldphoto"
+    question = ("Apply the replacement images? Each photo will start showing its replacement at "
+                "once. Check first that the new photograph shows no identifiable face or vehicle "
+                "number plate without permission or redaction. The image being replaced is kept.")
+    done = "photo(s) now show their replacement image."
+
+    def check_perm(self, photo):
+        return self.request.user.has_perm(self.permission) and photo.pending_image_id is not None
+
+    @classmethod
+    def execute_action(cls, objects, values=None, user=None, **kwargs):
+        from .replacement import ReplacementError, apply_pending_replacement
+        applied = 0
+        for photo in objects:
+            try:
+                apply_pending_replacement(photo.pk, user)
+            except (ReplacementError, PermissionDenied):
+                continue              # nothing waiting, or no longer allowed: left untouched
+            applied += 1
+        return applied, 0
+
+    def get_execution_context(self):
+        return {**super().get_execution_context(), "user": self.request.user}
+
+
+for _action in (ApproveBulkAction, WithdrawBulkAction, ShowOnHomeBulkAction, HideFromHomeBulkAction,
+                SetCategoryBulkAction, ApplyReplacementBulkAction):
     hooks.register("register_bulk_action", _action)
+
+
+@hooks.register("register_log_actions")
+def gallery_log_actions(actions):
+    from .replacement import LOG_ACTION
+    actions.register_action(LOG_ACTION, "Apply replacement image",
+                            "Replaced the image this photo shows")
 
 
 # ---------------------------------------------------------------- contact settings on the dashboard
