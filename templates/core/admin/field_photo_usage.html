@@ -1,0 +1,44 @@
+{% load i18n %}
+{% comment %}
+"Where used", on the photo's own edit page. Read-only on purpose: this panel answers a question
+before somebody acts, and a panel that could also act on its answer would be a second route to
+publication sitting next to the first.
+{% endcomment %}
+<div class="w-form-width">
+  <p><b>{{ summary.state_label_en }} · {{ summary.state_label_ar }}</b></p>
+
+  {% if summary.placements %}
+    <p>{% translate "Shown to visitors in:" %}</p>
+    <ul>
+      {% for place in summary.placements %}
+        <li>
+          {% if place.url %}<a href="{{ place.url }}">{{ place.label_en }}</a>{% else %}{{ place.label_en }}{% endif %}
+          · {{ place.label_ar }}
+        </li>
+      {% endfor %}
+    </ul>
+  {% else %}
+    <p>{% translate "No visitor can see this photo at the moment." %} · لا يراها أي زائر حالياً.</p>
+  {% endif %}
+
+  {% if summary.references %}
+    <p>{% translate "The same image file is also used by:" %} · ويُستخدم الملف نفسه في:</p>
+    <ul>
+      {% for ref in summary.references %}
+        <li>{% if ref.url %}<a href="{{ ref.url }}">{{ ref.label_en }}</a>{% else %}{{ ref.label_en }}{% endif %}</li>
+      {% endfor %}
+    </ul>
+  {% endif %}
+
+  {% if summary.is_referenced %}
+    <p><b>{% translate "This photo is in use, so its image file cannot be deleted." %}</b>
+       · هذه الصورة قيد الاستخدام، فلا يمكن حذف ملفها.</p>
+  {% endif %}
+
+  {% if summary.provenance %}
+    <p>{% translate "History:" %} · السجلّ:</p>
+    <ul>
+      {% for item in summary.provenance %}<li>{{ item.label_en }} · {{ item.label_ar }}</li>{% endfor %}
+    </ul>
+  {% endif %}
+</div>

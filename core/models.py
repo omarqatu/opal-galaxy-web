@@ -752,8 +752,12 @@ class HomePage(RoutablePageMixin, Page):
     HOME_GALLERY_LIMIT = 8
 
     def approved_gallery(self):
-        """Photos a visitor may see: approved field photos, manual order first, then newest."""
-        return FieldPhoto.objects.filter(approved_for_publication=True)
+        """Photos a visitor may see as entries of their own, manual order first, then newest.
+
+        One rule, read from ``core.visibility``: approved, wanted in the feed, not archived.
+        """
+        from .visibility import feed_photos
+        return feed_photos()
 
     def home_gallery(self):
         """Up to eight approved photos explicitly marked "Show on homepage", in their homepage order."""
@@ -977,8 +981,23 @@ class GalleryCategory(models.Model):
 
     @classmethod
     def with_approved_photos(cls):
-        """Only categories that have at least one approved photo are offered to visitors."""
-        return cls.objects.filter(field_photos__approved_for_publication=True).distinct()
+        """Only categories that have at least one photo a visitor can see are offered to them.
+
+        The rule itself lives in ``core.visibility`` and is read from there, so a category can
+        never be offered on a rule that disagrees with the one the grid below it uses.
+        """
+        from .visibility import feed_photos
+        return cls.objects.filter(pk__in=feed_photos().values("category_id")).distinct()
+
+
+def _usage_panel():
+    """The "Where used" panel, imported when the class body runs rather than at module top.
+
+    ``core.panels`` pulls in the admin panel machinery, and ``core.models`` is imported very
+    early; deferring the import by one step keeps that order from mattering.
+    """
+    from .panels import PhotoUsagePanel
+    return PhotoUsagePanel(heading="Where used · أين تُستخدم")
 
 
 class FieldPhoto(models.Model):
@@ -999,9 +1018,17 @@ class FieldPhoto(models.Model):
                                  related_name="field_photos")
     approved_for_publication = models.BooleanField(
         "Approved for publication", default=False,
-        help_text="The photo appears on the site only when this is ticked. Tick it after checking that the "
-                  "photo shows no identifiable face or vehicle number plate, or that permission was given "
-                  "or the photo was redacted.")
+        help_text="The privacy check, and the gate on every public appearance: nothing is shown to a "
+                  "visitor without it. Tick it after checking that the photo shows no identifiable face "
+                  "or vehicle number plate, or that permission was given or the photo was redacted.")
+    show_in_feed = models.BooleanField(
+        "Show as its own gallery entry", default=True,
+        help_text="Give this photo a card of its own in the gallery and on the home page. Untick it to "
+                  "keep the photo approved and reusable without it appearing on its own. It is only ever "
+                  "shown when 'Approved for publication' is ticked as well.")
+    archived_at = models.DateTimeField(
+        "Archived", null=True, blank=True, editable=False,
+        help_text="When set, the photo is hidden everywhere and no file is deleted.")
     featured = models.BooleanField("Featured photo", default=False,
                                    help_text="Shown larger in the gallery. Only the first two featured photos lead.")
     show_on_homepage = models.BooleanField(
@@ -1024,6 +1051,10 @@ class FieldPhoto(models.Model):
         FieldRowPanel([FieldPanel("show_on_homepage"), FieldPanel("home_order")]),
         FieldPanel("sort_order"),
         FieldPanel("approved_for_publication", permission="core.approve_fieldphoto"),
+        # Which public placements the photo gets is the same kind of decision as whether it may
+        # be public at all, so it sits behind the same permission rather than a weaker one.
+        FieldPanel("show_in_feed", permission="core.approve_fieldphoto"),
+        _usage_panel(),
     ]
 
     class Meta:
@@ -1037,7 +1068,10 @@ class FieldPhoto(models.Model):
 
     #: Everything a prepared unpublication is bound to. Named once so the fingerprint and the
     #: audit record can never describe different sets of fields.
-    PUBLICATION_SETTINGS = ("featured", "show_on_homepage", "home_order", "sort_order")
+    #: ``show_in_feed`` is appended rather than inserted: the order is part of the fingerprint,
+    #: and keeping the first four where they were means only the new field moves the hash.
+    PUBLICATION_SETTINGS = ("featured", "show_on_homepage", "home_order", "sort_order",
+                            "show_in_feed")
 
     def fingerprint(self) -> str:
         """The identity of this photograph as it is published right now.
@@ -1072,6 +1106,10 @@ class FieldPhoto(models.Model):
         parts += [(getattr(self, f) or "") for f in
                   ("title_en", "title_ar", "alt_en", "alt_ar", "caption_en", "caption_ar")]
         parts += [str(getattr(self, f)) for f in self.PUBLICATION_SETTINGS]
+        # Archiving hides the photograph everywhere, so a request prepared before it must not
+        # survive it. ``updated`` would catch it on its own; naming it is cheaper than making a
+        # reader work that out.
+        parts.append(self.archived_at.isoformat() if self.archived_at else "")
         parts.append(self.updated.isoformat() if self.updated else "")
         return hashlib.sha256("\x1f".join(parts).encode()).hexdigest()[:32]
 
@@ -1082,6 +1120,17 @@ class FieldPhoto(models.Model):
     def thumbnail(self):
         return self.image.get_rendition("fill-96x96|format-webp").img_tag({"loading": "lazy"})
     thumbnail.short_description = "Photo"
+
+    def visibility_state(self):
+        """One admin column that answers "can a visitor see this?" without reading tick boxes.
+
+        The two booleans beside it say *why*; this says *what*, in the same words the MCP tools
+        and the Where used panel use, because three vocabularies for one fact is two too many.
+        """
+        from .visibility import STATE_LABELS, state_of
+        english, arabic = STATE_LABELS[state_of(self)]
+        return f"{english} · {arabic}"
+    visibility_state.short_description = "On the site?"
 
 
 class FaqItem(_Bi):
@@ -1195,7 +1244,8 @@ class ContentPage(Page):
         row is never lopsided, and with no featured photo the grid is uniform.
         """
         from django.core.paginator import Paginator
-        approved = FieldPhoto.objects.filter(approved_for_publication=True)
+        from .visibility import feed_photos
+        approved = feed_photos()
         categories = list(GalleryCategory.with_approved_photos())
         active = next((c for c in categories if c.slug == category_slug), None)
         if active:
@@ -1378,6 +1428,9 @@ def photo_for_uploaded_image(sender, instance, **kwargs):
         return
     collection = field_gallery_collection()
     if collection and instance.collection_id == collection.pk and not FieldPhoto.objects.filter(image=instance).exists():
+        # Both publication fields keep their defaults: approved_for_publication is false, so the
+        # photo is invisible whatever else is set, and show_in_feed is true, so ticking approval
+        # later puts it on the gallery exactly as it always did.
         FieldPhoto.objects.create(image=instance)
 
 

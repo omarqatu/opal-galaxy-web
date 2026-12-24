@@ -22,9 +22,11 @@ class FieldPhotoViewSet(SnippetViewSet):
     model = FieldPhoto
     icon = "image"
     menu_label = "Photos"
-    list_display = ["thumbnail", "__str__", "category", "approved_for_publication", "featured",
+    list_display = ["thumbnail", "__str__", "category", "visibility_state",
+                    "approved_for_publication", "show_in_feed", "featured",
                     "show_on_homepage", "created"]
-    list_filter = ["category", "approved_for_publication", "featured", "show_on_homepage"]
+    list_filter = ["category", "approved_for_publication", "show_in_feed", "featured",
+                   "show_on_homepage"]
     search_fields = ["title_en", "title_ar", "caption_en", "caption_ar", "alt_en", "alt_ar", "image__title"]
     list_per_page = 50
     ordering = [F("sort_order").asc(nulls_last=True), "-created", "-pk"]

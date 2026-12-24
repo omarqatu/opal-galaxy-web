@@ -90,6 +90,14 @@ cleared. An editor who cannot tick it must not be able to untick it through a di
 a second permission meaning almost the same thing would be one more thing to get wrong when
 somebody is set up.
 
+Since `core 0023` that field is the *gate* rather than the whole rule: a photograph is on
+the gallery when it is approved **and** `show_in_feed` is set **and** it is not archived.
+Every photograph that existed before the migration has the other two at their permissive
+defaults, so no tool answers differently for any of them. `published` in the tool output
+now reports what a visitor can actually find; `approved_for_publication`, `show_in_feed`,
+`archived` and `visibility_state` were added beside it and nothing was removed. See
+[gallery-visibility.md](gallery-visibility.md).
+
 `gallery:publish` is never part of a default grant. The authorization endpoint strips it from
 whatever a client asks for and puts it back only if the person ticks the publication box on the
 consent page — a box that appears only when `OPAL_MCP_PUBLICATION_ENABLED` is on **and** the

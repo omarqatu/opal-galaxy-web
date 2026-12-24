@@ -105,10 +105,12 @@ def photo_urls(photo) -> dict:
 
 def homepage_slots() -> dict:
     """How many home page gallery slots are in use, against the limit the template enforces."""
-    from core.models import FieldPhoto, HomePage
+    from core.models import HomePage
+    from core.visibility import feed_photos
     limit = HomePage.HOME_GALLERY_LIMIT
-    used = FieldPhoto.objects.filter(approved_for_publication=True,
-                                     show_on_homepage=True).count()
+    # The same rule the home page itself uses, read from the same place: a count taken on a
+    # different rule from the template's would quietly mis-state how much room is left.
+    used = feed_photos().filter(show_on_homepage=True).count()
     return {"limit": limit, "used": used, "remaining": max(0, limit - used)}
 
 

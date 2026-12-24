@@ -153,6 +153,12 @@ WAGTAIL_SITE_NAME = "Opal Galaxy"
 WAGTAILADMIN_BASE_URL = SITE_BASE_URL or "http://localhost:8000"
 WAGTAIL_I18N_ENABLED = False
 WAGTAILIMAGES_FORMAT_CONVERSIONS = {"jpeg": "webp", "png": "webp"}
+# Wagtail's own extension point for the image form. core.image_protection refuses to replace the
+# file of an image that is on the public gallery unless the user may approve photographs for
+# publication -- otherwise the bytes behind a published photograph could be swapped without
+# anyone approving the new one. Nothing else about the form changes; see that module for the
+# full assessment of which paths reach the file.
+WAGTAILIMAGES_IMAGE_FORM_BASE = "core.image_protection.ProtectedImageForm"
 
 # ---------------------------------------------------------------- AI-assisted gallery metadata
 # Which provider suggests bilingual metadata for uploaded photographs. "mock" writes clearly

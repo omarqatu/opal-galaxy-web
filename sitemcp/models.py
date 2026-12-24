@@ -578,6 +578,12 @@ class PhotoBatchItem(models.Model):
             setattr(photo, field, value)
         photo.category = category if category is not None else locked.category
         photo.approved_for_publication = True
+        # Publishing through this path means "put it on the gallery", which since the feed flag
+        # was split out of approval is two statements rather than one. Both are made explicitly.
+        # It is a no-op for anything this path can reach -- a photograph the signal just made,
+        # or one it made earlier, both carry the default -- and it stops a photograph that was
+        # deliberately taken out of the feed being published to nowhere.
+        photo.show_in_feed = True
         # Carried across from the item's *proposed* settings, which default to false. A photograph
         # published without anyone saying otherwise is still neither featured nor on the home page;
         # the difference from before is that somebody can now say otherwise, and whatever they said
