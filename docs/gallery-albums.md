@@ -353,3 +353,44 @@ Three things about how it is installed are worth knowing before changing it:
   screenshot caught that; no service-level test would have.
 
 Who may use any of it is in [gallery-permissions.md](gallery-permissions.md).
+
+
+## Uploading into an album
+
+The chooser has a second tab. An editor filling an album no longer has to leave the page, go
+to the Field gallery, upload, come back and search for what they just uploaded.
+
+`core/choosers.py` holds it: `PhotographUploadForm` is a form over the **image**, because a
+`FieldPhoto` has no file of its own — it is created by a signal when an image lands in the
+Field gallery collection. The view saves the image, picks up the photograph the signal made,
+writes the alt text onto it and returns it chosen, thumbnail and all, so it draws in the
+album without a reload.
+
+Three things it deliberately does not do:
+
+- **It does not offer a collection.** A field photograph belongs in one collection: it is what
+  the upload permission is checked against, what the MCP tools read, and what the signal
+  watches. An image anywhere else would be an image with no photograph attached. A posted
+  collection is ignored, and a test posts one.
+- **It does not approve anything.** What is uploaded is unapproved, like everything else, so
+  an album full of fresh uploads is still empty as far as a visitor is concerned.
+- **It does not create the photograph itself.** It reads the one the signal made. A second
+  route to creating photographs is how two routes drift apart.
+
+The wording lives on the viewset, not on the form mixin: `ChooserViewSet` passes its own
+labels into every view it constructs, so a label set on the mixin is overwritten on the way
+in. Wagtail's default word is "Create", which is wrong here — nobody creates a photograph.
+
+### One question about uploading, asked in one place
+
+`core.permissions.may_upload_field_photographs` is now the only answer to "may this account
+put a photograph into the Field gallery?", and the Wagtail upload button, this upload tab and
+the MCP upload tools all call it.
+
+They did not all agree before. The MCP copy was tightened in PR #54 to ask about the **Field
+gallery collection** specifically — an account trusted with brand artwork is not thereby
+trusted with field photographs of a customer's premises — and the admin's copy was left
+asking whether the account could add an image to *some* collection. So the button in Wagtail
+has been asking the weaker question since then. Writing this feature on top of the admin's
+helper inherited the gap, a test caught it, and the fix was to delete the second copy rather
+than add a third.

@@ -19,6 +19,8 @@ from core.choosers import FieldPhotoChooser, FieldPhotoChooserViewSet, thumbnail
 from core.models import (ContentPage, FieldPhoto, GalleryAlbumItem, GalleryAlbumPage,
                          GalleryCategory, field_gallery_collection)
 from core.test_albums import ON, AlbumTestCase
+from core import albums
+from django.urls import reverse
 from core.test_visibility import photo
 
 User = get_user_model()
@@ -913,3 +915,172 @@ class IndependentAuthorityTests(AlbumTestCase):
         person = self.grant(self.elsewhere, "change_page")
         self.client.force_login(person)
         self.assertEqual(self.client.get(f"/admin/pages/{album.pk}/edit/").status_code, 200)
+
+
+@override_settings(**ON)
+class AlbumUploadTests(AlbumTestCase):
+    """Uploading a photograph from inside the album being built.
+
+    The point of the feature is that an editor filling an album does not have to leave the
+    page, go to the gallery, upload, come back and search for what they just uploaded. The
+    point of these tests is that the short way in does not become a way round anything: a
+    photograph uploaded here is as unapproved, and as firmly in the Field gallery collection,
+    as one uploaded any other way.
+    """
+
+    def setUp(self):
+        super().setUp()
+        field_gallery_collection(create=True)
+        call_command("gallery_permissions", "--apply", stdout=StringIO())
+        self.editor = self.member(permissions.EDITOR, "edna")
+        self.url = reverse(
+            FieldPhoto.snippet_viewset.chooser_viewset.get_url_name("create"))
+
+    def member(self, group_name, username):
+        person = User.objects.create_user(username, f"{username}@example.com", "pw-long-enough")
+        person.groups.add(Group.objects.get(name=group_name))
+        return person
+
+    def a_photograph(self, name="site.jpg"):
+        from core.test_visibility import jpeg
+        return jpeg(name)
+
+    def upload(self, person, **extra):
+        self.client.force_login(person)
+        data = {"field-photo-upload-file": self.a_photograph(),
+                "field-photo-upload-alt_en": "Condenser units on a roof",
+                "field-photo-upload-alt_ar": "وحدات مكثّفة على سطح"}
+        data.update(extra)
+        return self.client.post(self.url, data)
+
+    # ------------------------------------------------------------ it works
+    def test_an_editor_can_upload_one_without_leaving_the_album(self):
+        before = FieldPhoto.objects.count()
+        answer = self.upload(self.editor)
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(FieldPhoto.objects.count(), before + 1)
+
+    def test_the_answer_carries_the_thumbnail_so_it_draws_at_once(self):
+        """Same as choosing an existing one: without this the new row shows a broken image
+        until the page is reloaded, which is the bug the screenshots caught in PR3."""
+        body = self.upload(self.editor).json()
+        self.assertIn("fill-80x80", body["result"]["preview"]["url"])
+
+    def test_the_bilingual_text_is_kept(self):
+        """Offered at upload because that is the one moment the person has the photograph in
+        front of them and knows what it shows."""
+        self.upload(self.editor)
+        newest = FieldPhoto.objects.order_by("-pk").first()
+        self.assertEqual(newest.alt_en, "Condenser units on a roof")
+        self.assertEqual(newest.alt_ar, "وحدات مكثّفة على سطح")
+
+    def test_text_may_be_left_for_later(self):
+        """The rest of the gallery uploads in a batch and annotates after; this must not be
+        the one route that refuses to let someone get the photographs in first."""
+        answer = self.upload(self.editor, **{"field-photo-upload-alt_en": "",
+                                             "field-photo-upload-alt_ar": ""})
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(FieldPhoto.objects.order_by("-pk").first().alt_en, "")
+
+    # ------------------------------------------------------------ it is not a way round
+    def test_what_is_uploaded_is_not_approved(self):
+        self.upload(self.editor)
+        newest = FieldPhoto.objects.order_by("-pk").first()
+        self.assertFalse(newest.approved_for_publication)
+        self.assertFalse(visibility.is_visible_anywhere(newest))
+
+    def test_it_lands_in_the_field_gallery_collection_and_nowhere_else(self):
+        """The collection is not offered as a choice, and a posted one is ignored.
+
+        It is what the upload permission is checked against, what the MCP tools read and what
+        the signal that creates the photograph watches. An image elsewhere would be an image
+        with no photograph attached to it.
+        """
+        from wagtail.models import Collection
+        other = Collection.get_first_root_node().add_child(name="Brand artwork")
+        self.upload(self.editor, collection=str(other.pk))
+        newest = FieldPhoto.objects.order_by("-pk").first()
+        self.assertEqual(newest.image.collection, field_gallery_collection())
+
+    def test_an_album_holding_it_stays_empty_as_far_as_the_public_is_concerned(self):
+        """End to end: uploading into an album puts nothing on the site."""
+        self.upload(self.editor)
+        newest = FieldPhoto.objects.order_by("-pk").first()
+        album = self.make_album("Fresh", photos=[newest], publish=False)
+        self.assertEqual(list(albums.eligible_items(album)), [])
+
+    # ------------------------------------------------------------ who may
+    def test_an_account_that_may_not_upload_is_refused(self):
+        """The same question the Field gallery's own upload button asks -- which is more than
+        ``add_fieldphoto``, because the thing actually created is an image in a collection."""
+        outsider = User.objects.create_user("olive", "o@example.com", "pw-long-enough")
+        outsider.user_permissions.add(Permission.objects.get(
+            content_type__app_label="wagtailadmin", codename="access_admin"))
+        before = FieldPhoto.objects.count()
+        self.client.force_login(outsider)
+        answer = self.client.post(self.url, {
+            "field-photo-upload-file": self.a_photograph(),
+            "field-photo-upload-alt_en": "", "field-photo-upload-alt_ar": ""})
+        self.assertIn(answer.status_code, (302, 403))
+        self.assertEqual(FieldPhoto.objects.count(), before)
+
+    def test_add_fieldphoto_alone_is_not_enough(self):
+        """The distinction PR #54 drew, and the reason this view does not use Wagtail's
+        default ``can_create``.
+
+        The thing actually created is an **image in a collection**. An account trusted with
+        brand artwork is not thereby trusted with field photographs of a customer's premises,
+        so the question is whether they may add to *that* collection -- not whether they hold
+        ``add_fieldphoto``, and not whether they may add an image somewhere.
+        """
+        from wagtail.models import Collection, GroupCollectionPermission
+        halfway = User.objects.create_user("hana", "h@example.com", "pw-long-enough")
+        group = Group.objects.create(name="Brand team")
+        group.permissions.add(
+            Permission.objects.get(content_type__app_label="wagtailadmin",
+                                   codename="access_admin"),
+            Permission.objects.get(content_type__app_label="core",
+                                   codename="add_fieldphoto"))
+        elsewhere = Collection.get_first_root_node().add_child(name="Brand artwork")
+        GroupCollectionPermission.objects.create(
+            group=group, collection=elsewhere,
+            permission=Permission.objects.get(content_type__app_label="wagtailimages",
+                                              codename="add_image"))
+        halfway.groups.add(group)
+        self.assertTrue(halfway.has_perm("core.add_fieldphoto"))      # the weaker question
+
+        before = FieldPhoto.objects.count()
+        self.client.force_login(halfway)
+        answer = self.client.post(self.url, {
+            "field-photo-upload-file": self.a_photograph(),
+            "field-photo-upload-alt_en": "", "field-photo-upload-alt_ar": ""})
+        self.assertIn(answer.status_code, (302, 403))
+        self.assertEqual(FieldPhoto.objects.count(), before,
+                         "an account with no rights over the Field gallery collection "
+                         "uploaded a field photograph into it")
+
+    def test_the_upload_tab_is_not_shown_to_someone_who_cannot_use_it(self):
+        reader = User.objects.create_user("rhea", "r@example.com", "pw-long-enough")
+        reader.user_permissions.add(
+            Permission.objects.get(content_type__app_label="wagtailadmin",
+                                   codename="access_admin"),
+            Permission.objects.get(content_type__app_label="core",
+                                   codename="view_fieldphoto"))
+        self.client.force_login(reader)
+        body = self.client.get(
+            "/admin/snippets/choose/core/fieldphoto/?multiple=1").json()["html"]
+        self.assertNotIn("Upload a photograph", body)
+
+    def test_an_editor_is_shown_it(self):
+        self.client.force_login(self.editor)
+        body = self.client.get(
+            "/admin/snippets/choose/core/fieldphoto/?multiple=1").json()["html"]
+        self.assertIn("Upload a photograph", body)
+
+    # ------------------------------------------------------------ one photograph per image
+    def test_one_photograph_is_created_not_two(self):
+        """The signal makes the photograph; the view then writes the text onto it. A view
+        that created its own as well would leave two photographs for one image."""
+        self.upload(self.editor)
+        newest = FieldPhoto.objects.order_by("-pk").first()
+        self.assertEqual(FieldPhoto.objects.filter(image=newest.image).count(), 1)

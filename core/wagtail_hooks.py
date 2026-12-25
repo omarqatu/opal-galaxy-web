@@ -66,7 +66,9 @@ register_snippet(FieldGalleryGroup)
 
 # ---------------------------------------------------------------- bulk upload
 def can_upload_field_photos(user):
-    return user.has_perm("core.add_fieldphoto") and image_permissions.user_has_permission(user, "add")
+    """Kept as the name the admin code already calls; the answer lives in core.permissions."""
+    from .permissions import may_upload_field_photographs
+    return may_upload_field_photographs(user)
 
 
 def upload_field_photos(request):

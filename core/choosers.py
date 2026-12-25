@@ -18,7 +18,8 @@ from django.utils.translation import gettext_lazy as _
 from wagtail.admin.ui.tables import Column
 from wagtail.admin.widgets import BaseChooser
 from wagtail.images.shortcuts import get_rendition_or_not_found
-from wagtail.snippets.views.chooser import (ChooseResultsView, ChooseView,
+from wagtail.admin.views.generic.chooser import CreateViewMixin, CreationFormMixin
+from wagtail.snippets.views.chooser import (ChooseResultsView, ChooseView, SnippetCreateView,
                                             SnippetChosenMultipleView, SnippetChosenView)
 from wagtail.snippets.views.chooser import SnippetChooserViewSet
 from wagtail.snippets.widgets import AdminSnippetChooser
@@ -87,6 +88,91 @@ class PhotoChosenMultipleView(ChosenPhotoMixin, SnippetChosenMultipleView):
         return super().get_objects(pks).select_related("image")
 
 
+# ---------------------------------------------------------------- uploading into an album
+class PhotographUploadForm(forms.Form):
+    """One photograph, uploaded from inside the album being built.
+
+    A ``FieldPhoto`` has no file of its own: it is created by a signal when an image lands in
+    the Field gallery collection (see ``core.models.photo_for_uploaded_image``). So this is a
+    form over the *image*, and the photograph follows from it.
+
+    The collection is not offered as a choice. A field photograph belongs in that one
+    collection -- it is what the upload permission is checked against, what the MCP tools
+    read, and what the signal watches -- so letting someone upload a field photograph
+    somewhere else would produce an image with no photograph attached to it.
+
+    The alt text is offered but not required, which is how the rest of the gallery works:
+    photographs are uploaded in a batch and annotated after. It is offered *here* because this
+    is the one moment the person has the photograph in front of them and knows what it shows.
+    """
+    file = forms.ImageField(label=_("Photograph"))
+    alt_en = forms.CharField(label=_("Alt text (EN)"), max_length=200, required=False,
+                             help_text=_("What the photograph shows, for someone who cannot "
+                                         "see it. Can be written later."))
+    alt_ar = forms.CharField(label=_("Alt text (AR)"), max_length=200, required=False)
+
+    def save(self, user):
+        """The image, then the photograph the signal made for it, with the text applied."""
+        from django.db import transaction
+        from wagtail.images import get_image_model
+
+        from core.models import FieldPhoto, field_gallery_collection
+
+        upload = self.cleaned_data["file"]
+        with transaction.atomic():
+            image = get_image_model()(
+                title=upload.name,
+                file=upload,
+                collection=field_gallery_collection(create=True),
+                uploaded_by_user=user,
+            )
+            image.full_clean()
+            image.save()
+            # The signal has created it by now. get() rather than get_or_create: if it is
+            # missing something is wrong with the signal, and inventing a second route to
+            # creating photographs is how the two drift apart.
+            photo = FieldPhoto.objects.get(image=image)
+            photo.alt_en = self.cleaned_data["alt_en"]
+            photo.alt_ar = self.cleaned_data["alt_ar"]
+            photo.save(update_fields=["alt_en", "alt_ar", "updated"])
+        return photo
+
+
+class PhotoCreationFormMixin(CreationFormMixin):
+    #: The wording lives on the viewset, not here: ``ChooserViewSet`` passes its own labels
+    #: into every view it constructs, so a label set on the mixin is overwritten on the way in.
+    creation_tab_id = "upload"
+
+    def get_creation_form_class(self):
+        return PhotographUploadForm
+
+    def get_creation_form_kwargs(self):
+        kwargs = super().get_creation_form_kwargs()
+        kwargs["prefix"] = "field-photo-upload"
+        return kwargs
+
+    def can_create(self):
+        """The same question the Field gallery's own upload button asks.
+
+        Not ``ModelPermissionPolicy(FieldPhoto)``, which would ask only for
+        ``add_fieldphoto`` and let through an account with no right to put an image in the
+        Field gallery collection -- and the image is the part that actually gets created.
+        """
+        from core.wagtail_hooks import can_upload_field_photos
+        return can_upload_field_photos(self.request.user)
+
+
+class PhotoUploadView(ChosenPhotoMixin, PhotoCreationFormMixin, SnippetCreateView):
+    """``SnippetCreateView`` already wires the create form to the chosen response; this
+    swaps in the upload form, and ``ChosenPhotoMixin`` puts the thumbnail in the answer so
+    the new photograph draws immediately in the album."""
+
+    def save_form(self, form):
+        return form.save(self.request.user)
+
+
+
+# ---------------------------------------------------------------- the rows in the modal
 class ThumbnailColumn(Column):
     """``cell_template_name`` is a class attribute on Wagtail's columns, not a constructor
     argument: passing it raises ``unexpected keyword argument``. Hence a class per cell."""
@@ -116,8 +202,10 @@ class PhotoChooseMixin:
         ]
 
 
-class PhotoChooseView(PhotoChooseMixin, ChooseView):
-    pass
+class PhotoChooseView(PhotoChooseMixin, PhotoCreationFormMixin, ChooseView):
+    """The modal. ``PhotoCreationFormMixin`` is what puts the Upload tab on it:
+    ``ChooseView`` already mixes in Wagtail's generic creation form, and this swaps
+    the snippet's own form -- which has no file field -- for the upload one."""
 
 
 class PhotoChooseResultsView(PhotoChooseMixin, ChooseResultsView):
@@ -126,10 +214,16 @@ class PhotoChooseResultsView(PhotoChooseMixin, ChooseResultsView):
 
 class FieldPhotoChooserViewSet(SnippetChooserViewSet):
     icon = "image"
+    #: "Create" is Wagtail's word and the wrong one here: nobody creates a photograph, they
+    #: upload one, and the thing being uploaded is a file rather than a form full of fields.
+    creation_tab_label = _("Upload a photograph")
+    create_action_label = _("Upload")
+    create_action_clicked_label = _("Uploading…")
     choose_view_class = PhotoChooseView
     choose_results_view_class = PhotoChooseResultsView
     chosen_view_class = PhotoChosenView
     chosen_multiple_view_class = PhotoChosenMultipleView
+    create_view_class = PhotoUploadView
 
     @cached_property
     def widget_class(self):

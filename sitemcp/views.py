@@ -34,29 +34,12 @@ from .models import (MAX_ITEMS_PER_BATCH, BatchFull, PhotoBatch, PhotoBatchItem,
 def can_upload(user) -> bool:
     """Whether this account may put photographs into a gallery batch.
 
-    Two permissions, and the second one is about a place. ``user_has_permission(user, "add")``
-    asks whether the account may add an image to *some* collection, which is not the question:
-    an account trusted with brand artwork is not thereby trusted with field photographs of a
-    customer's premises, and a published field photograph always lands in one collection. So the
-    question asked is whether they may add to **that** collection.
-
-    Wagtail's collection permissions are inherited, so a group granted "add images" on the root --
-    which is how most sites are set up -- still passes. One granted it on a different branch of
-    the tree no longer does, which is the point.
+    The same question the Wagtail upload button asks, and deliberately the same function:
+    this was tightened here in PR #54 and the admin's copy was not, so for a while the two
+    gave different answers to "may this account add a field photograph?".
     """
-    from wagtail.images.permissions import permission_policy as image_permissions
-
-    from core.models import field_gallery_collection
-
-    if not user.has_perm("core.add_fieldphoto"):
-        return False
-    collection = field_gallery_collection()
-    if collection is None:
-        # Created by core 0022, so this means something has removed it. Refusing is the safe
-        # answer: there is nowhere for a published photograph to go.
-        return False
-    return (image_permissions.collections_user_has_permission_for(user, "add")
-            .filter(pk=collection.pk).exists())
+    from core.permissions import may_upload_field_photographs
+    return may_upload_field_photographs(user)
 
 
 def can_approve(user) -> bool:
