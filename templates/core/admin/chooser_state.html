@@ -1,0 +1,4 @@
+{% load i18n %}
+<td{% if column.classname %} class="{{ column.classname }}"{% endif %}>
+  <span class="field-photo-state field-photo-state--{{ instance.visibility_key }}">{{ instance.visibility_state }}</span>
+</td>

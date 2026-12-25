@@ -1163,6 +1163,11 @@ class FieldPhoto(models.Model):
         return f"{english} · {arabic}"
     visibility_state.short_description = "On the site?"
 
+    def visibility_key(self):
+        """The bare state name, for somewhere that needs to style by it rather than read it."""
+        from .visibility import state_of
+        return state_of(self)
+
 
 class FaqItem(_Bi):
     page = ParentalKey(HomePage, on_delete=models.CASCADE, related_name="faqs")
@@ -1390,10 +1395,10 @@ class GalleryAlbumPage(Page):
         bi("title"),
         FieldPanel("category"),
         MultipleChooserPanel("items", chooser_field_name="photo",
-                             heading="Photographs · الصور",
+                             heading="Photographs · الصور", classname="album-items",
                              help_text="Add several at once, drag to reorder, and tick one as "
-                                       "the cover. Adding a photo here never changes where else "
-                                       "it appears."),
+                                       "the cover — with none ticked the first is used. Adding "
+                                       "a photo here never changes where else it appears."),
         MultiFieldPanel([FieldRowPanel([FieldPanel("featured"), FieldPanel("sort_order")]),
                          FieldRowPanel([FieldPanel("show_on_homepage"), FieldPanel("home_order")])],
                         heading="Where it appears"),
@@ -1588,9 +1593,9 @@ class GalleryAlbumItem(Orderable):
     album = ParentalKey(GalleryAlbumPage, on_delete=models.CASCADE, related_name="items")
     photo = models.ForeignKey("core.FieldPhoto", on_delete=models.PROTECT,
                               related_name="album_items")
-    is_cover = models.BooleanField(
-        "Cover", default=False,
-        help_text="Tick one photo to front the album. With none ticked the first one is used.")
+    #: No help_text: the panel above says this once, and a field's help text is repeated under
+    #: every row -- nine photographs meant nine copies of the same sentence.
+    is_cover = models.BooleanField("Cover", default=False)
 
     panels = [FieldPanel("photo"), FieldPanel("is_cover")]
 

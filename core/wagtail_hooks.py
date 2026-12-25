@@ -16,11 +16,14 @@ from wagtail.images.permissions import permission_policy as image_permissions
 from wagtail.snippets.bulk_actions.snippet_bulk_action import SnippetBulkAction
 from wagtail.snippets.views.snippets import SnippetViewSet, SnippetViewSetGroup
 
+from .choosers import FieldPhotoChooserViewSet
 from .models import ClickLog, ContactNumbers, FieldPhoto, GalleryCategory, Lead, field_gallery_collection
 
 
 class FieldPhotoViewSet(SnippetViewSet):
     model = FieldPhoto
+    #: A photograph is not its title. Both halves of the chooser show the picture.
+    chooser_viewset_class = FieldPhotoChooserViewSet
     icon = "image"
     menu_label = "Photos"
     list_display = ["thumbnail", "__str__", "category", "visibility_state",
@@ -76,6 +79,15 @@ def upload_field_photos(request):
         raise PermissionDenied
     collection = field_gallery_collection(create=True)
     return redirect(f"{reverse('wagtailimages:add_multiple')}?collection_id={collection.pk}")
+
+
+@hooks.register("insert_global_admin_css")
+def field_gallery_admin_css():
+    """Styling for the album editor and the photograph chooser."""
+    from django.templatetags.static import static
+    from django.utils.html import format_html
+    return format_html('<link rel="stylesheet" href="{}">',
+                       static("core/css/field-gallery-admin.css"))
 
 
 @hooks.register("register_admin_urls")

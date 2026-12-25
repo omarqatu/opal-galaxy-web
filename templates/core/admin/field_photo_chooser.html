@@ -1,0 +1,14 @@
+{% extends "wagtailadmin/widgets/chooser.html" %}
+{% load l10n %}
+
+{% comment %}
+The icon slot carries the photograph. Alt is empty on purpose: the title sits beside it, and a
+screen reader should hear the photograph named once, not twice.
+{% endcomment %}
+{% block chosen_icon %}
+  <div class="chooser__preview" role="presentation">
+    <img class="chooser__image" data-chooser-image alt="" decoding="async"
+         src="{{ preview.url }}"
+         {% if preview.width %}width="{{ preview.width|unlocalize }}" height="{{ preview.height|unlocalize }}"{% endif %}>
+  </div>
+{% endblock chosen_icon %}
