@@ -11,6 +11,7 @@ from django.core.management import CommandError, call_command
 from django.test import TestCase, override_settings
 from django.utils import timezone
 from io import StringIO
+import pathlib
 
 from wagtail.models import Collection, GroupCollectionPermission, GroupPagePermission, Page
 
@@ -19,6 +20,8 @@ from core.choosers import FieldPhotoChooser, FieldPhotoChooserViewSet, thumbnail
 from core.models import (ContentPage, FieldPhoto, GalleryAlbumItem, GalleryAlbumPage,
                          GalleryCategory, field_gallery_collection)
 from core.test_albums import ON, AlbumTestCase
+from core import albums
+from django.urls import reverse
 from core.test_visibility import photo
 
 User = get_user_model()
@@ -768,15 +771,31 @@ class MobileChooserTests(ChooserTests):
         self.assertIn("<thead>", body)
         self.assertIn("<th", body)
 
-    def test_the_narrow_rules_are_scoped_to_this_chooser(self):
-        import pathlib
+    #: Every class this feature owns. A narrow-screen rule may be scoped to any of them and
+    #: to nothing else, so the stylesheet cannot reach another chooser or another listing.
+    OUR_CLASSES = (".field-photo-results", ".field-photo-upload", ".field-photo-chooser",
+                   ".field-photo-state", ".album-items")
+
+    def test_the_narrow_rules_are_scoped_to_this_feature(self):
+        """Read block by block, not from the first ``@media`` to the end of the file.
+
+        The first version sliced to EOF, so adding a second narrow-screen block -- the bulk
+        uploader's -- made it fail on rules that were perfectly well scoped, just to a
+        different one of this feature's own classes.
+        """
+        import re
         css = pathlib.Path("static/core/css/field-gallery-admin.css").read_text()
-        narrow = css[css.index("@media (max-width: 50rem)"):]
-        for line in narrow.splitlines():
-            stripped = line.strip()
-            if stripped.startswith(".") or stripped.startswith("  ."):
+        blocks = re.findall(r"@media \(max-width:[^)]*\)\s*\{(.*?)\n\}", css, re.S)
+        self.assertTrue(blocks, "no narrow-screen rules found at all")
+        for block in blocks:
+            for line in block.splitlines():
+                stripped = line.strip()
+                if not stripped.startswith("."):
+                    continue
                 with self.subTest(stripped[:60]):
-                    self.assertIn(".field-photo-results", stripped)
+                    self.assertTrue(
+                        any(name in stripped for name in self.OUR_CLASSES),
+                        "a narrow-screen rule that could reach the rest of the admin")
 
 
 class IndependentAuthorityTests(AlbumTestCase):
@@ -913,3 +932,555 @@ class IndependentAuthorityTests(AlbumTestCase):
         person = self.grant(self.elsewhere, "change_page")
         self.client.force_login(person)
         self.assertEqual(self.client.get(f"/admin/pages/{album.pk}/edit/").status_code, 200)
+
+
+@override_settings(**ON)
+class AlbumUploadTests(AlbumTestCase):
+    """Uploading a photograph from inside the album being built.
+
+    The point of the feature is that an editor filling an album does not have to leave the
+    page, go to the gallery, upload, come back and search for what they just uploaded. The
+    point of these tests is that the short way in does not become a way round anything: a
+    photograph uploaded here is as unapproved, and as firmly in the Field gallery collection,
+    as one uploaded any other way.
+    """
+
+    def setUp(self):
+        super().setUp()
+        field_gallery_collection(create=True)
+        call_command("gallery_permissions", "--apply", stdout=StringIO())
+        self.editor = self.member(permissions.EDITOR, "edna")
+        self.url = reverse(
+            FieldPhoto.snippet_viewset.chooser_viewset.get_url_name("create"))
+
+    def member(self, group_name, username):
+        person = User.objects.create_user(username, f"{username}@example.com", "pw-long-enough")
+        person.groups.add(Group.objects.get(name=group_name))
+        return person
+
+    def a_photograph(self, name="site.jpg"):
+        from core.test_visibility import jpeg
+        return jpeg(name)
+
+    def upload(self, person, **extra):
+        self.client.force_login(person)
+        data = {"field-photo-upload-file": self.a_photograph(),
+                "field-photo-upload-alt_en": "Condenser units on a roof",
+                "field-photo-upload-alt_ar": "وحدات مكثّفة على سطح"}
+        data.update(extra)
+        return self.client.post(self.url, data)
+
+    # ------------------------------------------------------------ it works
+    def test_an_editor_can_upload_one_without_leaving_the_album(self):
+        before = FieldPhoto.objects.count()
+        answer = self.upload(self.editor)
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(FieldPhoto.objects.count(), before + 1)
+
+    def test_the_answer_carries_the_thumbnail_so_it_draws_at_once(self):
+        """Same as choosing an existing one: without this the new row shows a broken image
+        until the page is reloaded, which is the bug the screenshots caught in PR3."""
+        body = self.upload(self.editor).json()
+        self.assertIn("fill-80x80", body["result"]["preview"]["url"])
+
+    def test_the_bilingual_text_is_kept(self):
+        """Offered at upload because that is the one moment the person has the photograph in
+        front of them and knows what it shows."""
+        self.upload(self.editor)
+        newest = FieldPhoto.objects.order_by("-pk").first()
+        self.assertEqual(newest.alt_en, "Condenser units on a roof")
+        self.assertEqual(newest.alt_ar, "وحدات مكثّفة على سطح")
+
+    def test_text_may_be_left_for_later(self):
+        """The rest of the gallery uploads in a batch and annotates after; this must not be
+        the one route that refuses to let someone get the photographs in first."""
+        answer = self.upload(self.editor, **{"field-photo-upload-alt_en": "",
+                                             "field-photo-upload-alt_ar": ""})
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(FieldPhoto.objects.order_by("-pk").first().alt_en, "")
+
+    # ------------------------------------------------------------ it is not a way round
+    def test_what_is_uploaded_is_not_approved(self):
+        self.upload(self.editor)
+        newest = FieldPhoto.objects.order_by("-pk").first()
+        self.assertFalse(newest.approved_for_publication)
+        self.assertFalse(visibility.is_visible_anywhere(newest))
+
+    def test_it_lands_in_the_field_gallery_collection_and_nowhere_else(self):
+        """The collection is not offered as a choice, and a posted one is ignored.
+
+        It is what the upload permission is checked against, what the MCP tools read and what
+        the signal that creates the photograph watches. An image elsewhere would be an image
+        with no photograph attached to it.
+        """
+        from wagtail.models import Collection
+        other = Collection.get_first_root_node().add_child(name="Brand artwork")
+        self.upload(self.editor, collection=str(other.pk))
+        newest = FieldPhoto.objects.order_by("-pk").first()
+        self.assertEqual(newest.image.collection, field_gallery_collection())
+
+    def test_an_album_holding_it_stays_empty_as_far_as_the_public_is_concerned(self):
+        """End to end: uploading into an album puts nothing on the site."""
+        self.upload(self.editor)
+        newest = FieldPhoto.objects.order_by("-pk").first()
+        album = self.make_album("Fresh", photos=[newest], publish=False)
+        self.assertEqual(list(albums.eligible_items(album)), [])
+
+    # ------------------------------------------------------------ who may
+    def test_an_account_that_may_not_upload_is_refused(self):
+        """The same question the Field gallery's own upload button asks -- which is more than
+        ``add_fieldphoto``, because the thing actually created is an image in a collection."""
+        outsider = User.objects.create_user("olive", "o@example.com", "pw-long-enough")
+        outsider.user_permissions.add(Permission.objects.get(
+            content_type__app_label="wagtailadmin", codename="access_admin"))
+        before = FieldPhoto.objects.count()
+        self.client.force_login(outsider)
+        answer = self.client.post(self.url, {
+            "field-photo-upload-file": self.a_photograph(),
+            "field-photo-upload-alt_en": "", "field-photo-upload-alt_ar": ""})
+        self.assertIn(answer.status_code, (302, 403))
+        self.assertEqual(FieldPhoto.objects.count(), before)
+
+    def test_add_fieldphoto_alone_is_not_enough(self):
+        """The distinction PR #54 drew, and the reason this view does not use Wagtail's
+        default ``can_create``.
+
+        The thing actually created is an **image in a collection**. An account trusted with
+        brand artwork is not thereby trusted with field photographs of a customer's premises,
+        so the question is whether they may add to *that* collection -- not whether they hold
+        ``add_fieldphoto``, and not whether they may add an image somewhere.
+        """
+        from wagtail.models import Collection, GroupCollectionPermission
+        halfway = User.objects.create_user("hana", "h@example.com", "pw-long-enough")
+        group = Group.objects.create(name="Brand team")
+        group.permissions.add(
+            Permission.objects.get(content_type__app_label="wagtailadmin",
+                                   codename="access_admin"),
+            Permission.objects.get(content_type__app_label="core",
+                                   codename="add_fieldphoto"))
+        elsewhere = Collection.get_first_root_node().add_child(name="Brand artwork")
+        GroupCollectionPermission.objects.create(
+            group=group, collection=elsewhere,
+            permission=Permission.objects.get(content_type__app_label="wagtailimages",
+                                              codename="add_image"))
+        halfway.groups.add(group)
+        self.assertTrue(halfway.has_perm("core.add_fieldphoto"))      # the weaker question
+
+        before = FieldPhoto.objects.count()
+        self.client.force_login(halfway)
+        answer = self.client.post(self.url, {
+            "field-photo-upload-file": self.a_photograph(),
+            "field-photo-upload-alt_en": "", "field-photo-upload-alt_ar": ""})
+        self.assertIn(answer.status_code, (302, 403))
+        self.assertEqual(FieldPhoto.objects.count(), before,
+                         "an account with no rights over the Field gallery collection "
+                         "uploaded a field photograph into it")
+
+    def test_the_upload_tab_is_not_shown_to_someone_who_cannot_use_it(self):
+        reader = User.objects.create_user("rhea", "r@example.com", "pw-long-enough")
+        reader.user_permissions.add(
+            Permission.objects.get(content_type__app_label="wagtailadmin",
+                                   codename="access_admin"),
+            Permission.objects.get(content_type__app_label="core",
+                                   codename="view_fieldphoto"))
+        self.client.force_login(reader)
+        body = self.client.get(
+            "/admin/snippets/choose/core/fieldphoto/?multiple=1").json()["html"]
+        self.assertNotIn("Upload a photograph", body)
+
+    def test_an_editor_is_shown_it(self):
+        self.client.force_login(self.editor)
+        body = self.client.get(
+            "/admin/snippets/choose/core/fieldphoto/?multiple=1").json()["html"]
+        self.assertIn("Upload a photograph", body)
+
+    # ------------------------------------------------------------ one photograph per image
+    def test_one_photograph_is_created_not_two(self):
+        """The signal makes the photograph; the view then writes the text onto it. A view
+        that created its own as well would leave two photographs for one image."""
+        self.upload(self.editor)
+        newest = FieldPhoto.objects.order_by("-pk").first()
+        self.assertEqual(FieldPhoto.objects.filter(image=newest.image).count(), 1)
+
+
+@override_settings(**ON)
+class UploadedIntoAnAlbumIsForThatAlbumTests(AlbumUploadTests):
+    """What a photograph uploaded from inside an album defaults to.
+
+    Approval is one decision and placement is another. A photograph uploaded into an album is
+    for that album; approving it should make the album show it, not also give it a card of
+    its own in the gallery. The Field gallery's own bulk upload is the opposite case -- those
+    photographs are destined for the feed -- so the difference lives in the album's upload
+    form and the signal is left alone.
+    """
+
+    def test_it_is_neither_approved_nor_a_card_of_its_own(self):
+        self.upload(self.editor)
+        newest = FieldPhoto.objects.order_by("-pk").first()
+        self.assertFalse(newest.approved_for_publication)
+        self.assertFalse(newest.show_in_feed)
+
+    def test_approving_it_shows_the_album_and_not_a_standalone_card(self):
+        """The whole point, in the order it really happens.
+
+        An editor uploads into a draft album; a publisher approves the photograph; the album
+        goes live. What the visitor then gets is the album -- and not, in addition, a
+        standalone card for a photograph nobody chose to put in the feed.
+        """
+        self.upload(self.editor)
+        newest = FieldPhoto.objects.order_by("-pk").first()
+        album = self.make_album("Crane work", photos=[newest], publish=False)
+        self.assertEqual(list(albums.eligible_items(album)), [])   # nothing yet: unapproved
+
+        FieldPhoto.objects.filter(pk=newest.pk).update(approved_for_publication=True)
+        newest.refresh_from_db()
+        album.save_revision().publish()
+        album = GalleryAlbumPage.objects.get(pk=album.pk)
+
+        self.assertEqual([i.photo_id for i in albums.eligible_items(album)], [newest.pk])
+        self.assertTrue(visibility.is_album_public(album))
+        self.assertTrue(visibility.is_visible_anywhere(newest))        # through the album
+        self.assertNotIn(newest.pk, [p.pk for p in visibility.feed_photos()])
+        self.assertNotIn(("photo", newest.pk),
+                         [(c.kind, c.pk) for c in albums.gallery_cards()])
+
+    # ------------------------------------------------------------ the other routes, unchanged
+    def test_the_field_gallery_s_own_upload_still_defaults_to_a_card(self):
+        """The signal is untouched: an image dropped into the collection by Wagtail's own
+        bulk upload still gets show_in_feed true, so approving it puts it on the gallery
+        exactly as it always did."""
+        from core.test_visibility import wagtail_image
+        image = wagtail_image(collection=field_gallery_collection(create=True))
+        made = FieldPhoto.objects.get(image=image)
+        self.assertTrue(made.show_in_feed)
+        self.assertFalse(made.approved_for_publication)
+
+    def test_the_mcp_upload_path_is_unchanged(self):
+        """sitemcp publishes through the same signal and the same field."""
+        from sitemcp.models import PhotoBatchItem
+        self.assertIn("show_in_feed", [f.name for f in FieldPhoto._meta.get_fields()])
+        source = pathlib.Path("sitemcp/models.py").read_text()
+        self.assertIn("show_in_feed = True", source,
+                      "PhotoBatchItem.publish no longer sets show_in_feed explicitly")
+
+    def test_choosing_an_existing_photograph_changes_nothing_about_it(self):
+        """A placement is not an edit. Putting a published, feed-listed photograph into an
+        album must leave both of its flags exactly where they were."""
+        existing = photo(approved_for_publication=True, show_in_feed=True, featured=True)
+        before = (existing.approved_for_publication, existing.show_in_feed, existing.featured)
+        self.make_album("Reuse", photos=[existing])
+        existing.refresh_from_db()
+        self.assertEqual(
+            (existing.approved_for_publication, existing.show_in_feed, existing.featured),
+            before)
+
+
+@override_settings(**ON)
+class ThirtyPhotographsTests(AlbumUploadTests):
+    """The workflow this is for: a site visit's worth of photographs, from a phone.
+
+    The tab posts one file per request and keeps the score; these tests are that
+    conversation, written out. The browser half -- progress, the per-file rows, the retry
+    button -- was exercised with Playwright against a real page; what is pinned here is the
+    contract it speaks to, which is the part that can regress silently.
+    """
+
+    def bulk_post(self, name, content=None):
+        """One file, as the uploader sends it: no metadata, and the bulk header."""
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from core.test_visibility import jpeg
+        upload = (SimpleUploadedFile(name, content, content_type="image/jpeg")
+                  if content is not None else jpeg(name))
+        return self.client.post(
+            self.url,
+            {"field-photo-upload-file": upload,
+             "field-photo-upload-alt_en": "", "field-photo-upload-alt_ar": ""},
+            HTTP_X_FIELD_PHOTO_UPLOAD="1")
+
+    # ------------------------------------------------------------ thirty of them
+    def test_thirty_arrive_as_thirty_photographs(self):
+        self.client.force_login(self.editor)
+        before = FieldPhoto.objects.count()
+        results = [self.bulk_post(f"site-{n:02d}.jpg") for n in range(1, 31)]
+
+        self.assertEqual([r.status_code for r in results], [200] * 30)
+        self.assertEqual(FieldPhoto.objects.count(), before + 30)
+        ids = [r.json()["result"]["id"] for r in results]
+        self.assertEqual(len(set(ids)), 30, "two files were answered with the same photograph")
+
+    def test_all_thirty_are_unapproved_and_have_no_card_of_their_own(self):
+        self.client.force_login(self.editor)
+        ids = [self.bulk_post(f"site-{n:02d}.jpg").json()["result"]["id"] for n in range(1, 31)]
+        uploaded = FieldPhoto.objects.filter(pk__in=ids)
+        self.assertEqual(uploaded.count(), 30)
+        self.assertEqual(uploaded.filter(approved_for_publication=True).count(), 0)
+        self.assertEqual(uploaded.filter(show_in_feed=True).count(), 0)
+        self.assertEqual(
+            uploaded.exclude(image__collection=field_gallery_collection()).count(), 0)
+
+    def test_the_whole_batch_goes_into_the_album_in_one_go(self):
+        """The ids the uploader collected are handed to Wagtail's own chosen-multiple view,
+        the same one the Search tab's tick boxes use. Nothing reaches around the modal."""
+        self.client.force_login(self.editor)
+        ids = [self.bulk_post(f"site-{n:02d}.jpg").json()["result"]["id"] for n in range(1, 31)]
+        chosen = reverse(
+            FieldPhoto.snippet_viewset.chooser_viewset.get_url_name("chosen_multiple"))
+        body = self.client.get(chosen, {"id": ids}).json()
+        self.assertEqual(len(body["result"]), 30)
+        self.assertEqual({item["id"] for item in body["result"]}, set(ids))
+
+    # ------------------------------------------------------------ partial failure
+    def test_a_refused_file_is_reported_on_its_own_and_the_rest_are_kept(self):
+        """One bad file out of thirty must cost one photograph, not thirty."""
+        self.client.force_login(self.editor)
+        before = FieldPhoto.objects.count()
+        good, bad = [], []
+        for n in range(1, 31):
+            if n in (3, 6, 9):
+                answer = self.bulk_post(f"site-{n:02d}.jpg", content=b"this is not an image")
+                bad.append(answer)
+            else:
+                good.append(self.bulk_post(f"site-{n:02d}.jpg"))
+
+        self.assertEqual([a.status_code for a in bad], [400, 400, 400])
+        for answer in bad:
+            with self.subTest(answer=answer):
+                payload = answer.json()
+                self.assertFalse(payload["ok"])
+                self.assertTrue(payload["error"], "a refusal with nothing to show the person")
+        self.assertEqual([a.status_code for a in good], [200] * 27)
+        self.assertEqual(FieldPhoto.objects.count(), before + 27)
+
+    def test_the_refusal_is_the_form_s_own_validation_said_differently(self):
+        """Existing validation is preserved, not replaced: the same ImageField, the same
+        complaint, in a shape a script can read."""
+        self.client.force_login(self.editor)
+        answer = self.bulk_post("not-a-photo.jpg", content=b"plain text")
+        self.assertEqual(answer.status_code, 400)
+        self.assertIn("image", answer.json()["error"].lower())
+
+    def test_retrying_the_failures_does_not_resend_the_successes(self):
+        """What the uploader actually does on retry, at the level this can see it.
+
+        It holds the ids of what worked and posts only what did not, so the count afterwards
+        is thirty and no image has two photographs. The browser half of this -- that the
+        retry button sends three requests and not thirty -- was checked with Playwright.
+        """
+        self.client.force_login(self.editor)
+        before = FieldPhoto.objects.count()
+        kept = []
+        for n in range(1, 31):
+            if n in (3, 6, 9):
+                self.bulk_post(f"site-{n:02d}.jpg", content=b"not an image")   # fails
+            else:
+                kept.append(self.bulk_post(f"site-{n:02d}.jpg").json()["result"]["id"])
+        self.assertEqual(len(kept), 27)
+
+        # the retry: only the three, now as real photographs
+        retried = [self.bulk_post(f"site-{n:02d}.jpg").json()["result"]["id"]
+                   for n in (3, 6, 9)]
+
+        everything = kept + retried
+        self.assertEqual(len(set(everything)), 30)
+        self.assertEqual(FieldPhoto.objects.count(), before + 30)
+        images = FieldPhoto.objects.filter(pk__in=everything).values_list("image_id", flat=True)
+        self.assertEqual(len(set(images)), 30, "an image ended up with two photographs")
+
+    # ------------------------------------------------------------ the header contract
+    def test_without_the_header_the_endpoint_answers_as_wagtail_always_did(self):
+        """The single-photograph form in a one-at-a-time chooser still gets its own
+        behaviour: a chooser-modal response, not the uploader's JSON."""
+        self.client.force_login(self.editor)
+        answer = self.client.post(self.url, {
+            "field-photo-upload-file": self.a_photograph(),
+            "field-photo-upload-alt_en": "", "field-photo-upload-alt_ar": ""})
+        self.assertEqual(answer.status_code, 200)
+        self.assertEqual(answer.json()["step"], "chosen")
+
+    def test_and_a_refusal_without_the_header_redraws_the_form(self):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        self.client.force_login(self.editor)
+        answer = self.client.post(self.url, {
+            "field-photo-upload-file": SimpleUploadedFile("x.jpg", b"nope",
+                                                          content_type="image/jpeg"),
+            "field-photo-upload-alt_en": "", "field-photo-upload-alt_ar": ""})
+        self.assertEqual(answer.json()["step"], "reshow_creation_form")
+
+    def test_the_bulk_endpoint_still_refuses_an_account_that_may_not_upload(self):
+        """The header is a shape of answer, not a way past the permission."""
+        outsider = User.objects.create_user("olive", "o@example.com", "pw-long-enough")
+        outsider.user_permissions.add(Permission.objects.get(
+            content_type__app_label="wagtailadmin", codename="access_admin"))
+        self.client.force_login(outsider)
+        before = FieldPhoto.objects.count()
+        answer = self.bulk_post("site-01.jpg")
+        self.assertIn(answer.status_code, (302, 403))
+        self.assertEqual(FieldPhoto.objects.count(), before)
+
+
+@override_settings(**ON)
+class LostResponseTests(AlbumUploadTests):
+    """Sending the same file twice must not make two photographs.
+
+    The case: the server saves the photograph and the answer never arrives -- a phone losing
+    signal between the commit and the response. The uploader marks the file failed and the
+    person presses Retry. Nothing about that second request looks different from the first,
+    so the server has to be told they are the same file, and each file carries an id that
+    stays the same across its own retries to say so.
+    """
+
+    def attempt(self, name="site-01.jpg", *, session="run-1", upload_id="file-1",
+                content=None):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from core.test_visibility import jpeg
+        upload = (SimpleUploadedFile(name, content, content_type="image/jpeg")
+                  if content is not None else jpeg(name))
+        return self.client.post(
+            self.url,
+            {"field-photo-upload-file": upload,
+             "field-photo-upload-alt_en": "", "field-photo-upload-alt_ar": "",
+             "field-photo-upload-upload_session": session,
+             "field-photo-upload-upload_id": upload_id},
+            HTTP_X_FIELD_PHOTO_UPLOAD="1")
+
+    def test_a_retry_after_a_lost_response_makes_no_second_photograph(self):
+        self.client.force_login(self.editor)
+        before = FieldPhoto.objects.count()
+
+        first = self.attempt()                      # committed; imagine the answer is lost
+        again = self.attempt()                      # the person presses Retry
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.json()["result"]["id"], first.json()["result"]["id"])
+        self.assertEqual(FieldPhoto.objects.count(), before + 1,
+                         "the retry made a second photograph out of the same file")
+
+    def test_and_no_second_image_either(self):
+        """The asset, not only the photograph: a duplicate image is a duplicate file in
+        storage and a second thing to find in the image listing."""
+        from wagtail.images import get_image_model
+        self.client.force_login(self.editor)
+        before = get_image_model().objects.count()
+        self.attempt()
+        self.attempt()
+        self.assertEqual(get_image_model().objects.count(), before + 1)
+
+    def test_ten_retries_of_the_same_file_are_still_one_photograph(self):
+        self.client.force_login(self.editor)
+        before = FieldPhoto.objects.count()
+        ids = {self.attempt().json()["result"]["id"] for _ in range(10)}
+        self.assertEqual(len(ids), 1)
+        self.assertEqual(FieldPhoto.objects.count(), before + 1)
+
+    def test_different_files_in_one_run_are_different_photographs(self):
+        """The id is per file, not per run: thirty files in one session are thirty."""
+        self.client.force_login(self.editor)
+        before = FieldPhoto.objects.count()
+        ids = {self.attempt(upload_id=f"file-{n}").json()["result"]["id"] for n in range(30)}
+        self.assertEqual(len(ids), 30)
+        self.assertEqual(FieldPhoto.objects.count(), before + 30)
+
+    def test_the_same_file_in_a_later_run_is_a_new_photograph(self):
+        """Reopening the chooser and uploading it again is a new deliberate act. Retrying
+        inside one run is not. That is what scoping to the session buys."""
+        self.client.force_login(self.editor)
+        first = self.attempt(session="run-1").json()["result"]["id"]
+        later = self.attempt(session="run-2").json()["result"]["id"]
+        self.assertNotEqual(first, later)
+
+    def test_another_account_is_not_handed_someone_else_s_photograph(self):
+        """The receipt is scoped to the uploader. Two people whose browsers happen to pick
+        the same id must not be able to read each other's uploads."""
+        other = self.member(permissions.EDITOR, "ozan")
+        self.client.force_login(self.editor)
+        mine = self.attempt().json()["result"]["id"]
+        self.client.force_login(other)
+        theirs = self.attempt().json()["result"]["id"]
+        self.assertNotEqual(mine, theirs)
+
+    def test_a_receipt_is_written_for_each_file(self):
+        from core.models import PhotoUploadReceipt
+        self.client.force_login(self.editor)
+        self.attempt(upload_id="a")
+        self.attempt(upload_id="b")
+        self.attempt(upload_id="a")                 # a retry, not a third file
+        self.assertEqual(
+            PhotoUploadReceipt.objects.filter(uploaded_by=self.editor,
+                                              session="run-1").count(), 2)
+
+    def test_a_file_that_was_refused_leaves_no_receipt_to_trip_over(self):
+        """A rejected file never got as far as a photograph, so retrying it must actually
+        try again rather than be handed the nothing it made last time."""
+        self.client.force_login(self.editor)
+        refused = self.attempt(content=b"not an image")
+        self.assertEqual(refused.status_code, 400)
+        good = self.attempt()                        # same session and id, a real file now
+        self.assertEqual(good.status_code, 200)
+        self.assertTrue(good.json()["result"]["id"])
+
+    def test_the_one_at_a_time_form_is_unaffected(self):
+        """It sends no id, and a person pressing Submit twice is making a second deliberate
+        choice with the photograph in front of them."""
+        self.client.force_login(self.editor)
+        before = FieldPhoto.objects.count()
+        self.upload(self.editor)
+        self.upload(self.editor)
+        self.assertEqual(FieldPhoto.objects.count(), before + 2)
+
+
+@override_settings(**ON)
+class SelectionOrderTests(ThirtyPhotographsTests):
+    """An album is a sequence somebody chose, so a retried photograph belongs where it was
+    picked and not at the end.
+
+    Two places lost the order and both had to be fixed: the uploader wrote its hidden inputs
+    as each file *finished*, and Wagtail's ``chosen_multiple`` answers ``filter(pk__in=...)``,
+    which is whatever order the table gives.
+    """
+
+    def ids_in_order(self, ids):
+        chosen = reverse(
+            FieldPhoto.snippet_viewset.chooser_viewset.get_url_name("chosen_multiple"))
+        body = self.client.get(chosen, {"id": ids}).json()
+        return [item["id"] for item in body["result"]]
+
+    def test_the_batch_comes_back_in_the_order_it_was_asked_for(self):
+        self.client.force_login(self.editor)
+        made = [self.bulk_post(f"site-{n:02d}.jpg").json()["result"]["id"]
+                for n in range(1, 11)]
+        # as the uploader would send them after files 4 and 8 failed and were retried last:
+        # the hidden inputs are rewritten in selection order, so this is what arrives.
+        self.assertEqual(self.ids_in_order(made), made)
+
+    def test_even_when_that_is_not_the_order_of_the_primary_keys(self):
+        """The real case. The two that failed were uploaded last, so they have the highest
+        ids -- and they still belong in positions four and eight."""
+        self.client.force_login(self.editor)
+        succeeded = [self.bulk_post(f"site-{n:02d}.jpg").json()["result"]["id"]
+                     for n in (1, 2, 3, 5, 6, 7, 9, 10)]
+        retried = [self.bulk_post(f"site-{n:02d}.jpg").json()["result"]["id"]
+                   for n in (4, 8)]
+
+        selection = (succeeded[:3] + [retried[0]] + succeeded[3:6]
+                     + [retried[1]] + succeeded[6:])
+        self.assertEqual(len(selection), 10)
+        self.assertNotEqual(selection, sorted(selection),
+                            "the fixture is wrong: this has to differ from primary-key order")
+        self.assertEqual(self.ids_in_order(selection), selection)
+
+    def test_an_id_that_is_not_there_is_dropped_rather_than_breaking_the_rest(self):
+        self.client.force_login(self.editor)
+        made = [self.bulk_post(f"site-{n:02d}.jpg").json()["result"]["id"] for n in (1, 2)]
+        asked = [made[0], 9_999_999, made[1]]
+        self.assertEqual(self.ids_in_order(asked), made)
+
+    def test_the_uploader_writes_its_hidden_inputs_in_selection_order(self):
+        """The other half, in the script. Read rather than run: the browser half was
+        exercised with Playwright, and this is here so a change to the function that does it
+        is noticed."""
+        source = pathlib.Path("static/core/js/field-photo-upload.js").read_text()
+        self.assertIn("function rememberAll", source)
+        self.assertIn("holder.textContent = ''", source,
+                      "the inputs must be rewritten, not appended to")
+        self.assertNotIn("function remember(", source)

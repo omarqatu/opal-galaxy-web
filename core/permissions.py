@@ -95,3 +95,35 @@ NEVER_FOR_EDITORS = ("approve_fieldphoto", "delete_fieldphoto", "delete_image")
 #: so without this the roles could edit, and a publisher could publish, the gallery page
 #: itself. ``core.wagtail_hooks.gallery_roles_stay_in_the_gallery`` enforces it.
 EDITABLE_PAGE_TYPES = ("core.GalleryAlbumPage",)
+
+
+def may_upload_field_photographs(user) -> bool:
+    """Whether this account may put a photograph into the Field gallery.
+
+    Two questions, and the second one is about a *place*. ``user_has_permission(user, "add")``
+    asks whether the account may add an image to **some** collection, which is not what is
+    being asked: an account trusted with brand artwork is not thereby trusted with field
+    photographs of a customer's premises, and a field photograph always lands in one
+    collection. So the question is whether they may add to **that** collection.
+
+    Wagtail's collection permissions are inherited, so a group granted "add images" on the
+    root -- the usual setup -- still passes. One granted it on another branch no longer does.
+
+    This lives here because three places need the same answer and were not all giving it: the
+    Field gallery's upload button, the upload tab in the album chooser, and the MCP upload
+    tools. The MCP copy was tightened in PR #54 and the admin's was not, so until now the
+    button in Wagtail asked the weaker question.
+    """
+    from wagtail.images.permissions import permission_policy as image_permissions
+
+    from .models import field_gallery_collection
+
+    if not user.has_perm("core.add_fieldphoto"):
+        return False
+    collection = field_gallery_collection()
+    if collection is None:
+        # Created by core 0022, so this means something has removed it. Refusing is the safe
+        # answer: there is nowhere for a field photograph to go.
+        return False
+    return (image_permissions.collections_user_has_permission_for(user, "add")
+            .filter(pk=collection.pk).exists())

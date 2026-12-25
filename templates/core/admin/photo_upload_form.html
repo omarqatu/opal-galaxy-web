@@ -1,0 +1,71 @@
+{% load wagtailadmin_tags i18n %}
+<section
+    id="tab-{{ view.creation_tab_id }}"
+    class="w-tabs__panel"
+    role="tabpanel"
+    hidden
+    aria-labelledby="tab-label-{{ view.creation_tab_id }}"
+>
+{% if is_multiple_choice %}
+  {% comment %}
+  The bulk uploader. One request per file -- see PhotoUploadView -- driven by
+  static/core/js/field-photo-upload.js, which keeps the score and lets the failures be
+  retried on their own.
+
+  The form carries data-multiple-choice-form, which is the same attribute the search tab's
+  form carries, so Wagtail's chooser modal ajaxifies it and hands the result to the album
+  exactly as it does for photographs picked off the list. Nothing here reaches around the
+  modal's own machinery.
+  {% endcomment %}
+  <div class="field-photo-upload"
+       data-field-photo-upload
+       data-upload-url="{{ create_action_url }}"
+       data-csrf="{{ csrf_token }}"
+       {% comment %}The wording is translated here, not in the script.{% endcomment %}
+       data-label-waiting="{% translate 'Waiting' %}"
+       data-label-uploading="{% translate 'Uploading' %}"
+       data-label-added="{% translate 'Added' %}"
+       data-label-failed="{% translate 'This file was refused' %}"
+       data-label-no-connection="{% translate 'The upload did not reach the site. Try again.' %}"
+       data-label-summary="{% translate '{done} of {total} uploaded, {failed} failed' %}">
+
+    <label class="field-photo-upload__pick">
+      <span class="button">{% translate "Choose photographs" %}</span>
+      <input type="file" multiple accept="image/*" data-upload-input
+             aria-describedby="field-photo-upload-help">
+    </label>
+    <p class="help" id="field-photo-upload-help">
+      {% translate "Choose as many as you like. They upload one after another, so a slow connection loses one file rather than all of them. Each arrives unapproved and with no card of its own: write the alt text and approve them afterwards." %}
+    </p>
+
+    <ol class="field-photo-upload__list" data-upload-list></ol>
+
+    <p class="field-photo-upload__summary" data-upload-summary role="status" aria-live="polite"></p>
+
+    <form action="{{ chosen_multiple_url }}" method="GET" data-multiple-choice-form>
+      <div data-upload-ids hidden></div>
+      <button type="button" class="button button-secondary" data-upload-retry hidden>
+        {% translate "Retry the ones that failed" %}
+      </button>
+      <input type="submit" class="button" data-upload-submit disabled
+             value="{% translate 'Add them to the album' %}">
+    </form>
+  </div>
+{% else %}
+  {% comment %}
+  One photograph at a time, for a chooser that only takes one. Wagtail's own creation form,
+  with the alt text offered because this is the one moment the person has the photograph in
+  front of them.
+  {% endcomment %}
+  {% include "wagtailadmin/shared/non_field_errors.html" with form=creation_form %}
+  <form data-chooser-modal-creation-form action="{{ create_action_url }}" method="POST"
+        {% if creation_form.is_multipart %}enctype="multipart/form-data"{% endif %} novalidate>
+    {% csrf_token %}
+    {% for field in creation_form.hidden_fields %}{{ field }}{% endfor %}
+    <ul class="fields">
+      {% for field in creation_form.visible_fields %}<li>{% formattedfield field %}</li>{% endfor %}
+      <li><button type="submit" class="button">{{ create_action_label }}</button></li>
+    </ul>
+  </form>
+{% endif %}
+</section>

@@ -353,3 +353,121 @@ Three things about how it is installed are worth knowing before changing it:
   screenshot caught that; no service-level test would have.
 
 Who may use any of it is in [gallery-permissions.md](gallery-permissions.md).
+
+
+## Uploading into an album
+
+The chooser has a second tab. An editor filling an album no longer has to leave the page, go
+to the Field gallery, upload, come back and search for what they just uploaded — and the
+workflow it is built for is thirty photographs off a phone after a site visit.
+
+`core/choosers.py` holds it: `PhotographUploadForm` is a form over the **image**, because a
+`FieldPhoto` has no file of its own — it is created by a signal when an image lands in the
+Field gallery collection. The view saves the image, picks up the photograph the signal made,
+writes the alt text onto it and returns it chosen, thumbnail and all, so it draws in the
+album without a reload.
+
+### One request per file
+
+Thirty files in one request is one timeout away from losing all thirty. It gives nothing to
+show progress against, and no way to retry the two that failed without re-sending the
+twenty-eight that did not. So `static/core/js/field-photo-upload.js` posts them one after
+another and keeps the score: a row per file, a live count, and a Retry button that re-sends
+**only** the failures. A photograph that has uploaded is finished with — its id is already in
+the form, so it is neither re-sent nor added to the album twice.
+
+The endpoint answers the uploader in JSON rather than with Wagtail's HTML fragment, keyed off
+an `X-Field-Photo-Upload` header. The validation is unchanged — the same form, the same
+`ImageField`, the same complaint — said in a shape a script can act on. Without the header
+the endpoint behaves exactly as it did, which is what the one-at-a-time chooser still gets.
+
+The form the ids land in carries `data-multiple-choice-form`, the same attribute the Search
+tab's form carries, so Wagtail's chooser modal ajaxifies it and hands the batch to the album
+exactly as it does for photographs ticked off the list. Nothing reaches around the modal.
+
+Events are delegated from the document rather than bound on load, because the modal's body
+arrives by AJAX and can be replaced while it is open: there is nothing to initialise and
+nothing to tear down.
+
+### Sending a file twice does not make two
+
+The case this guards: the server saves the photograph and the answer never arrives — a phone
+losing signal between the commit and the response, which is the ordinary way thirty uploads
+from a site visit go wrong. The uploader marks that file failed, the person presses Retry,
+and nothing about the second request looks different from the first.
+
+So each file carries an id, fixed when it is chosen and kept through every retry, alongside
+an id for the run of the uploader it belongs to. `PhotoUploadReceipt` records what the first
+request made, and a later one with the same `(uploader, session, file)` is handed that
+photograph instead of making another.
+
+Two layers, deliberately:
+
+- the **fast path** reads the receipt before doing any work, so a retry costs a round trip;
+- the **unique constraint** is what makes a duplicate impossible rather than unlikely. Two
+  requests racing both try to write the receipt; the loser's transaction — image, photograph
+  and all — is rolled back and it reads the winner's row. Tested by removing the fast path:
+  the guarantee holds without it.
+
+Scoped to the person and to one run. Reopening the chooser and uploading the same file again
+is a new deliberate act and makes a new photograph; retrying inside one run is not. The
+one-at-a-time form sends no id at all, because a person pressing Submit twice is making a
+second choice with the photograph in front of them.
+
+### The album keeps the order the photographs were chosen in
+
+Two places lost it, and both had to be fixed.
+
+The uploader wrote its hidden inputs as each file *finished*, so a file that failed and was
+retried arrived at the end. It now rewrites the whole list in selection order every time one
+completes.
+
+And `chosen_multiple` answers `filter(pk__in=...)`, which is whatever order the table gives —
+for a batch of uploads, the order they finished in. `PhotoChosenMultipleView.get_objects`
+returns them in the order they were asked for instead.
+
+Checked in a browser with the 4th and 8th uploads aborted mid-flight: the form ended up
+holding `200,201,202,208,203,204,205,209,206,207` — the two retried ids in positions four and
+eight, not at the end — and the album read `site-01` through `site-10`.
+
+### Approval is one decision, placement is another
+
+A photograph uploaded here arrives `approved_for_publication=False` **and**
+`show_in_feed=False`.
+
+The second half is the part worth writing down. The signal that creates a photograph leaves
+`show_in_feed` at its default of true, and that is right where it is: the Field gallery's own
+bulk upload puts photographs there *for the feed*, and approving one has always given it a
+card. It is wrong for a photograph uploaded into an album, which is for that album —
+approving it would otherwise also mint a standalone gallery card nobody chose. So the album's
+upload form sets it, and the signal is left alone. Choosing an **existing** photograph into an
+album still changes nothing about it at all; a placement is not an edit.
+
+Three things it deliberately does not do:
+
+- **It does not offer a collection.** A field photograph belongs in one collection: it is what
+  the upload permission is checked against, what the MCP tools read, and what the signal
+  watches. An image anywhere else would be an image with no photograph attached. A posted
+  collection is ignored, and a test posts one.
+- **It does not approve anything.** What is uploaded is unapproved, like everything else, so
+  an album full of fresh uploads is still empty as far as a visitor is concerned.
+- **It does not create the photograph itself.** It reads the one the signal made. A second
+  route to creating photographs is how two routes drift apart.
+
+The wording lives on the viewset, not on the form mixin: `ChooserViewSet` passes its own
+labels into every view it constructs, so a label set on the mixin is overwritten on the way
+in. Wagtail's default word is "Create", which is wrong here — nobody creates a photograph.
+
+### One question about uploading, asked in one place
+
+`core.permissions.may_upload_field_photographs` is now the only answer to "may this account
+put a photograph into the Field gallery?", and the Wagtail upload button, this upload tab and
+the MCP upload tools all call it.
+
+They did not all agree before. The MCP copy was tightened in PR #54 to ask about the **Field
+gallery collection** specifically — an account trusted with brand artwork is not thereby
+trusted with field photographs of a customer's premises — and the admin's copy was left
+asking whether the account could add an image to *some* collection. So the button in Wagtail
+has been asking the weaker question since then. Writing this feature on top of the admin's
+helper inherited the gap, a test caught it, and the fix was to delete the second copy rather
+than add a third.

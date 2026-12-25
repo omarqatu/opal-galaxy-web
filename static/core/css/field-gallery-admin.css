@@ -144,3 +144,64 @@
     height: 1.5rem;
   }
 }
+
+/* ---------------------------------------------------------------- the bulk uploader */
+.field-photo-upload__pick { display: inline-block; cursor: pointer; }
+.field-photo-upload__pick input[type="file"] {
+  /* Hidden from sight but not from a keyboard or a screen reader: the label is the button. */
+  position: absolute;
+  width: 1px; height: 1px;
+  padding: 0; margin: -1px;
+  overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap;
+}
+.field-photo-upload__pick:focus-within .button {
+  outline: 2px solid var(--w-color-focus-ring, #00b0b1);
+  outline-offset: 2px;
+}
+
+.field-photo-upload__list {
+  list-style: none;
+  margin: 1rem 0 0;
+  padding: 0;
+  max-height: 22rem;
+  overflow-y: auto;
+}
+.field-photo-upload__row {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+  gap: 1rem;
+  padding: 0.4rem 0.5rem;
+  border-bottom: 1px solid var(--w-color-border-furniture, #e0e0e0);
+}
+.field-photo-upload__name {
+  overflow-wrap: anywhere;
+  min-width: 0;
+}
+.field-photo-upload__state {
+  flex: 0 0 auto;
+  font-size: 0.875rem;
+  color: var(--w-color-text-label, #5c5c5c);
+  text-align: end;
+}
+.field-photo-upload__row--done .field-photo-upload__state { color: #10603b; }
+.field-photo-upload__row--failed .field-photo-upload__state { color: #8b1f1f; }
+.field-photo-upload__row--failed { background: #fdeaea; }
+
+.field-photo-upload__summary { margin: 0.75rem 0; font-weight: 600; }
+
+/* The two buttons sit side by side with room between them, and wrap rather than overlap. */
+.field-photo-upload form {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 0.75rem;
+}
+
+@media (max-width: 50rem) {
+  /* A filename and its state stack rather than squeeze: the names are long and the screen
+     is 390px, which is where thirty photographs are actually chosen from. */
+  .field-photo-upload__row { display: block; }
+  .field-photo-upload__state { display: block; text-align: start; margin-top: 0.15rem; }
+  .field-photo-upload__list { max-height: 16rem; }
+}
