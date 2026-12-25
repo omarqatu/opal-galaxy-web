@@ -681,3 +681,31 @@ msgid ""
 "This photograph has been published; withdraw it in the Field gallery admin "
 "instead."
 msgstr "نُشرت هذه الصورة؛ اسحبها من إدارة معرض الموقع بدلاً من ذلك."
+
+# --- gallery albums (P2) ---
+msgid "Media type"
+msgstr "نوع الوسائط"
+
+msgid "All"
+msgstr "الكل"
+
+msgid "Albums"
+msgstr "الألبومات"
+
+msgid "Photos"
+msgstr "الصور"
+
+msgid "%(n)s photograph"
+msgid_plural "%(n)s photographs"
+msgstr[0] "لا صور"
+msgstr[1] "صورة واحدة"
+msgstr[2] "صورتان"
+msgstr[3] "%(n)s صور"
+msgstr[4] "%(n)s صورة"
+msgstr[5] "%(n)s صورة"
+
+msgid "No photographs in this album are available at the moment."
+msgstr "لا تتوفّر أي صورة في هذا الألبوم حالياً."
+
+msgid "Back to the gallery"
+msgstr "العودة إلى المعرض"

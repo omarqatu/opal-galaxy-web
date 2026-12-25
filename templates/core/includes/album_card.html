@@ -1,0 +1,15 @@
+{% load i18n opal wagtailimages_tags %}{% comment %}
+One album in the gallery feed. A link to the album's own page -- never into the viewer, because
+an album is a place to go and not a picture to enlarge -- with its cover, its title and how many
+photographs are in it. The whole card is one link, so the tap target is the card on a phone.
+{% endcomment %}{% with cover=album.cover_photo %}
+<li{% if lead %} class="is-lead"{% endif %}><figure class="shot shot--album">
+  <a class="frame frame--album" href="{{ album.url }}{% if gallery_back %}?from={{ gallery_back|urlencode }}{% endif %}">
+    {% if cover %}{% if lead %}{% photo cover.image "480 720 960 1200" as im %}{% else %}{% photo cover.image "320 480 720" "3:4" as im %}{% endif %}<img src="{{ im.src }}" srcset="{{ im.srcset }}" sizes="{% if lead %}(max-width:640px) 92vw, (max-width:1180px) 46vw, 36rem{% else %}(max-width:640px) 46vw, (max-width:1180px) 31vw, 24rem{% endif %}" alt="{{ cover|tr:'alt' }}" width="{{ im.width }}" height="{{ im.height }}"{% if not eager %} loading="lazy"{% endif %} decoding="async">{% endif %}
+    <span class="album-badge" aria-hidden="true">{% include "includes/icons/grid.svg" %}<b>{{ count }}</b></span>
+  </a>
+  <figcaption>
+    <b>{{ album.display_title }}</b>
+    <span>{% blocktranslate count n=count %}{{ n }} photograph{% plural %}{{ n }} photographs{% endblocktranslate %}{% if album.category %} · {{ album.category|tr:"name" }}{% endif %}</span>
+  </figcaption>
+</figure></li>{% endwith %}

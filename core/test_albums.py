@@ -526,6 +526,11 @@ class AlbumPageServingTests(AlbumTestCase):
         body = response.content.decode()
         self.assertIn("No photographs in this album are available", body)
         self.assertIn("noindex", body)                     # but it is not worth a search result
+        self.assertNotIn("0 photographs", body)            # an empty count helps nobody
+        # Django's {# #} is single-line, and a multi-line one renders as text on the page. A
+        # screenshot caught that; this keeps it caught.
+        self.assertNotIn("{#", body)
+        self.assertNotIn("{%", body)
 
     @override_settings(**ON)
     def test_the_page_is_always_revalidated(self):
@@ -683,9 +688,13 @@ class PlacementReportingTests(AlbumTestCase):
 # ---------------------------------------------------------------- queries
 @override_settings(**ON)
 class QueryCountTests(AlbumTestCase):
-    #: Three, and three whatever the content: Wagtail's view-restriction lookup (from
-    #: ``public()``), one for the albums with their counts annotated, one for the photographs.
-    FEED_QUERIES = 3
+    #: Six, and six whatever the content: the union index that decides which cards are on the
+    #: page, Wagtail's view-restriction lookup (from ``public()``), the albums with their counts
+    #: annotated, their items prefetched with each cover photograph and image, those images'
+    #: renditions, and the standalone photographs. Two of them are the prefetches that stopped
+    #: the rendered pages fanning out -- see RenderedQueryCountTests, which is the measurement
+    #: that matters.
+    FEED_QUERIES = 6
 
     def test_the_feed_does_not_grow_a_query_per_album(self):
         for i in range(3):
@@ -784,3 +793,436 @@ class AlbumMigrationTests(TransactionTestCase):
         self.assertFalse(GalleryAlbumPage.objects.filter(pk=album.pk).exists())
         self.assertTrue(FieldPhoto.objects.filter(pk=kept.pk).exists())
         self.assertTrue(kept.image.file.storage.exists(kept.image.file.name))
+
+
+# ---------------------------------------------------------------- PR2: titles in either language
+@override_settings(**ON)
+class BilingualTitleTests(AlbumTestCase):
+    """One title, in whichever language the client wrote it, is enough to create an album."""
+
+    def album_with(self, **titles):
+        album = GalleryAlbumPage(live=False, **titles)
+        self.gallery.add_child(instance=album)
+        album.items.add(GalleryAlbumItem(photo=self.approved(), sort_order=0))
+        album.save()
+        album.save_revision().publish()
+        return GalleryAlbumPage.objects.get(pk=album.pk)
+
+    def test_an_english_title_alone_is_enough(self):
+        album = self.album_with(title_en="Delivery of air handling units")
+        self.assertEqual(album.title, "Delivery of air handling units")
+        self.assertEqual(album.slug, "delivery-of-air-handling-units")
+
+    def test_an_arabic_title_alone_is_enough(self):
+        """Wagtail needs a title and a slug; both are filled from the one title that exists."""
+        album = self.album_with(title_ar="تسليم وحدات مناولة الهواء")
+        self.assertEqual(album.title, "تسليم وحدات مناولة الهواء")
+        self.assertTrue(album.slug)                     # a usable address, not an empty one
+        self.assertTrue(album.url_path.endswith(f"{album.slug}/"))
+
+    def test_an_arabic_only_album_shows_its_title_on_the_english_page(self):
+        """core.i18n.tr falls back Arabic->English only, so the album needs its own fallback."""
+        from django.utils import translation
+        album = self.album_with(title_ar="عمليات الرافعة")
+        with translation.override("en"):
+            self.assertEqual(album.display_title(), "عمليات الرافعة")
+        with translation.override("ar"):
+            self.assertEqual(album.display_title(), "عمليات الرافعة")
+        body = self.client.get(self.serving_path(album)).content.decode()
+        self.assertIn("عمليات الرافعة", body)
+
+    def test_an_english_only_album_shows_its_title_on_the_arabic_page(self):
+        from django.utils import translation
+        album = self.album_with(title_en="Crane operations")
+        with translation.override("ar"):
+            self.assertEqual(album.display_title(), "Crane operations")
+
+    def test_each_language_gets_its_own_title_when_both_are_written(self):
+        from django.utils import translation
+        album = self.album_with(title_en="Crane operations", title_ar="عمليات الرافعة")
+        with translation.override("en"):
+            self.assertEqual(album.display_title(), "Crane operations")
+        with translation.override("ar"):
+            self.assertEqual(album.display_title(), "عمليات الرافعة")
+
+    def test_the_slug_prefers_english_even_when_the_title_came_from_arabic(self):
+        """One slug serves both addresses, so an ASCII one travels better where links get pasted."""
+        album = self.album_with(title_ar="عمليات الرافعة", title_en="Crane operations")
+        self.assertEqual(album.slug, "crane-operations")
+
+    def test_no_title_at_all_is_refused(self):
+        """And the complaint names a box the editor can actually see."""
+        album = GalleryAlbumPage(live=False)
+        with self.assertRaises(ValidationError) as caught:
+            self.gallery.add_child(instance=album)
+        self.assertIn("title_en", caught.exception.error_dict)
+        self.assertNotIn("title", caught.exception.error_dict)
+
+    def test_wagtails_own_title_field_is_not_on_the_form(self):
+        """Three title boxes for one title is how an English placeholder ends up on the Arabic site."""
+        fields = GalleryAlbumPage.get_edit_handler().get_form_class().base_fields
+        self.assertNotIn("title", fields)
+        self.assertIn("title_en", fields)
+        self.assertIn("title_ar", fields)
+
+    @staticmethod
+    def serving_path(album):
+        from django.utils import translation
+        with translation.override("en"):
+            return album.url
+
+
+# ---------------------------------------------------------------- PR2: the empty-album policy
+@override_settings(**ON)
+class EmptyRevisionTests(AlbumTestCase):
+    """A live album cannot be emptied by publishing a revision that drops its photographs."""
+
+    def test_publishing_a_revision_that_removes_the_last_photograph_is_refused(self):
+        only = self.approved()
+        album = self.make_album(photos=[only])
+
+        draft = GalleryAlbumPage.objects.get(pk=album.pk)
+        draft.items.clear()                       # in memory, exactly as the admin formset does
+
+        # Refused at save_revision, which is where Wagtail validates a page -- so the editor is
+        # stopped when they save, not left to discover it at publish time. Either way nothing
+        # reaches the live album.
+        with self.assertRaises(ValidationError):
+            draft.save_revision()
+
+        self.assertTrue(GalleryAlbumItem.objects.filter(album=album).exists())
+        live = GalleryAlbumPage.objects.get(pk=album.pk)
+        self.assertTrue(live.live)
+        self.assertTrue(visibility.is_album_public(live))      # still showing what it showed
+
+    def test_swapping_every_photograph_in_one_edit_is_allowed(self):
+        """What the refusal must not catch: removing them all and putting others in their place."""
+        old_photo = self.approved()
+        album = self.make_album(photos=[old_photo])
+        replacement = self.approved()
+
+        draft = GalleryAlbumPage.objects.get(pk=album.pk)
+        draft.items.clear()
+        draft.items.add(GalleryAlbumItem(photo=replacement, sort_order=0))
+        draft.save_revision().publish()
+
+        live = GalleryAlbumPage.objects.get(pk=album.pk)
+        self.assertEqual([i.photo_id for i in albums.eligible_items(live)], [replacement.pk])
+
+    def test_publishing_a_revision_whose_photographs_are_all_unapproved_is_refused(self):
+        album = self.make_album(photos=[self.approved()])
+        held_back = photo(approved_for_publication=False)
+        draft = GalleryAlbumPage.objects.get(pk=album.pk)
+        draft.items.clear()
+        draft.items.add(GalleryAlbumItem(photo=held_back, sort_order=0))
+        with self.assertRaises(ValidationError):
+            draft.save_revision()
+
+    def test_an_album_emptied_by_a_withdrawal_may_still_be_republished(self):
+        """The difference that matters: the withdrawal emptied it, not this publication."""
+        only = self.approved()
+        album = self.make_album(photos=[only])
+        only.approved_for_publication = False
+        only.save()
+
+        draft = GalleryAlbumPage.objects.get(pk=album.pk)
+        draft.title_en = "Renamed while empty"
+        draft.save_revision().publish()                        # no error: repairs are allowed
+
+        live = GalleryAlbumPage.objects.get(pk=album.pk)
+        self.assertEqual(live.title_en, "Renamed while empty")
+        self.assertTrue(live.live)
+        self.assertFalse(visibility.is_album_public(live))
+
+    def test_adding_a_photograph_back_publishes_normally(self):
+        only = self.approved()
+        album = self.make_album(photos=[only])
+        only.approved_for_publication = False
+        only.save()
+
+        draft = GalleryAlbumPage.objects.get(pk=album.pk)
+        draft.items.add(GalleryAlbumItem(photo=self.approved(), sort_order=1))
+        draft.save_revision().publish()
+        self.assertTrue(visibility.is_album_public(GalleryAlbumPage.objects.get(pk=album.pk)))
+
+
+# ---------------------------------------------------------------- PR2: the public gallery
+@override_settings(**ON)
+class GalleryFeedTests(AlbumTestCase):
+    def feed(self, query=""):
+        return self.client.get(f"/gallery/{query}").content.decode()
+
+    def test_an_album_is_one_card_with_its_cover_title_and_count(self):
+        self.make_album("Crane operations", photos=[self.approved() for _ in range(12)])
+        body = self.feed()
+        self.assertIn("Crane operations", body)
+        self.assertIn("12 photographs", body)
+        self.assertIn("frame--album", body)
+        self.assertIn("album-badge", body)
+
+    def test_album_contents_do_not_appear_as_standalone_entries(self):
+        """One card, and it is the album's. The photograph has none of its own.
+
+        Its alt text does appear -- it is the album's cover -- so what is counted is cards:
+        ``data-lightbox`` marks a photograph that opens in the viewer, and an album card is a
+        link to a page instead.
+        """
+        cover = self.approved(alt_en="The album cover")
+        hidden = self.approved(alt_en="Not the cover")
+        self.make_album(photos=[cover, hidden], cover=cover)
+        body = self.feed()
+        self.assertEqual(body.count("frame--album"), 1)       # one card, and it is the album's
+        self.assertEqual(body.count("data-lightbox"), 0)      # no standalone photograph card
+        self.assertIn("The album cover", body)                # shown, as the cover's alt text
+        self.assertNotIn("Not the cover", body)               # the rest are inside the album
+
+    def test_standalone_photographs_still_appear(self):
+        photo(approved_for_publication=True, show_in_feed=True, alt_en="A standalone photograph")
+        self.assertIn("A standalone photograph", self.feed())
+
+    def test_the_type_filter_narrows_the_feed(self):
+        photo(approved_for_publication=True, show_in_feed=True, alt_en="A standalone photograph")
+        self.make_album("Crane operations", photos=[self.approved()])
+
+        both = self.feed()
+        self.assertIn("A standalone photograph", both)
+        self.assertIn("Crane operations", both)
+
+        only_albums = self.feed("?type=albums")
+        self.assertIn("Crane operations", only_albums)
+        self.assertNotIn("A standalone photograph", only_albums)
+
+        only_photos = self.feed("?type=photos")
+        self.assertNotIn("Crane operations", only_photos)
+        self.assertIn("A standalone photograph", only_photos)
+
+    def test_an_unknown_type_falls_back_to_everything(self):
+        photo(approved_for_publication=True, show_in_feed=True, alt_en="A standalone photograph")
+        self.make_album("Crane operations", photos=[self.approved()])
+        body = self.feed("?type=nonsense")
+        self.assertIn("Crane operations", body)
+        self.assertIn("A standalone photograph", body)
+
+    def test_the_category_filter_still_works_and_combines_with_the_type(self):
+        lifting = GalleryCategory.objects.create(name_en="Lifting", name_ar="رفع", slug="lifting")
+        self.make_album("In lifting", photos=[self.approved()], category=lifting)
+        self.make_album("Elsewhere", photos=[self.approved()])
+        photo(approved_for_publication=True, show_in_feed=True, alt_en="A lifting photograph",
+              category=lifting)
+
+        body = self.feed("?category=lifting")
+        self.assertIn("In lifting", body)
+        self.assertNotIn("Elsewhere", body)
+        self.assertIn("A lifting photograph", body)
+
+        body = self.feed("?category=lifting&type=albums")
+        self.assertIn("In lifting", body)
+        self.assertNotIn("A lifting photograph", body)
+
+    def test_a_category_used_only_by_albums_is_offered(self):
+        lifting = GalleryCategory.objects.create(name_en="Lifting", name_ar="رفع", slug="lifting")
+        self.make_album(photos=[self.approved()], category=lifting)
+        self.assertIn(lifting, list(GalleryCategory.with_approved_photos()))
+        self.assertIn("Lifting", self.feed())
+
+    def test_pagination_counts_cards_not_photographs(self):
+        """Twenty-five albums of three photographs each: two pages, not nine."""
+        for i in range(25):
+            self.make_album(f"Album {i}", photos=[self.approved() for _ in range(3)])
+        first = self.feed()
+        self.assertEqual(first.count("frame--album"), ContentPage.GALLERY_PAGE_SIZE)
+        self.assertIn("Page 1 of 2", first)
+        self.assertIn("page=2", first)
+        self.assertEqual(self.feed("?page=2").count("frame--album"), 1)
+
+    def test_the_album_link_carries_the_filters_and_the_breadcrumb_brings_them_back(self):
+        lifting = GalleryCategory.objects.create(name_en="Lifting", name_ar="رفع", slug="lifting")
+        album = self.make_album("In lifting", photos=[self.approved()], category=lifting)
+        body = self.feed("?category=lifting&type=albums")
+        self.assertIn("from=category%3Dlifting%26type%3Dalbums", body)
+
+        page = self.client.get(f"{album.url}?from=category%3Dlifting%26type%3Dalbums")
+        self.assertIn("/gallery/?category=lifting&amp;type=albums#photos",
+                      page.content.decode())
+
+    def test_a_made_up_return_parameter_is_ignored(self):
+        album = self.make_album(photos=[self.approved()])
+        body = self.client.get(f"{album.url}?from=https://example.com/").content.decode()
+        self.assertNotIn("example.com", body)
+
+    def test_with_the_flag_off_the_feed_is_exactly_what_it_was(self):
+        photo(approved_for_publication=True, show_in_feed=True, alt_en="A standalone photograph")
+        self.make_album("Crane operations", photos=[self.approved()])
+        with override_settings(OPAL_GALLERY_ALBUMS_ENABLED=False):
+            body = self.feed()
+            self.assertIn("A standalone photograph", body)
+            self.assertNotIn("Crane operations", body)
+            self.assertNotIn("frame--album", body)
+            self.assertNotIn('gallery-filter--type', body)      # no type filter either
+
+
+# ---------------------------------------------------------------- PR2: the album page
+@override_settings(**ON)
+class AlbumPageTests(AlbumTestCase):
+    """English-language assertions, so the active language is pinned rather than inherited.
+
+    ``Page.url`` and every rendered string depend on it, and a test that ran after an Arabic
+    one would otherwise be asserting English text against an Arabic page.
+    """
+
+    def setUp(self):
+        from django.utils import translation
+        super().setUp()
+        translation.activate("en")
+        self.addCleanup(translation.deactivate)
+
+    def test_it_shows_the_breadcrumb_title_count_and_grid(self):
+        album = self.make_album("Crane operations",
+                                photos=[self.approved(alt_en=f"Photo {i}") for i in range(3)])
+        body = self.client.get(album.url).content.decode()
+        self.assertIn("crumbs", body)
+        self.assertIn("Crane operations", body)
+        self.assertIn("3 photographs", body)
+        for i in range(3):
+            self.assertIn(f"Photo {i}", body)
+
+    def test_it_uses_the_shared_viewer(self):
+        album = self.make_album(photos=[self.approved(), self.approved()])
+        body = self.client.get(album.url).content.decode()
+        self.assertIn('id="lightbox"', body)                 # swipe, arrow keys and Escape
+        self.assertEqual(body.count("data-lightbox"), 2)
+
+    def test_withdrawn_photographs_are_not_on_the_page(self):
+        shown, gone = self.approved(alt_en="Stays"), self.approved(alt_en="Goes")
+        album = self.make_album(photos=[shown, gone])
+        gone.approved_for_publication = False
+        gone.save()
+        body = self.client.get(album.url).content.decode()
+        self.assertIn("Stays", body)
+        self.assertNotIn("Goes", body)
+        self.assertIn("1 photograph", body)
+
+
+# ---------------------------------------------------------------- PR2: sitemap
+@override_settings(**ON)
+class SitemapTests(AlbumTestCase):
+    def sitemap(self):
+        return self.client.get("/sitemap.xml").content.decode()
+
+    def test_a_published_album_is_listed_in_both_languages(self):
+        album = self.make_album(photos=[self.approved()])
+        body = self.sitemap()
+        self.assertIn("/gallery/crane-operations/</loc>", body)
+        self.assertIn("/ar/gallery/crane-operations/</loc>", body)
+        self.assertIn('hreflang="ar"', body)
+
+    def test_a_draft_album_is_not_listed(self):
+        self.make_album(photos=[self.approved()], publish=False)
+        self.assertNotIn("crane-operations", self.sitemap())
+
+    def test_an_album_with_no_eligible_photograph_is_not_listed(self):
+        only = self.approved()
+        self.make_album(photos=[only])
+        only.approved_for_publication = False
+        only.save()
+        self.assertNotIn("crane-operations", self.sitemap())
+
+    def test_a_restricted_album_is_not_listed(self):
+        from wagtail.models import PageViewRestriction
+        album = self.make_album(photos=[self.approved()])
+        PageViewRestriction.objects.create(page=album,
+                                           restriction_type=PageViewRestriction.LOGIN)
+        self.assertNotIn("crane-operations", self.sitemap())
+
+    def test_with_the_flag_off_no_album_is_listed(self):
+        self.make_album(photos=[self.approved()])
+        with override_settings(OPAL_GALLERY_ALBUMS_ENABLED=False):
+            self.assertNotIn("crane-operations", self.sitemap())
+
+
+# ---------------------------------------------------------------- PR2: rendered page queries
+@override_settings(**ON)
+class RenderedQueryCountTests(AlbumTestCase):
+    """What the browser actually costs: covers, renditions and pagination included.
+
+    The service-level counts prove the feed does not fan out; these prove the page does not
+    either once every cover has been rendered into a srcset. The numbers are recorded rather
+    than guessed, and what they assert is that **they do not grow with the content**.
+    """
+
+    def render_queries(self, path):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        with CaptureQueriesContext(connection) as captured:
+            self.assertEqual(self.client.get(path).status_code, 200)
+        return len(captured)
+
+    def warm_renditions(self, path):
+        """Rendition rows are created on first render; measuring that would measure the cache
+        being filled rather than a page being served."""
+        self.client.get(path)
+
+    def test_the_gallery_page_does_not_grow_with_the_number_of_albums(self):
+        for i in range(3):
+            self.make_album(f"Album {i}", photos=[self.approved() for _ in range(4)])
+        self.warm_renditions("/gallery/")
+        with_three = self.render_queries("/gallery/")
+
+        for i in range(3, 12):
+            self.make_album(f"Album {i}", photos=[self.approved() for _ in range(4)])
+        self.warm_renditions("/gallery/")
+        with_twelve = self.render_queries("/gallery/")
+
+        self.assertEqual(with_three, with_twelve,
+                         f"three albums: {with_three} queries, twelve: {with_twelve}")
+
+    def test_a_mixed_page_does_not_grow_with_the_number_of_photographs(self):
+        for i in range(4):
+            photo(approved_for_publication=True, show_in_feed=True, alt_en=f"Photo {i}")
+        self.make_album(photos=[self.approved()])
+        self.warm_renditions("/gallery/")
+        with_four = self.render_queries("/gallery/")
+
+        for i in range(4, 16):
+            photo(approved_for_publication=True, show_in_feed=True, alt_en=f"Photo {i}")
+        self.warm_renditions("/gallery/")
+        with_sixteen = self.render_queries("/gallery/")
+
+        self.assertEqual(with_four, with_sixteen,
+                         f"four photographs: {with_four} queries, sixteen: {with_sixteen}")
+
+    def test_an_album_page_does_not_grow_with_the_number_of_photographs(self):
+        small = self.make_album("Small", photos=[self.approved() for _ in range(3)])
+        self.warm_renditions(small.url)
+        with_three = self.render_queries(small.url)
+
+        large = self.make_album("Large", photos=[self.approved() for _ in range(30)])
+        self.warm_renditions(large.url)
+        with_thirty = self.render_queries(large.url)
+
+        self.assertLessEqual(with_thirty, with_three + 1,
+                             f"three: {with_three} queries, thirty: {with_thirty}")
+
+    def test_the_second_page_costs_what_the_first_does(self):
+        for i in range(30):
+            self.make_album(f"Album {i}", photos=[self.approved()])
+        self.warm_renditions("/gallery/")
+        self.warm_renditions("/gallery/?page=2")
+        self.assertLessEqual(self.render_queries("/gallery/?page=2"),
+                             self.render_queries("/gallery/"))
+
+    def test_the_home_page_does_not_grow_with_the_number_of_cards(self):
+        for i in range(2):
+            self.make_album(f"Album {i}", photos=[self.approved()], show_on_homepage=True,
+                            home_order=i)
+        self.warm_renditions("/")
+        with_two = self.render_queries("/")
+
+        for i in range(2, 8):
+            self.make_album(f"Album {i}", photos=[self.approved()], show_on_homepage=True,
+                            home_order=i)
+        self.warm_renditions("/")
+        with_eight = self.render_queries("/")
+
+        self.assertEqual(with_two, with_eight,
+                         f"two cards: {with_two} queries, eight: {with_eight}")
