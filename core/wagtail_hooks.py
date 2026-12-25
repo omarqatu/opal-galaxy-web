@@ -82,72 +82,92 @@ def upload_field_photos(request):
     return redirect(f"{reverse('wagtailimages:add_multiple')}?collection_id={collection.pk}")
 
 
-def _only_authority_is_the_gallery(user) -> bool:
-    """Whether every page right this account has comes from a gallery group.
-
-    Someone who is also in Editors or Moderators has authority over the page tree from
-    somewhere else, and this must not take it away from them. The question is only about an
-    account whose *entire* reason for being able to touch a page is the gallery grant.
-    """
+def _gallery_group_ids():
     from django.contrib.auth.models import Group
-    from wagtail.models import GroupPagePermission
 
     from .permissions import EDITOR, PUBLISHER
-
-    if user.is_superuser:
-        return False
-    theirs = set(user.groups.values_list("pk", flat=True))
-    if not theirs:
-        return False
-    gallery = set(Group.objects.filter(name__in=(EDITOR, PUBLISHER))
-                  .values_list("pk", flat=True))
-    if not (theirs & gallery):
-        return False
-    from_elsewhere = (GroupPagePermission.objects
-                      .filter(group__pk__in=theirs - gallery).exists())
-    return not from_elsewhere
+    return set(Group.objects.filter(name__in=(EDITOR, PUBLISHER)).values_list("pk", flat=True))
 
 
-def _refuse_unless_an_album(request, page):
+def _authority_without_the_gallery_grant(user, page, actions) -> bool:
+    """Could this account do ``actions`` to **this page** if the gallery groups did not exist?
+
+    Asked of Wagtail's own permission policy with the gallery groups' rows filtered out,
+    rather than reimplemented here. The policy already knows the two things that make this
+    question subtle: a row grants its action over the page it hangs off **and that page's
+    descendants**, and an ``add`` row additionally grants ``change`` over pages the account
+    owns. Rewriting either by hand is how the answer drifts from what the rest of the admin
+    believes.
+
+    The first version of this asked a much cruder question -- whether the account held *any*
+    page permission in *any* other group -- so a row on an unrelated branch, of an unrelated
+    kind, switched the protection off entirely.
+    """
+    from wagtail.permission_policies.pages import PagePermissionPolicy
+
+    excluded = _gallery_group_ids()
+
+    class WithoutTheGalleryGrant(PagePermissionPolicy):
+        def get_cached_permissions_for_user(self, for_user):
+            # Reads the policy's shared cache and filters it, so nothing is cached under a
+            # narrowed view of the account's permissions.
+            return [row for row in super().get_cached_permissions_for_user(for_user)
+                    if row.group_id not in excluded]
+
+    return WithoutTheGalleryGrant().user_has_any_permission_for_instance(user, actions, page)
+
+
+def _in_a_gallery_group(user) -> bool:
+    return bool(set(user.groups.values_list("pk", flat=True)) & _gallery_group_ids())
+
+
+def _refuse_unless_an_album(request, page, actions):
     """Wagtail page rights cover the page they are attached to, not only its children.
 
     The gallery roles' rows hang off the gallery page, because that is how a permission
     reaches albums that do not exist yet. The cost is that the same rows let them edit -- and
-    a publisher publish -- the gallery page itself, which is ordinary editorial content with
-    nothing to do with albums. Wagtail has no "descendants only" permission, so the line is
-    drawn here instead, on the way in, for GET and POST alike.
+    a publisher publish or delete -- the gallery page itself, which is ordinary editorial
+    content with nothing to do with albums. Wagtail has no "descendants only" permission, so
+    the line is drawn here instead, on the way in, for GET and POST alike.
+
+    It only ever takes away what the gallery grant gave. An account that could do this to this
+    page without being in a gallery group at all is left alone.
     """
     from django.core.exceptions import PermissionDenied
 
     from .permissions import EDITABLE_PAGE_TYPES
 
+    user = request.user
+    if user.is_superuser or not _in_a_gallery_group(user):
+        return None
     label = f"{page.specific_class._meta.app_label}.{page.specific_class.__name__}"
     if label in EDITABLE_PAGE_TYPES:
         return None
-    if _only_authority_is_the_gallery(request.user):
-        raise PermissionDenied(
-            "A gallery role may only work on album pages. This page is not one.")
-    return None
+    if _authority_without_the_gallery_grant(user, page, actions):
+        return None
+    raise PermissionDenied(
+        "A gallery role may only work on album pages. This page is not one.")
 
 
 @hooks.register("before_edit_page")
 def gallery_roles_stay_in_the_gallery(request, page):
-    return _refuse_unless_an_album(request, page)
+    return _refuse_unless_an_album(request, page, {"change"})
 
 
 @hooks.register("before_publish_page")
 def gallery_roles_publish_albums_only(request, page):
-    return _refuse_unless_an_album(request, page)
+    return _refuse_unless_an_album(request, page, {"publish"})
 
 
 @hooks.register("before_unpublish_page")
 def gallery_roles_unpublish_albums_only(request, page):
-    return _refuse_unless_an_album(request, page)
+    # Wagtail asks for the publish permission to unpublish, so the question is the same one.
+    return _refuse_unless_an_album(request, page, {"publish"})
 
 
 @hooks.register("before_delete_page")
 def gallery_roles_delete_albums_only(request, page):
-    return _refuse_unless_an_album(request, page)
+    return _refuse_unless_an_album(request, page, {"delete", "bulk_delete"})
 
 
 @hooks.register("insert_global_admin_css")

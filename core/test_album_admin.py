@@ -777,3 +777,130 @@ class MobileChooserTests(ChooserTests):
             if stripped.startswith(".") or stripped.startswith("  ."):
                 with self.subTest(stripped[:60]):
                     self.assertIn(".field-photo-results", stripped)
+
+
+class IndependentAuthorityTests(AlbumTestCase):
+    """What counts as authority from somewhere other than the gallery grant.
+
+    The hook must only ever take away what the gallery grant gave. The first version asked
+    whether the account held *any* page permission in *any* other group, so a single row on
+    an unrelated branch, of an unrelated kind, switched the protection off completely. The
+    question is now asked of Wagtail's own policy, about **this page** and **this action**,
+    with the gallery groups' rows filtered out.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.enabled = override_settings(**ON)
+        cls.enabled.enable()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.enabled.disable()
+        super().tearDownClass()
+
+    def setUp(self):
+        super().setUp()
+        field_gallery_collection(create=True)
+        call_command("gallery_permissions", "--apply", stdout=StringIO())
+        self.person = User.objects.create_user("mixed", "m@example.com", "pw-long-enough")
+        self.person.groups.add(Group.objects.get(name=permissions.EDITOR))
+        # Somewhere else entirely in the tree, with nothing to do with the gallery.
+        self.elsewhere = ContentPage(title="About", slug="about-us", kind="text",
+                                     title_en="About us", live=False)
+        self.home.add_child(instance=self.elsewhere)
+        self.elsewhere.save_revision().publish()
+
+    def grant(self, page, codename, group_name="Other team"):
+        from django.contrib.auth.models import Permission
+        from wagtail.models import GroupPagePermission
+        group, _ = Group.objects.get_or_create(name=group_name)
+        # Without this the account cannot reach the admin at all and every answer is the
+        # same, whatever the hook decides.
+        group.permissions.add(Permission.objects.get(
+            content_type__app_label="wagtailadmin", codename="access_admin"))
+        GroupPagePermission.objects.create(
+            group=group, page=page,
+            permission=Permission.objects.get(content_type__app_label="wagtailcore",
+                                              codename=codename))
+        self.person.groups.add(group)
+        return User.objects.get(pk=self.person.pk)
+
+    def can_open_the_gallery_page(self, person):
+        self.client.force_login(person)
+        return self.client.get(f"/admin/pages/{self.gallery.pk}/edit/").status_code == 200
+
+    # ------------------------------------------------------------ the wrong page
+    def test_a_permission_on_an_unrelated_page_grants_nothing_over_the_gallery(self):
+        """The finding. A row on a sibling branch is not authority over this one."""
+        person = self.grant(self.elsewhere, "change_page")
+        self.assertFalse(self.can_open_the_gallery_page(person))
+
+    def test_a_permission_on_an_unrelated_page_is_still_usable_where_it_was_given(self):
+        """The control: the row is real, and the hook has not swallowed it."""
+        person = self.grant(self.elsewhere, "change_page")
+        self.client.force_login(person)
+        self.assertEqual(
+            self.client.get(f"/admin/pages/{self.elsewhere.pk}/edit/").status_code, 200)
+
+    def test_a_permission_on_an_ancestor_does_grant_it(self):
+        """Home is an ancestor of the gallery page, so a site editor keeps their reach."""
+        person = self.grant(self.home, "change_page")
+        self.assertTrue(self.can_open_the_gallery_page(person))
+
+    def test_a_permission_on_the_gallery_page_itself_grants_it(self):
+        person = self.grant(self.gallery, "change_page")
+        self.assertTrue(self.can_open_the_gallery_page(person))
+
+    def test_a_permission_on_a_descendant_does_not(self):
+        """Rights run down the tree, not up: an album does not confer the gallery page."""
+        album = self.make_album(photos=[self.approved()])
+        person = self.grant(album, "change_page")
+        self.assertFalse(self.can_open_the_gallery_page(person))
+
+    # ------------------------------------------------------------ the wrong action
+    def test_the_wrong_kind_of_permission_does_not_let_them_edit(self):
+        """``publish`` on an ancestor is not ``change`` on this page."""
+        person = self.grant(self.home, "publish_page")
+        self.assertFalse(self.can_open_the_gallery_page(person))
+
+    def test_each_action_is_asked_about_separately(self):
+        from django.contrib.auth.models import Permission
+        from wagtail.models import GroupPagePermission
+        person = self.grant(self.home, "change_page")           # edit, and only edit
+        self.assertTrue(self.can_open_the_gallery_page(person))
+
+        self.client.force_login(person)
+        self.client.post(f"/admin/pages/{self.gallery.pk}/unpublish/")
+        self.assertTrue(ContentPage.objects.get(pk=self.gallery.pk).live,
+                        "change on an ancestor let them unpublish")
+
+        # Give them publish as well, and unpublishing becomes theirs to do.
+        GroupPagePermission.objects.create(
+            group=Group.objects.get(name="Other team"), page=self.home,
+            permission=Permission.objects.get(content_type__app_label="wagtailcore",
+                                              codename="publish_page"))
+        self.client.force_login(User.objects.get(pk=person.pk))
+        self.client.post(f"/admin/pages/{self.gallery.pk}/unpublish/")
+        self.assertFalse(ContentPage.objects.get(pk=self.gallery.pk).live)
+
+    # ------------------------------------------------------------ not our business
+    def test_an_account_in_no_gallery_group_is_never_touched_by_the_hook(self):
+        """The hook takes away only what the gallery grant gave."""
+        outsider = User.objects.create_user("outsider", "o@example.com", "pw-long-enough")
+        self.grant(self.home, "change_page", group_name="Site team")
+        outsider.groups.add(Group.objects.get(name="Site team"))
+        self.assertTrue(self.can_open_the_gallery_page(User.objects.get(pk=outsider.pk)))
+
+    def test_a_superuser_is_never_touched_either(self):
+        boss = User.objects.create_superuser("boss2", "b2@example.com", "pw-long-enough")
+        boss.groups.add(Group.objects.get(name=permissions.EDITOR))
+        self.assertTrue(self.can_open_the_gallery_page(User.objects.get(pk=boss.pk)))
+
+    # ------------------------------------------------------------ the albums still work
+    def test_mixed_membership_does_not_cost_them_their_albums(self):
+        album = self.make_album("Theirs", photos=[self.approved()])
+        person = self.grant(self.elsewhere, "change_page")
+        self.client.force_login(person)
+        self.assertEqual(self.client.get(f"/admin/pages/{album.pk}/edit/").status_code, 200)

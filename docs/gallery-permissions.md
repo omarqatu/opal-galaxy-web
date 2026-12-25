@@ -82,8 +82,28 @@ delete it. Wagtail has no "descendants only" permission, so
 `before_edit_page`, `before_publish_page`, `before_unpublish_page` and `before_delete_page`,
 so it holds for a POST and not only for the screen.
 
-It applies only to an account whose **entire** page authority comes from a gallery group.
-Somebody who is also in Moderators has rights from somewhere else and keeps them.
+The hook only ever takes away what the gallery grant gave. Before refusing, it asks whether
+the account could do **this action** to **this page** with the gallery groups' rows filtered
+out — and it asks Wagtail's own `PagePermissionPolicy`, not a reimplementation, because the
+policy already knows the two things that make the question subtle: a row grants its action
+over the page it hangs off *and that page's descendants*, and an `add` row additionally
+grants `change` over pages the account owns.
+
+The first version asked a far cruder question: whether the account held *any* page permission
+in *any* other group. A single row on an unrelated branch, of an unrelated kind, switched the
+protection off completely. `IndependentAuthorityTests` pins the distinction:
+
+| The account also holds | May it edit the gallery page? |
+|---|---|
+| `change_page` on an unrelated page | no |
+| `change_page` on the home page (an ancestor) | yes |
+| `change_page` on the gallery page itself | yes |
+| `change_page` on one album (a descendant) | no — rights run down the tree, not up |
+| `publish_page` on an ancestor | no — that is not `change` |
+| nothing, and is in no gallery group | yes; the hook is not about them |
+
+Each hook asks about its own action: `change` for editing, `publish` for publishing and
+unpublishing, `delete` or `bulk_delete` for deletion.
 
 ## Why these rows and not others
 
