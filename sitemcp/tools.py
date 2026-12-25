@@ -66,7 +66,7 @@ def _batch_for(user, batch_id: str, *, owner_only: bool = True) -> PhotoBatch:
     return batch
 
 
-def _item_summary(item: PhotoBatchItem) -> dict:
+def _item_summary(item: PhotoBatchItem, albums_by_photo=None) -> dict:
     """One batch item: what happened to it, and what is true of it now.
 
     Those are two questions and this used to answer only the first while looking like it
@@ -84,7 +84,10 @@ def _item_summary(item: PhotoBatchItem) -> dict:
     photo = item.published_photo
     now = {}
     if photo is not None:
-        albums = visibility.albums_showing(photo)
+        # One query for the batch when the caller prepared the map; one for this photograph
+        # when it did not. Asking per item was a query each across a batch of thirty.
+        albums = (albums_by_photo.get(photo.pk, []) if albums_by_photo is not None
+                  else visibility.albums_showing(photo))
         now = {
             "photo_id": photo.pk,
             "currently_public": visibility.is_visible_anywhere(photo),
@@ -174,7 +177,12 @@ def list_items(user, *, batch_id: str, status: str = "", **_) -> dict:
         valid = {name for name, _ in PhotoBatchItem.STATUSES}
         _require(status in valid, f"Unknown status {status!r}. One of: {', '.join(sorted(valid))}.")
         items = items.filter(status=status)
-    return {"batch_id": str(batch.uuid), "items": [_item_summary(i) for i in items]}
+    items = list(items)
+    from core import visibility as _visibility
+    in_albums = _visibility.albums_showing_many(
+        [i.published_photo_id for i in items if i.published_photo_id])
+    return {"batch_id": str(batch.uuid),
+            "items": [_item_summary(i, in_albums) for i in items]}
 
 
 #: Text fields a caller may set, with the column width each is trimmed to.

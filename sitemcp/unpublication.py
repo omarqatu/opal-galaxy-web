@@ -483,16 +483,44 @@ def confirmation_reference(record: UnpublicationRequest) -> str:
         f"unpublish:{record.uuid}:{record.created.isoformat()}".encode()).hexdigest()[:12]
 
 
-def album_placement_version(albums: list) -> str:
-    """A stable string for "which public albums show this photograph right now".
+def album_impact_version(photo, state=None) -> str:
+    """A stable string for **what taking this photograph down would do to its albums**.
 
-    Bound into a prepared request beside the photograph's own fingerprint. The fingerprint
-    covers the photograph -- its text, its file, its settings -- and says nothing about where
-    it is placed, so an album published, unpublished, or edited to add or drop this
-    photograph between the summary and the confirmation would change what the person was
-    agreeing to while leaving the fingerprint untouched.
+    Bound into a prepared request beside the photograph's own fingerprint, which covers the
+    photograph -- its text, its file, its settings -- and says nothing about where it sits.
+
+    Which albums is not enough. Two changes leave the album list identical and make the
+    summary the person agreed to untrue:
+
+    * **the last photograph.** "Crane work would be left with nothing a visitor can see" is
+      false the moment somebody adds a second photograph to it, and becomes true, unsaid,
+      the moment somebody withdraws the other one.
+    * **the cover.** "Crane work would fall back to another cover" names a photograph, and
+      which one it is changes when the album is reordered or re-flagged.
+
+    So each album contributes its id, whether this photograph is the only one left in it,
+    and what it is currently fronted by.
     """
-    return ",".join(str(album_id) for album_id in sorted(a["album_id"] for a in albums))
+    state = _album_state() if state is None else state
+    parts = []
+    for album_id in sorted(state):
+        entry = state[album_id]
+        if entry["count"] == 0:
+            continue
+        showing = _album_photo_ids(album_id)
+        if photo.pk not in showing:
+            continue
+        only_one = showing == {photo.pk}
+        parts.append(f"{album_id}:{int(only_one)}:{entry['cover_photo_id'] or ''}")
+    return "|".join(parts)
+
+
+def _album_photo_ids(album_id) -> set:
+    from core.models import GalleryAlbumItem
+    from core.visibility import AVAILABLE_FOR_PLACEMENT_ON_PHOTO
+    return set(GalleryAlbumItem.objects
+               .filter(AVAILABLE_FOR_PLACEMENT_ON_PHOTO, album_id=album_id)
+               .values_list("photo_id", flat=True))
 
 
 def _albums_showing(photo, prepared=None) -> list:
@@ -529,7 +557,7 @@ def _entry(photo, on_homepage_ids, albums_by_photo=None) -> dict:
         # photograph off the gallery" should not discover the album afterwards.
         "in_feed": visibility.is_in_feed(photo),
         "albums": albums,
-        "albums_version": album_placement_version(albums),
+        "album_impact_version": album_impact_version(photo),
         "version": photo.fingerprint(),
     }
 
@@ -592,21 +620,51 @@ def prepare(user, *, photo_ids, oauth_client=None) -> tuple[UnpublicationRequest
 
 
 def _album_state() -> dict:
-    """Every public album's cover and photograph count, for comparing before with after."""
-    from core.albums import cover_item, eligible_items
-    from core.visibility import public_albums
+    """Every public album's cover and photograph count, in two queries rather than two each.
 
-    state = {}
-    for album in public_albums():
-        items = list(eligible_items(album))
-        cover = cover_item(album)
-        state[album.pk] = {
-            "album_id": album.pk,
-            "title_en": album.title_en or "",
-            "title_ar": album.title_ar or "",
-            "count": len(items),
-            "cover_photo_id": cover.photo_id if cover is not None else None,
-        }
+    ``eligible_items`` and ``cover_item`` answer for one album and are a query apiece, so
+    asking them in a loop over every public album was two per album -- and this runs twice
+    for every unpublication summary, before and after.
+
+    The cover rule is Wagtail-free and stated once in ``core.albums.cover_item``: the first
+    eligible item flagged ``is_cover`` in display order, else the first eligible item. It is
+    applied here to rows already in memory rather than re-implemented -- same order, same
+    tie-break, asserted against ``cover_item`` by a test.
+    """
+    from core.models import GalleryAlbumItem
+    from core.visibility import AVAILABLE_FOR_PLACEMENT_ON_PHOTO, public_albums
+
+    albums = {album.pk: album for album in
+              public_albums().only("pk", "title_en", "title_ar")}
+    if not albums:
+        return {}
+
+    state = {pk: {"album_id": pk,
+                  "title_en": album.title_en or "",
+                  "title_ar": album.title_ar or "",
+                  "count": 0,
+                  "cover_photo_id": None,
+                  "_flagged": None}
+             for pk, album in albums.items()}
+
+    items = (GalleryAlbumItem.objects
+             .filter(AVAILABLE_FOR_PLACEMENT_ON_PHOTO, album_id__in=albums)
+             .order_by("album_id", "sort_order", "pk")
+             .values_list("album_id", "photo_id", "is_cover"))
+    for album_id, photo_id, is_cover in items:
+        entry = state[album_id]
+        entry["count"] += 1
+        if entry["cover_photo_id"] is None:
+            entry["cover_photo_id"] = photo_id          # the first, as a fallback
+        if is_cover and entry["_flagged"] is None:
+            entry["_flagged"] = photo_id                # a flagged one wins
+
+    for entry in state.values():
+        if entry["_flagged"] is not None:
+            entry["cover_photo_id"] = entry["_flagged"]
+        del entry["_flagged"]
+        if entry["count"] == 0:
+            entry["cover_photo_id"] = None
     return state
 
 
@@ -630,14 +688,30 @@ def _homepage_effect(included) -> dict:
     cards_now = homepage_cards()
     albums_now = _album_state()
 
-    sid = transaction.savepoint()
+    # Rolled back by raising out of ``atomic``, not by ``savepoint_rollback``.
+    #
+    # ``transaction.savepoint()`` returns None in autocommit mode and the matching rollback
+    # is then a no-op, so the update below **committed** whenever this ran outside a
+    # transaction -- and ``summarise()`` is not atomic. Asking for the summary of a prepared
+    # request silently took the photographs off the site. Proven, not theorised.
+    #
+    # ``atomic`` opens a real transaction when there is none and a savepoint when there is,
+    # and an exception leaving it undoes either. That covers the caller that forgot, and it
+    # covers the selection itself raising halfway through.
+    cards_after, albums_after = None, None
+
+    class _Rollback(Exception):
+        pass
+
     try:
-        # Exactly what execute() does, so what is measured is what will happen.
-        FieldPhoto.objects.filter(pk__in=going).update(approved_for_publication=False)
-        cards_after = homepage_cards()
-        albums_after = _album_state()
-    finally:
-        transaction.savepoint_rollback(sid)
+        with transaction.atomic():
+            # Exactly what execute() does, so what is measured is what will happen.
+            FieldPhoto.objects.filter(pk__in=going).update(approved_for_publication=False)
+            cards_after = homepage_cards()
+            albums_after = _album_state()
+            raise _Rollback
+    except _Rollback:
+        pass
 
     before = [(c["kind"], c["id"]) for c in cards_now]
     after = [(c["kind"], c["id"]) for c in cards_after]
@@ -877,11 +951,11 @@ def _apply(user, record: UnpublicationRequest, *, oauth_client=None) -> dict:
         # in between changes what the person agreed to -- which albums lose a photograph,
         # which fall back to another cover, which are left empty -- and none of that moves
         # the photograph's own fingerprint.
-        if "albums_version" in entry:
-            now = album_placement_version(_albums_showing(photo))
-            if now != entry["albums_version"]:
+        if "album_impact_version" in entry:
+            if album_impact_version(photo) != entry["album_impact_version"]:
                 changed.append(
-                    f"{named}: the albums showing it changed after the summary was prepared")
+                    f"{named}: what this would do to its album(s) changed after the summary "
+                    "was prepared")
 
     if changed:
         raise SelectionChanged((

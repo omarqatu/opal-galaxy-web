@@ -15,10 +15,12 @@ Left alone, two things would have been wrong, and the second is the serious one:
 So the question the tools ask is now ``is_visible_anywhere``: its own card, or inside a
 published album.
 """
+import pathlib
+
 from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.core.management import call_command
-from django.test import TestCase, override_settings
+from django.test import TestCase, TransactionTestCase, override_settings
 
 from core import visibility
 from core.models import (ContentPage, FieldPhoto, GalleryAlbumItem, GalleryAlbumPage,
@@ -494,7 +496,7 @@ class StaleConfirmationTests(AlbumVisibilityTestCase):
 
         with self.assertRaises(unpublication.SelectionChanged) as caught:
             self.run_it(request, summary)
-        self.assertIn("albums showing it changed", str(caught.exception))
+        self.assertIn("what this would do to its album(s) changed", str(caught.exception))
         subject.refresh_from_db()
         self.assertTrue(subject.approved_for_publication, "it was unpublished anyway")
 
@@ -550,3 +552,251 @@ class StaleConfirmationTests(AlbumVisibilityTestCase):
         self.assertEqual(result["unpublished_count"], 1)
         subject.refresh_from_db()
         self.assertFalse(visibility.is_visible_anywhere(subject))
+
+
+class MaterialImpactBindingTests(StaleConfirmationTests):
+    """Which albums is not enough: what it would *do* to them is the thing agreed to.
+
+    Two changes leave the album list identical and make the summary untrue. Somebody adds a
+    second photograph, so "Crane work would be left with nothing a visitor can see" is no
+    longer so. Somebody reorders or re-flags, so the cover the summary named is not the one
+    it would fall back to.
+    """
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_a_photograph_added_to_the_album_in_between_makes_it_stale(self):
+        """The summary said the album would be left empty. Now it would not."""
+        only = self.album_only_photo()
+        holding = self.album("Crane work", photos=[only])
+        request, summary = unpublication.prepare(self.publisher, photo_ids=[only.pk])
+        self.assertEqual([a["album_id"] for a in
+                          summary["homepage_effect"]["albums_emptied"]], [holding.pk])
+
+        holding = GalleryAlbumPage.objects.get(pk=holding.pk)
+        holding.items.add(GalleryAlbumItem(photo=self.album_only_photo(), sort_order=1))
+        holding.save()
+        holding.save_revision().publish()
+
+        with self.assertRaises(unpublication.SelectionChanged):
+            self.run_it(request, summary)
+        only.refresh_from_db()
+        self.assertTrue(only.approved_for_publication)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_the_other_photograph_going_in_between_makes_it_stale_too(self):
+        """The other direction. The summary said nothing about the album emptying, because
+        it would not have; now it would, and nobody was told."""
+        going, other = self.album_only_photo(), self.album_only_photo()
+        holding = self.album("Crane work", photos=[going, other])
+        request, summary = unpublication.prepare(self.publisher, photo_ids=[going.pk])
+        self.assertEqual(summary["homepage_effect"]["albums_emptied"], [])
+
+        FieldPhoto.objects.filter(pk=other.pk).update(approved_for_publication=False)
+
+        with self.assertRaises(unpublication.SelectionChanged):
+            self.run_it(request, summary)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_the_cover_changing_in_between_makes_it_stale(self):
+        """The summary named the photograph the album would fall back to."""
+        cover, second, third = (self.album_only_photo(), self.album_only_photo(),
+                                self.album_only_photo())
+        holding = self.album("Crane work", photos=[cover, second, third])
+        request, summary = unpublication.prepare(self.publisher, photo_ids=[cover.pk])
+        named = summary["homepage_effect"]["albums_changing_cover"][0]
+        self.assertEqual(named["cover_photo_id_after"], second.pk)
+
+        # Flag the third as the cover: the fallback is now a different photograph.
+        GalleryAlbumItem.objects.filter(album=holding, photo=third).update(is_cover=True)
+
+        with self.assertRaises(unpublication.SelectionChanged):
+            self.run_it(request, summary)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_an_unrelated_album_gaining_a_photograph_does_not(self):
+        """Only this photograph's albums. Everything else is somebody else's business."""
+        mine = self.album_only_photo()
+        self.album("Mine", photos=[mine])
+        theirs = self.album("Theirs", photos=[self.album_only_photo()])
+        request, summary = unpublication.prepare(self.publisher, photo_ids=[mine.pk])
+
+        theirs = GalleryAlbumPage.objects.get(pk=theirs.pk)
+        theirs.items.add(GalleryAlbumItem(photo=self.album_only_photo(), sort_order=1))
+        theirs.save()
+        theirs.save_revision().publish()
+
+        self.assertEqual(self.run_it(request, summary)["unpublished_count"], 1)
+
+
+class SummarisingChangesNothingTests(AlbumVisibilityTestCase):
+    """The simulation must not escape, whoever calls it and however it ends.
+
+    ``transaction.savepoint()`` returns None in autocommit mode and the matching rollback is
+    a no-op, so the speculative withdrawal **committed** whenever this ran outside a
+    transaction -- and ``summarise()`` is not atomic. Asking for the summary of a prepared
+    request silently took the photographs off the site.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.publisher = get_user_model().objects.create_user("pub",
+                                                              password="a-long-password")
+        group = Group.objects.create(name="MCP publishers")
+        group.permissions.add(*Permission.objects.filter(
+            codename__in=("approve_fieldphoto", "change_fieldphoto", "view_fieldphoto")))
+        self.publisher.groups.add(group)
+        self.publisher = get_user_model().objects.get(pk=self.publisher.pk)
+
+    def test_it_still_answers_correctly(self):
+        subject = photo(approved_for_publication=True, show_in_feed=True,
+                        show_on_homepage=True, home_order=0)
+        effect = unpublication._homepage_effect([{"photo_id": subject.pk}])
+        self.assertEqual(effect["homepage_cards_now"], [{"kind": "photo", "id": subject.pk}])
+        self.assertEqual(effect["homepage_cards_after"], [])
+
+    def test_nothing_escapes_when_the_selection_raises_halfway(self):
+        """The exception path. If the prediction blows up, the speculative withdrawal must
+        still be undone rather than left behind."""
+        from unittest import mock
+        subject = photo(approved_for_publication=True, show_in_feed=True)
+        with mock.patch("sitemcp.unpublication.homepage_cards",
+                        side_effect=[[], RuntimeError("boom")]):
+            with self.assertRaises(RuntimeError):
+                unpublication._homepage_effect([{"photo_id": subject.pk}])
+        subject.refresh_from_db()
+        self.assertTrue(subject.approved_for_publication,
+                        "a failed prediction left the withdrawal behind")
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_summarising_a_prepared_request_changes_nothing(self):
+        """End to end, through the function that was not atomic."""
+        subject = self.album_only_photo()
+        holding = self.album("Crane work", photos=[subject])
+        request, _ = unpublication.prepare(self.publisher, photo_ids=[subject.pk])
+
+        unpublication.summarise(request)
+        unpublication.summarise(request)
+
+        subject.refresh_from_db()
+        self.assertTrue(subject.approved_for_publication)
+        self.assertTrue(visibility.is_visible_anywhere(subject))
+        self.assertEqual(len(list(__import__("core.albums", fromlist=["x"])
+                                  .eligible_items(GalleryAlbumPage.objects.get(
+                                      pk=holding.pk)))), 1)
+
+
+class AlbumStateIsOneQueryTests(AlbumVisibilityTestCase):
+    """``_album_state`` ran two queries per public album, twice per summary."""
+
+    def queries_for(self, albums):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        for index in range(albums):
+            self.album(f"Album {index}", photos=[self.album_only_photo()])
+        unpublication._album_state()
+        with CaptureQueriesContext(connection) as captured:
+            unpublication._album_state()
+        return len(captured)
+
+    def test_the_count_does_not_grow_with_the_number_of_albums(self):
+        few = self.queries_for(2)
+        many = self.queries_for(10)
+        self.assertEqual(few, many, "a query per album")
+
+    def test_it_agrees_with_cover_item_about_the_cover(self):
+        """Applied to rows in memory, not re-implemented: same order, same tie-break."""
+        from core.albums import cover_item, eligible_items
+        plain = self.album("Plain", photos=[self.album_only_photo(),
+                                            self.album_only_photo()])
+        flagged_photo = self.album_only_photo()
+        flagged = self.album("Flagged", photos=[self.album_only_photo(), flagged_photo])
+        GalleryAlbumItem.objects.filter(album=flagged, photo=flagged_photo).update(
+            is_cover=True)
+
+        state = unpublication._album_state()
+        for album in (plain, flagged):
+            with self.subTest(album.title_en):
+                fresh = GalleryAlbumPage.objects.get(pk=album.pk)
+                expected = cover_item(fresh)
+                self.assertEqual(state[album.pk]["cover_photo_id"],
+                                 expected.photo_id if expected else None)
+                self.assertEqual(state[album.pk]["count"], len(list(eligible_items(fresh))))
+
+    def test_an_album_whose_photographs_are_all_withdrawn_drops_out_entirely(self):
+        """An album with nothing eligible is not a public album at all, which is the
+        "an empty album shows nothing" rule. ``_homepage_effect`` reads a missing album and
+        a zero count as the same thing, so either shape reports it as emptied."""
+        page = self.album("Empty soon", photos=[self.album_only_photo(),
+                                                self.album_only_photo()])
+        self.assertIn(page.pk, unpublication._album_state())
+
+        FieldPhoto.objects.filter(album_items__album=page).update(
+            approved_for_publication=False)
+        self.assertNotIn(page.pk, unpublication._album_state())
+
+
+class ListItemsIsOneQueryTests(AlbumVisibilityTestCase):
+    """Naming a batch item's albums must not be a query per item either."""
+
+    def test_the_album_lookup_is_bulk(self):
+        source = pathlib.Path("sitemcp/tools.py").read_text()
+        self.assertIn("albums_showing_many", source,
+                      "list_items still asks per item")
+        where = source.index("def list_items")
+        self.assertIn("albums_showing_many", source[where:where + 1200])
+
+
+class SummarisingInAutocommitChangesNothingTests(TransactionTestCase):
+    """The same question asked where the bug actually lived: outside any transaction.
+
+    ``TestCase`` wraps every test in one, which is precisely the condition under which the
+    old code was safe -- ``savepoint()`` works inside a transaction and the bug is invisible.
+    Only ``TransactionTestCase`` runs in autocommit, which is how ``summarise()`` runs in
+    production, so this is the one that would have caught it.
+
+    The cost is that it truncates the tables Wagtail needs, so the roots are rebuilt by hand.
+    """
+
+    def setUp(self):
+        self.restore_wagtail_roots()
+        call_command("seed_site", verbosity=0)
+
+    @staticmethod
+    def restore_wagtail_roots():
+        from django.conf import settings as django_settings
+        from django.contrib.contenttypes.models import ContentType
+        from wagtail.models import Collection, Locale, Page, Site
+        Locale.objects.get_or_create(language_code=django_settings.LANGUAGE_CODE)
+        if not Collection.objects.exists():
+            Collection.add_root(name="Root")
+        if not Page.objects.exists():
+            root = Page.objects.create(
+                title="Root", slug="root", depth=1, path="0001", numchild=0, url_path="/",
+                content_type=ContentType.objects.get_for_model(Page))
+            Site.objects.all().delete()
+            Site.objects.create(hostname="localhost", port=80, root_page=root,
+                                is_default_site=True)
+
+    def test_predicting_outside_any_transaction_changes_nothing(self):
+        from django.db import transaction
+        self.assertTrue(transaction.get_autocommit(),
+                        "this test is pointless unless it runs in autocommit")
+        subject = photo(approved_for_publication=True, show_in_feed=True)
+
+        unpublication._homepage_effect([{"photo_id": subject.pk}])
+
+        subject.refresh_from_db()
+        self.assertTrue(subject.approved_for_publication,
+                        "asking what would happen made it happen")
+
+    def test_nor_does_a_prediction_that_raises(self):
+        from unittest import mock
+        from django.db import transaction
+        self.assertTrue(transaction.get_autocommit())
+        subject = photo(approved_for_publication=True, show_in_feed=True)
+        with mock.patch("sitemcp.unpublication.homepage_cards",
+                        side_effect=[[], RuntimeError("boom")]):
+            with self.assertRaises(RuntimeError):
+                unpublication._homepage_effect([{"photo_id": subject.pk}])
+        subject.refresh_from_db()
+        self.assertTrue(subject.approved_for_publication)
