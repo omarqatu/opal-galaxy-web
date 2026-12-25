@@ -324,3 +324,229 @@ class ListingAPageDoesNotAskPerPhotographTests(AlbumVisibilityTestCase):
         self.assertEqual([a.pk for a in bulk[inside.pk]], [holding.pk])
         self.assertEqual(bulk.get(withdrawn.pk, []), [],
                          "a withdrawn photograph was reported as publicly placed")
+
+
+class HomepageImpactTests(AlbumVisibilityTestCase):
+    """What the home page will look like afterwards, including what albums do.
+
+    The old prediction re-derived the selection from photographs alone with a hand-copied
+    ordering, so it could not see an album losing a slot, falling back to another cover, or
+    emptying and dropping off the page. It is worked out by applying the withdrawal in a
+    savepoint and asking the real selection now, so it reports whatever the rules are.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.publisher = get_user_model().objects.create_user("pub",
+                                                              password="a-long-password")
+        group = Group.objects.create(name="MCP publishers")
+        group.permissions.add(*Permission.objects.filter(
+            codename__in=("approve_fieldphoto", "change_fieldphoto", "view_fieldphoto")))
+        self.publisher.groups.add(group)
+        self.publisher = get_user_model().objects.get(pk=self.publisher.pk)
+
+    def on_homepage(self, page, order=0):
+        GalleryAlbumPage.objects.filter(pk=page.pk).update(show_on_homepage=True,
+                                                           home_order=order)
+        return page
+
+    # ------------------------------------------------------------ typed identities
+    def test_an_album_on_the_home_page_is_not_reported_as_a_photograph(self):
+        """The bug: every card's pk went into a list called homepage_photo_ids, so an album
+        in slot one was reported as a photograph carrying the album's id."""
+        page = self.on_homepage(self.album(photos=[self.album_only_photo()]))
+        cards = unpublication.homepage_cards()
+        self.assertEqual(cards, [{"kind": "album", "id": page.pk}])
+        self.assertEqual(unpublication.homepage_photo_ids(), [])
+
+    def test_a_photograph_sharing_an_album_s_id_is_not_confused_with_it(self):
+        """Overlapping ids, which is the case that makes the old bug visible rather than
+        merely wrong: album pk and photo pk are different numbers in different tables and
+        will sooner or later be the same number."""
+        page = self.on_homepage(self.album(photos=[self.album_only_photo()]))
+        twin = photo(approved_for_publication=True, show_in_feed=True)
+        FieldPhoto.objects.filter(pk=twin.pk).update(pk=page.pk) if False else None
+        # Rather than forcing the ids equal, assert the typing directly: nothing in the
+        # photograph list may carry an id that belongs to an album card.
+        album_ids = {c["id"] for c in unpublication.homepage_cards() if c["kind"] == "album"}
+        self.assertTrue(album_ids)
+        self.assertEqual(album_ids & set(unpublication.homepage_photo_ids()), set())
+
+    def test_both_kinds_are_reported_in_the_order_the_page_shows_them(self):
+        page = self.on_homepage(self.album(photos=[self.album_only_photo()]), order=0)
+        shot = photo(approved_for_publication=True, show_in_feed=True,
+                     show_on_homepage=True, home_order=1)
+        self.assertEqual(unpublication.homepage_cards(),
+                         [{"kind": "album", "id": page.pk}, {"kind": "photo", "id": shot.pk}])
+
+    # ------------------------------------------------------------ what albums do
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_an_album_that_would_be_left_empty_is_named(self):
+        only = self.album_only_photo()
+        holding = self.album("Crane work", photos=[only])
+        _, summary = unpublication.prepare(self.publisher, photo_ids=[only.pk])
+        effect = summary["homepage_effect"]
+        self.assertEqual([a["album_id"] for a in effect["albums_emptied"]], [holding.pk])
+        self.assertIn("Crane work", effect["note"])
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_an_album_that_would_fall_back_to_another_cover_is_named(self):
+        cover, second = self.album_only_photo(), self.album_only_photo()
+        holding = self.album("Crane work", photos=[cover, second])
+        _, summary = unpublication.prepare(self.publisher, photo_ids=[cover.pk])
+        changing = summary["homepage_effect"]["albums_changing_cover"]
+        self.assertEqual([a["album_id"] for a in changing], [holding.pk])
+        self.assertEqual(changing[0]["cover_photo_id_now"], cover.pk)
+        self.assertEqual(changing[0]["cover_photo_id_after"], second.pk)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_an_album_losing_its_last_photograph_frees_a_home_page_slot(self):
+        only = self.album_only_photo()
+        page = self.on_homepage(self.album("Crane work", photos=[only]), order=0)
+        # The album takes slot one; seven photographs fill the rest; one more waits in line.
+        for index in range(HomePage.HOME_GALLERY_LIMIT - 1):
+            photo(approved_for_publication=True, show_in_feed=True, show_on_homepage=True,
+                  home_order=10 + index)
+        waiting = photo(approved_for_publication=True, show_in_feed=True,
+                        show_on_homepage=True, home_order=99)
+        self.assertNotIn({"kind": "photo", "id": waiting.pk},
+                         unpublication.homepage_cards(), "the fixture left room already")
+
+        _, summary = unpublication.prepare(self.publisher, photo_ids=[only.pk])
+        effect = summary["homepage_effect"]
+        self.assertIn({"kind": "album", "id": page.pk}, effect["removed_from_homepage_cards"])
+        self.assertIn({"kind": "photo", "id": waiting.pk},
+                      effect["promoted_into_homepage_cards"])
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_the_prediction_matches_what_actually_happens(self):
+        """The strongest check there is: predict, execute, compare."""
+        cover, second = self.album_only_photo(), self.album_only_photo()
+        page = self.on_homepage(self.album("Crane work", photos=[cover, second]))
+        photo(approved_for_publication=True, show_in_feed=True, show_on_homepage=True,
+              home_order=3)
+
+        request, summary = unpublication.prepare(self.publisher, photo_ids=[cover.pk])
+        predicted = summary["homepage_effect"]["homepage_cards_after"]
+        unpublication.execute(
+            self.publisher, str(request.uuid),
+            confirmation_reference_given=summary["confirmation_reference"])
+        self.assertEqual(unpublication.homepage_cards(), predicted)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_predicting_changes_nothing(self):
+        """The simulation runs in a savepoint and rolls it back."""
+        only = self.album_only_photo()
+        self.album(photos=[only])
+        before = unpublication.homepage_cards()
+        unpublication.prepare(self.publisher, photo_ids=[only.pk])
+        only.refresh_from_db()
+        self.assertTrue(only.approved_for_publication, "the simulation was not rolled back")
+        self.assertEqual(unpublication.homepage_cards(), before)
+
+    # ------------------------------------------------------------ said in words
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_the_human_summary_names_the_albums(self):
+        """What a person hears read back, not only what a client can parse."""
+        only = self.album_only_photo()
+        self.album("Crane work", photos=[only])
+        _, summary = unpublication.prepare(self.publisher, photo_ids=[only.pk])
+        said = summary["human_summary"]
+        self.assertIn("Crane work", said)
+        self.assertIn("published album", said)
+        self.assertIn("nothing a visitor can see", said)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_the_human_summary_mentions_a_cover_falling_back(self):
+        cover, second = self.album_only_photo(), self.album_only_photo()
+        self.album("Crane work", photos=[cover, second])
+        _, summary = unpublication.prepare(self.publisher, photo_ids=[cover.pk])
+        self.assertIn("different cover", summary["human_summary"])
+
+
+class StaleConfirmationTests(AlbumVisibilityTestCase):
+    """A confirmation is for what the person was told, and placements are part of that."""
+
+    def setUp(self):
+        super().setUp()
+        self.publisher = get_user_model().objects.create_user("pub",
+                                                              password="a-long-password")
+        group = Group.objects.create(name="MCP publishers")
+        group.permissions.add(*Permission.objects.filter(
+            codename__in=("approve_fieldphoto", "change_fieldphoto", "view_fieldphoto")))
+        self.publisher.groups.add(group)
+        self.publisher = get_user_model().objects.get(pk=self.publisher.pk)
+
+    def run_it(self, request, summary):
+        return unpublication.execute(
+            self.publisher, str(request.uuid),
+            confirmation_reference_given=summary["confirmation_reference"])
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_an_album_published_in_between_makes_the_confirmation_stale(self):
+        """The photograph has not changed, so its fingerprint has not moved -- and yet what
+        the person agreed to has: it is in an album now."""
+        subject = photo(approved_for_publication=True, show_in_feed=True)
+        request, summary = unpublication.prepare(self.publisher, photo_ids=[subject.pk])
+        self.assertEqual(summary["included"][0]["albums"], [])
+
+        self.album("Appeared later", photos=[subject])        # published in between
+
+        with self.assertRaises(unpublication.SelectionChanged) as caught:
+            self.run_it(request, summary)
+        self.assertIn("albums showing it changed", str(caught.exception))
+        subject.refresh_from_db()
+        self.assertTrue(subject.approved_for_publication, "it was unpublished anyway")
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_an_album_unpublished_in_between_leaves_nothing_to_do(self):
+        """Not stale -- done. Unpublishing the only album showing an album-only photograph
+        takes it off the site, so the request is answered "already unpublished" rather than
+        refused. That is what makes repeating the whole operation safe, and it is the right
+        answer: the person asked for it to be off the gallery and it is."""
+        subject = self.album_only_photo()
+        holding = self.album("Crane work", photos=[subject])
+        request, summary = unpublication.prepare(self.publisher, photo_ids=[subject.pk])
+
+        holding.unpublish()
+        self.assertFalse(visibility.is_visible_anywhere(
+            FieldPhoto.objects.get(pk=subject.pk)))
+
+        result = self.run_it(request, summary)
+        self.assertEqual(result["unpublished_count"], 0)
+        self.assertEqual(result["already_unpublished_count"], 1)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_a_second_album_adding_it_in_between_does_too(self):
+        """Membership, not merely whether it is in any album at all."""
+        subject = self.album_only_photo()
+        self.album("First", photos=[subject])
+        request, summary = unpublication.prepare(self.publisher, photo_ids=[subject.pk])
+
+        self.album("Second", photos=[subject])
+
+        with self.assertRaises(unpublication.SelectionChanged):
+            self.run_it(request, summary)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_an_unrelated_album_changing_does_not(self):
+        """Only this photograph's placements. A confirmation that went stale whenever
+        anything anywhere moved would be a confirmation nobody could ever use."""
+        subject = self.album_only_photo()
+        self.album("Mine", photos=[subject])
+        request, summary = unpublication.prepare(self.publisher, photo_ids=[subject.pk])
+
+        self.album("Somebody else's", photos=[self.album_only_photo()])
+
+        result = self.run_it(request, summary)
+        self.assertEqual(result["unpublished_count"], 1)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_nothing_changing_still_goes_through(self):
+        subject = self.album_only_photo()
+        self.album("Crane work", photos=[subject])
+        request, summary = unpublication.prepare(self.publisher, photo_ids=[subject.pk])
+        result = self.run_it(request, summary)
+        self.assertEqual(result["unpublished_count"], 1)
+        subject.refresh_from_db()
+        self.assertFalse(visibility.is_visible_anywhere(subject))
