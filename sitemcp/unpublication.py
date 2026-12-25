@@ -483,44 +483,67 @@ def confirmation_reference(record: UnpublicationRequest) -> str:
         f"unpublish:{record.uuid}:{record.created.isoformat()}".encode()).hexdigest()[:12]
 
 
-def album_impact_version(photo, state=None) -> str:
-    """A stable string for **what taking this photograph down would do to its albums**.
+def _simulate_withdrawal(going):
+    """The gallery before and after withdrawing ``going``, measured rather than predicted.
 
-    Bound into a prepared request beside the photograph's own fingerprint, which covers the
-    photograph -- its text, its file, its settings -- and says nothing about where it sits.
-
-    Which albums is not enough. Two changes leave the album list identical and make the
-    summary the person agreed to untrue:
-
-    * **the last photograph.** "Crane work would be left with nothing a visitor can see" is
-      false the moment somebody adds a second photograph to it, and becomes true, unsaid,
-      the moment somebody withdraws the other one.
-    * **the cover.** "Crane work would fall back to another cover" names a photograph, and
-      which one it is changes when the album is reordered or re-flagged.
-
-    So each album contributes its id, whether this photograph is the only one left in it,
-    and what it is currently fronted by.
+    Rolled back by raising out of ``atomic``, not by ``savepoint_rollback``:
+    ``transaction.savepoint()`` returns None in autocommit and its rollback is a no-op, so
+    the update below **committed** whenever this ran outside a transaction -- and
+    ``summarise()`` is not atomic. ``atomic`` opens a real transaction when there is none
+    and a savepoint when there is, and undoes either on the way out, including when the
+    selection itself raises halfway.
     """
-    state = _album_state() if state is None else state
+    from core.models import FieldPhoto
+
+    cards_now, albums_now = homepage_cards(), _album_state()
+    cards_after = albums_after = None
+
+    class _Rollback(Exception):
+        pass
+
+    try:
+        with transaction.atomic():
+            # Exactly what execute() does, so what is measured is what will happen.
+            FieldPhoto.objects.filter(pk__in=going).update(approved_for_publication=False)
+            cards_after, albums_after = homepage_cards(), _album_state()
+            raise _Rollback
+    except _Rollback:
+        pass
+    return cards_now, cards_after, albums_now, albums_after
+
+
+def selection_album_impact(going, albums_now=None, albums_after=None) -> str:
+    """What withdrawing **all of these together** would do to the albums holding them.
+
+    One value for the whole selection, and that is the point rather than an optimisation.
+    Asked per photograph it got the answer wrong: withdrawing A alone from an album holding
+    {A, B} empties nothing, and neither does withdrawing B alone, so a per-photograph
+    binding saw no emptying -- while withdrawing both, which is what the person agreed to,
+    empties the album. The cover is the same story: the fallback after removing one
+    photograph is not the fallback after removing three.
+
+    Each album the selection touches contributes its id, whether it would be left with
+    nothing a visitor can see, and what it would then be fronted by.
+    """
+    going = sorted(set(going))
+    if albums_now is None or albums_after is None:
+        _, _, albums_now, albums_after = _simulate_withdrawal(going)
+
+    from core.visibility import albums_showing_many
+    touched = {album.pk for albums in albums_showing_many(going).values()
+               for album in albums}
+
     parts = []
-    for album_id in sorted(state):
-        entry = state[album_id]
-        if entry["count"] == 0:
-            continue
-        showing = _album_photo_ids(album_id)
-        if photo.pk not in showing:
-            continue
-        only_one = showing == {photo.pk}
-        parts.append(f"{album_id}:{int(only_one)}:{entry['cover_photo_id'] or ''}")
-    return "|".join(parts)
-
-
-def _album_photo_ids(album_id) -> set:
-    from core.models import GalleryAlbumItem
-    from core.visibility import AVAILABLE_FOR_PLACEMENT_ON_PHOTO
-    return set(GalleryAlbumItem.objects
-               .filter(AVAILABLE_FOR_PLACEMENT_ON_PHOTO, album_id=album_id)
-               .values_list("photo_id", flat=True))
+    for album_id in sorted(touched):
+        after = albums_after.get(album_id)
+        empty = after is None or after["count"] == 0
+        cover = "" if empty else (after["cover_photo_id"] or "")
+        parts.append(f"{album_id}:{int(empty)}:{cover}")
+    # Version-prefixed so "in no album" is a value and not an absence. Without it an empty
+    # string would be indistinguishable from a request prepared before this existed, and a
+    # photograph that was in no album when the person agreed could be put into one before
+    # they confirmed, unnoticed.
+    return "v1:" + "|".join(parts)
 
 
 def _albums_showing(photo, prepared=None) -> list:
@@ -557,7 +580,6 @@ def _entry(photo, on_homepage_ids, albums_by_photo=None) -> dict:
         # photograph off the gallery" should not discover the album afterwards.
         "in_feed": visibility.is_in_feed(photo),
         "albums": albums,
-        "album_impact_version": album_impact_version(photo),
         "version": photo.fingerprint(),
     }
 
@@ -598,7 +620,11 @@ def prepare(user, *, photo_ids, oauth_client=None) -> tuple[UnpublicationRequest
             excluded.append({"photo_id": pk, "title_en": "", "title_ar": "",
                              "reasons": ["There is no photograph with this id."]})
             continue
-        if not visibility.is_visible_anywhere(photo):
+        # The same question ``is_visible_anywhere`` asks, read from the map built above.
+        # Asking the predicate itself here was a query per photograph -- it looks the
+        # albums up each time -- and this loop is the one place a long selection goes
+        # through one at a time.
+        if not (visibility.is_in_feed(photo) or in_albums.get(pk)):
             excluded.append({"photo_id": pk, "title_en": photo.title_en or "",
                              "title_ar": photo.title_ar or "",
                              **_category_names(photo),
@@ -616,7 +642,10 @@ def prepare(user, *, photo_ids, oauth_client=None) -> tuple[UnpublicationRequest
         user=user, oauth_client=oauth_client,
         expires=timezone.now() + request_lifetime(),
         included=included, excluded=excluded)
-    return record, summarise(record)
+    summary = summarise(record)
+    record.album_impact = summary["homepage_effect"].get("album_impact", "")
+    record.save(update_fields=["album_impact"])
+    return record, summary
 
 
 def _album_state() -> dict:
@@ -685,8 +714,6 @@ def _homepage_effect(included) -> dict:
 
     limit = HomePage.HOME_GALLERY_LIMIT
     going = sorted({e["photo_id"] for e in included})
-    cards_now = homepage_cards()
-    albums_now = _album_state()
 
     # Rolled back by raising out of ``atomic``, not by ``savepoint_rollback``.
     #
@@ -698,20 +725,7 @@ def _homepage_effect(included) -> dict:
     # ``atomic`` opens a real transaction when there is none and a savepoint when there is,
     # and an exception leaving it undoes either. That covers the caller that forgot, and it
     # covers the selection itself raising halfway through.
-    cards_after, albums_after = None, None
-
-    class _Rollback(Exception):
-        pass
-
-    try:
-        with transaction.atomic():
-            # Exactly what execute() does, so what is measured is what will happen.
-            FieldPhoto.objects.filter(pk__in=going).update(approved_for_publication=False)
-            cards_after = homepage_cards()
-            albums_after = _album_state()
-            raise _Rollback
-    except _Rollback:
-        pass
+    cards_now, cards_after, albums_now, albums_after = _simulate_withdrawal(going)
 
     before = [(c["kind"], c["id"]) for c in cards_now]
     after = [(c["kind"], c["id"]) for c in cards_after]
@@ -746,6 +760,8 @@ def _homepage_effect(included) -> dict:
         # What albums would do, which nothing reported before.
         "albums_emptied": emptied,
         "albums_changing_cover": recovered,
+        # The binding, from the same simulation rather than a second one.
+        "album_impact": selection_album_impact(going, albums_now, albums_after),
     }
 
     notes = []
@@ -951,11 +967,22 @@ def _apply(user, record: UnpublicationRequest, *, oauth_client=None) -> dict:
         # in between changes what the person agreed to -- which albums lose a photograph,
         # which fall back to another cover, which are left empty -- and none of that moves
         # the photograph's own fingerprint.
-        if "album_impact_version" in entry:
-            if album_impact_version(photo) != entry["album_impact_version"]:
-                changed.append(
-                    f"{named}: what this would do to its album(s) changed after the summary "
-                    "was prepared")
+
+
+    # The albums, once for the selection rather than once per photograph -- and about what
+    # removing them *together* would do, which is what the person was told.
+    #
+    # Only when there is still something to do. If every photograph in the request has come
+    # off the site by some other route in the meantime, the request is finished rather than
+    # stale: it is reported already_unpublished, which is what makes repeating the whole
+    # operation safe. A request that is *partly* overtaken does stop, because removing the
+    # remainder no longer has the effect the person agreed to.
+    still_standing = [pk for pk in sorted(prepared)
+                      if pk in locked and visibility.is_visible_anywhere(locked[pk])]
+    if record.album_impact and still_standing and not changed:
+        if selection_album_impact(sorted(prepared)) != record.album_impact:
+            changed.append(
+                "what this would do to the album(s) changed after the summary was prepared")
 
     if changed:
         raise SelectionChanged((

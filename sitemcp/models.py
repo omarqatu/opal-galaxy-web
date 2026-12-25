@@ -850,6 +850,11 @@ class UnpublicationRequest(models.Model):
     excluded = models.JSONField(default=list)
     #: The outcome of the single execution, stored so a retry replays it instead of running again.
     result = models.JSONField(default=dict, blank=True)
+    #: What withdrawing this whole selection would do to the albums holding it: per album,
+    #: whether it would be left empty and what it would then be fronted by. Bound here and
+    #: re-checked at execution, because the photographs' own fingerprints cover what they
+    #: are and say nothing about what removing them *together* would do.
+    album_impact = models.CharField(max_length=2000, blank=True, default="")
 
     class Meta:
         ordering = ["-created", "-pk"]

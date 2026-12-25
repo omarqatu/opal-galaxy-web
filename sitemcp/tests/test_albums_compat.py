@@ -496,7 +496,7 @@ class StaleConfirmationTests(AlbumVisibilityTestCase):
 
         with self.assertRaises(unpublication.SelectionChanged) as caught:
             self.run_it(request, summary)
-        self.assertIn("what this would do to its album(s) changed", str(caught.exception))
+        self.assertIn("what this would do to the album(s) changed", str(caught.exception))
         subject.refresh_from_db()
         self.assertTrue(subject.approved_for_publication, "it was unpublished anyway")
 
@@ -800,3 +800,200 @@ class SummarisingInAutocommitChangesNothingTests(TransactionTestCase):
                 unpublication._homepage_effect([{"photo_id": subject.pk}])
         subject.refresh_from_db()
         self.assertTrue(subject.approved_for_publication)
+
+
+class WholeSelectionImpactTests(StaleConfirmationTests):
+    """The impact of the selection, not of each photograph in isolation.
+
+    Asked per photograph the binding got the answer wrong. Withdrawing A alone from an album
+    holding {A, B} empties nothing, and neither does withdrawing B alone — so a
+    per-photograph binding saw no emptying, while withdrawing both, which is what the person
+    agreed to, empties the album.
+    """
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_taking_both_photographs_empties_the_album_and_says_so(self):
+        first, second = self.album_only_photo(), self.album_only_photo()
+        holding = self.album("Crane work", photos=[first, second])
+
+        _, summary = unpublication.prepare(self.publisher,
+                                           photo_ids=[first.pk, second.pk])
+        self.assertEqual([a["album_id"] for a in
+                          summary["homepage_effect"]["albums_emptied"]], [holding.pk])
+        self.assertIn("nothing a visitor can see", summary["human_summary"])
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_the_binding_records_that_emptying_rather_than_two_non_events(self):
+        """What a per-photograph binding could not see."""
+        first, second = self.album_only_photo(), self.album_only_photo()
+        holding = self.album("Crane work", photos=[first, second])
+        request, _ = unpublication.prepare(self.publisher,
+                                           photo_ids=[first.pk, second.pk])
+        request.refresh_from_db()
+        self.assertEqual(request.album_impact, f"v1:{holding.pk}:1:")
+
+        # one at a time, the same album is not emptied and the binding says so
+        other, another = self.album_only_photo(), self.album_only_photo()
+        page = self.album("Two left", photos=[other, another])
+        single, _ = unpublication.prepare(self.publisher, photo_ids=[other.pk])
+        single.refresh_from_db()
+        self.assertEqual(single.album_impact, f"v1:{page.pk}:0:{another.pk}")
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_the_cover_after_removing_all_of_them_is_what_is_bound(self):
+        """The fallback after removing one is not the fallback after removing two."""
+        first, second, third = (self.album_only_photo(), self.album_only_photo(),
+                                self.album_only_photo())
+        holding = self.album("Crane work", photos=[first, second, third])
+
+        both, summary = unpublication.prepare(self.publisher,
+                                              photo_ids=[first.pk, second.pk])
+        both.refresh_from_db()
+        self.assertEqual(both.album_impact, f"v1:{holding.pk}:0:{third.pk}")
+        self.assertEqual(summary["homepage_effect"]["albums_changing_cover"][0]
+                         ["cover_photo_id_after"], third.pk)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_a_replacement_cover_appearing_in_between_makes_it_stale(self):
+        """The album would have fallen back to the third photograph. Somebody flags a
+        fourth as the cover, so it would fall back to that instead — and the person was
+        told otherwise."""
+        first, second, third = (self.album_only_photo(), self.album_only_photo(),
+                                self.album_only_photo())
+        holding = self.album("Crane work", photos=[first, second, third])
+        request, summary = unpublication.prepare(self.publisher,
+                                                 photo_ids=[first.pk, second.pk])
+
+        fourth = self.album_only_photo()
+        holding = GalleryAlbumPage.objects.get(pk=holding.pk)
+        holding.items.add(GalleryAlbumItem(photo=fourth, sort_order=9, is_cover=True))
+        holding.save()
+        holding.save_revision().publish()
+
+        with self.assertRaises(unpublication.SelectionChanged):
+            self.run_it(request, summary)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_a_photograph_in_no_album_is_bound_as_being_in_no_album(self):
+        """Not an absence. Without a value for it, a photograph put into an album between
+        the summary and the confirmation would go unnoticed."""
+        loose = photo(approved_for_publication=True, show_in_feed=True)
+        request, _ = unpublication.prepare(self.publisher, photo_ids=[loose.pk])
+        request.refresh_from_db()
+        self.assertEqual(request.album_impact, "v1:")
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_taking_both_of_them_actually_empties_it(self):
+        """Predict, execute, compare -- for a selection rather than one photograph."""
+        first, second = self.album_only_photo(), self.album_only_photo()
+        holding = self.album("Crane work", photos=[first, second])
+        request, summary = unpublication.prepare(self.publisher,
+                                                 photo_ids=[first.pk, second.pk])
+        predicted = summary["homepage_effect"]["homepage_cards_after"]
+
+        result = self.run_it(request, summary)
+        self.assertEqual(result["unpublished_count"], 2)
+        self.assertEqual(unpublication.homepage_cards(), predicted)
+        from core import albums as album_services
+        self.assertEqual(list(album_services.eligible_items(
+            GalleryAlbumPage.objects.get(pk=holding.pk))), [])
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_a_request_wholly_overtaken_is_finished_not_stale(self):
+        """Everything in it has come off the site by another route. That is the request
+        done, reported already_unpublished, which is what makes a retry safe."""
+        first, second = self.album_only_photo(), self.album_only_photo()
+        self.album("Crane work", photos=[first, second])
+        request, summary = unpublication.prepare(self.publisher,
+                                                 photo_ids=[first.pk, second.pk])
+
+        FieldPhoto.objects.filter(pk__in=[first.pk, second.pk]).update(
+            approved_for_publication=False)
+
+        result = self.run_it(request, summary)
+        self.assertEqual(result["unpublished_count"], 0)
+        self.assertEqual(result["already_unpublished_count"], 2)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_a_request_partly_overtaken_does_stop(self):
+        """Removing the remainder no longer does what the person agreed to."""
+        first, second, third = (self.album_only_photo(), self.album_only_photo(),
+                                self.album_only_photo())
+        self.album("Crane work", photos=[first, second, third])
+        request, summary = unpublication.prepare(self.publisher,
+                                                 photo_ids=[first.pk, second.pk])
+
+        FieldPhoto.objects.filter(pk=third.pk).update(approved_for_publication=False)
+
+        with self.assertRaises(unpublication.SelectionChanged):
+            self.run_it(request, summary)
+
+
+class ImpactIsBoundedTests(AlbumVisibilityTestCase):
+    """One simulation per selection, whatever the size of it.
+
+    ``album_impact_version`` ran ``_album_state`` per photograph and a membership query per
+    album per photograph, so a selection of twenty across ten albums was hundreds of queries
+    at preparation and again at execution.
+    """
+
+    def setUp(self):
+        super().setUp()
+        self.publisher = get_user_model().objects.create_user("pub",
+                                                              password="a-long-password")
+        group = Group.objects.create(name="MCP publishers")
+        group.permissions.add(*Permission.objects.filter(
+            codename__in=("approve_fieldphoto", "change_fieldphoto", "view_fieldphoto")))
+        self.publisher.groups.add(group)
+        self.publisher = get_user_model().objects.get(pk=self.publisher.pk)
+
+    def a_selection(self, albums, each, *, leave_one=True):
+        """A selection across several albums.
+
+        ``leave_one`` keeps a photograph behind in every album so none is emptied. That
+        matters for the query count: with every album emptied, the "after" half of the
+        simulation finds no public albums at all and returns early, which removes a query
+        and makes two fixtures of different sizes incomparable for reasons that have
+        nothing to do with growth.
+        """
+        chosen = []
+        for index in range(albums):
+            inside = [self.album_only_photo() for _ in range(each)]
+            kept = [self.album_only_photo()] if leave_one else []
+            self.album(f"Album {index}", photos=inside + kept)
+            chosen += [p.pk for p in inside]
+        return chosen
+
+    def queries_to_prepare(self, albums, each):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        chosen = self.a_selection(albums, each)
+        unpublication.prepare(self.publisher, photo_ids=chosen)     # warm
+        with CaptureQueriesContext(connection) as captured:
+            unpublication.prepare(self.publisher, photo_ids=chosen)
+        return len(captured)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_preparing_does_not_grow_with_the_selection(self):
+        """Two albums of two, then the same again: more albums and more photographs in the
+        database and in the selection, and the same number of queries."""
+        small = self.queries_to_prepare(2, 2)
+        large = self.queries_to_prepare(6, 3)
+        self.assertEqual(small, large,
+                         "the impact is worked out per photograph or per album")
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_the_impact_is_still_right_for_a_wide_selection(self):
+        """Bounded is no good if it is wrong. Twenty photographs across ten albums, each
+        album emptied."""
+        chosen = self.a_selection(10, 2, leave_one=False)
+        _, summary = unpublication.prepare(self.publisher, photo_ids=chosen)
+        self.assertEqual(len(summary["homepage_effect"]["albums_emptied"]), 10)
+        self.assertEqual(len(summary["included"]), 20)
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_and_for_a_wide_selection_that_empties_nothing(self):
+        chosen = self.a_selection(10, 2)
+        _, summary = unpublication.prepare(self.publisher, photo_ids=chosen)
+        self.assertEqual(summary["homepage_effect"]["albums_emptied"], [])
+        self.assertEqual(len(summary["homepage_effect"]["albums_changing_cover"]), 10)
