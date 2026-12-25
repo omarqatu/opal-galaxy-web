@@ -358,13 +358,49 @@ Who may use any of it is in [gallery-permissions.md](gallery-permissions.md).
 ## Uploading into an album
 
 The chooser has a second tab. An editor filling an album no longer has to leave the page, go
-to the Field gallery, upload, come back and search for what they just uploaded.
+to the Field gallery, upload, come back and search for what they just uploaded — and the
+workflow it is built for is thirty photographs off a phone after a site visit.
 
 `core/choosers.py` holds it: `PhotographUploadForm` is a form over the **image**, because a
 `FieldPhoto` has no file of its own — it is created by a signal when an image lands in the
 Field gallery collection. The view saves the image, picks up the photograph the signal made,
 writes the alt text onto it and returns it chosen, thumbnail and all, so it draws in the
 album without a reload.
+
+### One request per file
+
+Thirty files in one request is one timeout away from losing all thirty. It gives nothing to
+show progress against, and no way to retry the two that failed without re-sending the
+twenty-eight that did not. So `static/core/js/field-photo-upload.js` posts them one after
+another and keeps the score: a row per file, a live count, and a Retry button that re-sends
+**only** the failures. A photograph that has uploaded is finished with — its id is already in
+the form, so it is neither re-sent nor added to the album twice.
+
+The endpoint answers the uploader in JSON rather than with Wagtail's HTML fragment, keyed off
+an `X-Field-Photo-Upload` header. The validation is unchanged — the same form, the same
+`ImageField`, the same complaint — said in a shape a script can act on. Without the header
+the endpoint behaves exactly as it did, which is what the one-at-a-time chooser still gets.
+
+The form the ids land in carries `data-multiple-choice-form`, the same attribute the Search
+tab's form carries, so Wagtail's chooser modal ajaxifies it and hands the batch to the album
+exactly as it does for photographs ticked off the list. Nothing reaches around the modal.
+
+Events are delegated from the document rather than bound on load, because the modal's body
+arrives by AJAX and can be replaced while it is open: there is nothing to initialise and
+nothing to tear down.
+
+### Approval is one decision, placement is another
+
+A photograph uploaded here arrives `approved_for_publication=False` **and**
+`show_in_feed=False`.
+
+The second half is the part worth writing down. The signal that creates a photograph leaves
+`show_in_feed` at its default of true, and that is right where it is: the Field gallery's own
+bulk upload puts photographs there *for the feed*, and approving one has always given it a
+card. It is wrong for a photograph uploaded into an album, which is for that album —
+approving it would otherwise also mint a standalone gallery card nobody chose. So the album's
+upload form sets it, and the signal is left alone. Choosing an **existing** photograph into an
+album still changes nothing about it at all; a placement is not an edit.
 
 Three things it deliberately does not do:
 

@@ -105,6 +105,12 @@ class PhotographUploadForm(forms.Form):
     photographs are uploaded in a batch and annotated after. It is offered *here* because this
     is the one moment the person has the photograph in front of them and knows what it shows.
     """
+    class Media:
+        #: Loaded by the chooser template through ``creation_form.media``, which is how the
+        #: modal gets any script it needs. The widget's own media is a different thing and
+        #: loads with the page, not with the modal.
+        js = ["core/js/field-photo-upload.js"]
+
     file = forms.ImageField(label=_("Photograph"))
     alt_en = forms.CharField(label=_("Alt text (EN)"), max_length=200, required=False,
                              help_text=_("What the photograph shows, for someone who cannot "
@@ -134,7 +140,14 @@ class PhotographUploadForm(forms.Form):
             photo = FieldPhoto.objects.get(image=image)
             photo.alt_en = self.cleaned_data["alt_en"]
             photo.alt_ar = self.cleaned_data["alt_ar"]
-            photo.save(update_fields=["alt_en", "alt_ar", "updated"])
+            # Uploaded *into an album*, so it is for that album and not for a card of its own.
+            # The signal leaves show_in_feed at its default of true, which is right for the
+            # Field gallery's own bulk upload -- those photographs are destined for the feed,
+            # and approving one has always put it there. It is wrong here: approving an album
+            # would otherwise also mint a standalone gallery card nobody asked for. Choosing
+            # an existing photograph into an album still changes nothing about it.
+            photo.show_in_feed = False
+            photo.save(update_fields=["alt_en", "alt_ar", "show_in_feed", "updated"])
         return photo
 
 
@@ -142,6 +155,7 @@ class PhotoCreationFormMixin(CreationFormMixin):
     #: The wording lives on the viewset, not here: ``ChooserViewSet`` passes its own labels
     #: into every view it constructs, so a label set on the mixin is overwritten on the way in.
     creation_tab_id = "upload"
+    creation_form_template_name = "core/admin/photo_upload_form.html"
 
     def get_creation_form_class(self):
         return PhotographUploadForm
@@ -162,13 +176,51 @@ class PhotoCreationFormMixin(CreationFormMixin):
         return can_upload_field_photos(self.request.user)
 
 
+#: Sent by the bulk uploader so the endpoint answers it in JSON it can act on, rather than
+#: with an HTML fragment meant for a form it is not showing.
+BULK_HEADER = "HTTP_X_FIELD_PHOTO_UPLOAD"
+
+
 class PhotoUploadView(ChosenPhotoMixin, PhotoCreationFormMixin, SnippetCreateView):
-    """``SnippetCreateView`` already wires the create form to the chosen response; this
-    swaps in the upload form, and ``ChosenPhotoMixin`` puts the thumbnail in the answer so
-    the new photograph draws immediately in the album."""
+    """One photograph per request.
+
+    ``SnippetCreateView`` already wires the create form to the chosen response; this swaps in
+    the upload form, and ``ChosenPhotoMixin`` puts the thumbnail in the answer so the new
+    photograph draws immediately in the album.
+
+    One per request on purpose, even though the tab uploads thirty. Thirty files in one
+    request is one timeout away from losing all thirty, gives nothing to show progress
+    against, and leaves no way to retry the four that failed without sending the twenty-six
+    that did not. The uploader posts them one at a time and keeps the score.
+    """
 
     def save_form(self, form):
         return form.save(self.request.user)
+
+    def is_bulk(self):
+        return bool(self.request.META.get(BULK_HEADER))
+
+    def get_reshow_creation_form_response(self):
+        """What a rejected file looks like to the bulk uploader.
+
+        Wagtail re-renders the form as an HTML fragment, which is right for a person looking
+        at that form and useless to a script uploading the next file. The validation itself is
+        unchanged: the same form, the same errors, said in a way a caller can read.
+        """
+        if not self.is_bulk():
+            return super().get_reshow_creation_form_response()
+        from django.http import JsonResponse
+        problems = [str(message)
+                    for messages in self.form.errors.values() for message in messages]
+        return JsonResponse(
+            {"ok": False, "error": problems[0] if problems else _("This file was refused.")},
+            status=400)
+
+    def get_chosen_response(self, item):
+        if not self.is_bulk():
+            return super().get_chosen_response(item)
+        from django.http import JsonResponse
+        return JsonResponse({"ok": True, "result": self.get_chosen_response_data(item)})
 
 
 
