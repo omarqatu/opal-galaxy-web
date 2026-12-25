@@ -885,6 +885,15 @@ class IndependentAuthorityTests(AlbumTestCase):
         self.client.post(f"/admin/pages/{self.gallery.pk}/unpublish/")
         self.assertFalse(ContentPage.objects.get(pk=self.gallery.pk).live)
 
+    def test_delete_is_asked_about_separately_from_change_too(self):
+        """Not only publish. Being allowed to edit the gallery page is not being allowed to
+        delete it, and deleting it would take every album under it."""
+        person = self.grant(self.home, "change_page")
+        self.client.force_login(person)
+        self.client.post(f"/admin/pages/{self.gallery.pk}/delete/")
+        self.assertTrue(ContentPage.objects.filter(pk=self.gallery.pk).exists(),
+                        "change on an ancestor let them delete the gallery page")
+
     # ------------------------------------------------------------ not our business
     def test_an_account_in_no_gallery_group_is_never_touched_by_the_hook(self):
         """The hook takes away only what the gallery grant gave."""
