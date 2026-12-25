@@ -16,11 +16,15 @@ from wagtail.images.permissions import permission_policy as image_permissions
 from wagtail.snippets.bulk_actions.snippet_bulk_action import SnippetBulkAction
 from wagtail.snippets.views.snippets import SnippetViewSet, SnippetViewSetGroup
 
+from .choosers import FieldPhotoChooserViewSet
 from .models import ClickLog, ContactNumbers, FieldPhoto, GalleryCategory, Lead, field_gallery_collection
 
 
 class FieldPhotoViewSet(SnippetViewSet):
     model = FieldPhoto
+    #: A photograph is not its title. Both halves of the chooser show the picture.
+    chooser_viewset_class = FieldPhotoChooserViewSet
+
     icon = "image"
     menu_label = "Photos"
     list_display = ["thumbnail", "__str__", "category", "visibility_state",
@@ -76,6 +80,103 @@ def upload_field_photos(request):
         raise PermissionDenied
     collection = field_gallery_collection(create=True)
     return redirect(f"{reverse('wagtailimages:add_multiple')}?collection_id={collection.pk}")
+
+
+def _gallery_group_ids():
+    from django.contrib.auth.models import Group
+
+    from .permissions import EDITOR, PUBLISHER
+    return set(Group.objects.filter(name__in=(EDITOR, PUBLISHER)).values_list("pk", flat=True))
+
+
+def _authority_without_the_gallery_grant(user, page, actions) -> bool:
+    """Could this account do ``actions`` to **this page** if the gallery groups did not exist?
+
+    Asked of Wagtail's own permission policy with the gallery groups' rows filtered out,
+    rather than reimplemented here. The policy already knows the two things that make this
+    question subtle: a row grants its action over the page it hangs off **and that page's
+    descendants**, and an ``add`` row additionally grants ``change`` over pages the account
+    owns. Rewriting either by hand is how the answer drifts from what the rest of the admin
+    believes.
+
+    The first version of this asked a much cruder question -- whether the account held *any*
+    page permission in *any* other group -- so a row on an unrelated branch, of an unrelated
+    kind, switched the protection off entirely.
+    """
+    from wagtail.permission_policies.pages import PagePermissionPolicy
+
+    excluded = _gallery_group_ids()
+
+    class WithoutTheGalleryGrant(PagePermissionPolicy):
+        def get_cached_permissions_for_user(self, for_user):
+            # Reads the policy's shared cache and filters it, so nothing is cached under a
+            # narrowed view of the account's permissions.
+            return [row for row in super().get_cached_permissions_for_user(for_user)
+                    if row.group_id not in excluded]
+
+    return WithoutTheGalleryGrant().user_has_any_permission_for_instance(user, actions, page)
+
+
+def _in_a_gallery_group(user) -> bool:
+    return bool(set(user.groups.values_list("pk", flat=True)) & _gallery_group_ids())
+
+
+def _refuse_unless_an_album(request, page, actions):
+    """Wagtail page rights cover the page they are attached to, not only its children.
+
+    The gallery roles' rows hang off the gallery page, because that is how a permission
+    reaches albums that do not exist yet. The cost is that the same rows let them edit -- and
+    a publisher publish or delete -- the gallery page itself, which is ordinary editorial
+    content with nothing to do with albums. Wagtail has no "descendants only" permission, so
+    the line is drawn here instead, on the way in, for GET and POST alike.
+
+    It only ever takes away what the gallery grant gave. An account that could do this to this
+    page without being in a gallery group at all is left alone.
+    """
+    from django.core.exceptions import PermissionDenied
+
+    from .permissions import EDITABLE_PAGE_TYPES
+
+    user = request.user
+    if user.is_superuser or not _in_a_gallery_group(user):
+        return None
+    label = f"{page.specific_class._meta.app_label}.{page.specific_class.__name__}"
+    if label in EDITABLE_PAGE_TYPES:
+        return None
+    if _authority_without_the_gallery_grant(user, page, actions):
+        return None
+    raise PermissionDenied(
+        "A gallery role may only work on album pages. This page is not one.")
+
+
+@hooks.register("before_edit_page")
+def gallery_roles_stay_in_the_gallery(request, page):
+    return _refuse_unless_an_album(request, page, {"change"})
+
+
+@hooks.register("before_publish_page")
+def gallery_roles_publish_albums_only(request, page):
+    return _refuse_unless_an_album(request, page, {"publish"})
+
+
+@hooks.register("before_unpublish_page")
+def gallery_roles_unpublish_albums_only(request, page):
+    # Wagtail asks for the publish permission to unpublish, so the question is the same one.
+    return _refuse_unless_an_album(request, page, {"publish"})
+
+
+@hooks.register("before_delete_page")
+def gallery_roles_delete_albums_only(request, page):
+    return _refuse_unless_an_album(request, page, {"delete", "bulk_delete"})
+
+
+@hooks.register("insert_global_admin_css")
+def field_gallery_admin_css():
+    """Styling for the album editor and the photograph chooser."""
+    from django.templatetags.static import static
+    from django.utils.html import format_html
+    return format_html('<link rel="stylesheet" href="{}">',
+                       static("core/css/field-gallery-admin.css"))
 
 
 @hooks.register("register_admin_urls")
@@ -136,7 +237,21 @@ class WithdrawBulkAction(FieldPhotoBulkAction):
     done = "photo(s) withdrawn from the site."
 
 
-class ShowOnHomeBulkAction(FieldPhotoBulkAction):
+class PlacementBulkAction(FieldPhotoBulkAction):
+    """A bulk action that changes what the public sees, so it stops at a published photograph.
+
+    ``check_perm`` is asked per object, and the ones that fail are reported back as "not
+    permitted" rather than silently skipped. The edit form refuses the same change one
+    photograph at a time; without this the same account could make it twenty at a time from
+    the listing, which is the kind of gap a permission audit is for.
+    """
+
+    def check_perm(self, obj):
+        from .photo_guard import may_change
+        return super().check_perm(obj) and may_change(obj, self.request.user)
+
+
+class ShowOnHomeBulkAction(PlacementBulkAction):
     display_name = "Show on home"
     action_type = "home_on"
     aria_label = "Show the selected photos on the homepage"
@@ -146,7 +261,7 @@ class ShowOnHomeBulkAction(FieldPhotoBulkAction):
     done = "photo(s) marked for the homepage."
 
 
-class HideFromHomeBulkAction(FieldPhotoBulkAction):
+class HideFromHomeBulkAction(PlacementBulkAction):
     display_name = "Remove from home"
     action_type = "home_off"
     aria_label = "Remove the selected photos from the homepage"
@@ -161,7 +276,7 @@ class CategoryForm(forms.Form):
                                       empty_label="No category", label="Category")
 
 
-class SetCategoryBulkAction(FieldPhotoBulkAction):
+class SetCategoryBulkAction(PlacementBulkAction):
     display_name = "Set category"
     action_type = "set_category"
     aria_label = "Set the category of the selected photos"

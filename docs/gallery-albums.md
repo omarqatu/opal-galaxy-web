@@ -326,3 +326,30 @@ An album that is live and has lost every photograph keeps its address, says so i
 language, offers a way back to the gallery, and carries `noindex`. It is in no listing and no
 sitemap. It is not unpublished, and it comes back by itself when a photograph becomes eligible
 again.
+
+
+## Curating an album in the admin
+
+A snippet chooser shows an icon and a title. For a category that is right -- a category is its
+name. A photograph is not its name: "Midea 5 ton" is true of a great many of them, and an album
+of nine was nine identical grey icons over nine lines of text. `core/choosers.py` puts the
+picture in both halves of the chooser, the modal that lists them and the field that holds the
+one already chosen, and adds the category and the visibility state to the modal's rows.
+
+The state is there because approval is what makes a photograph eligible for an album. Choosing
+an unapproved one is allowed -- it is how an album is built ahead of a publication -- but it
+should be a choice made knowingly, not a surprise when the album goes live a photograph short.
+
+Three things about how it is installed are worth knowing before changing it:
+
+- `SnippetChooserViewSet` builds its widget in a `widget_class` property of its own and never
+  consults `base_widget_class`, so setting that attribute looks right and does nothing.
+  `test_the_widget_the_album_editor_uses_is_ours` pins it.
+- `cell_template_name` is a class attribute on Wagtail's columns, not a constructor argument.
+  Passing it raises `unexpected keyword argument`, hence a `Column` subclass per cell.
+- The single and the multiple chooser are separate classes sharing one response method.
+  Overriding only the single one left every photograph added through the tick boxes -- the way
+  an album is actually filled -- drawing a broken image until the page was reloaded. A
+  screenshot caught that; no service-level test would have.
+
+Who may use any of it is in [gallery-permissions.md](gallery-permissions.md).

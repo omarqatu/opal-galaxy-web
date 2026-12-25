@@ -1,0 +1,9 @@
+{% extends "wagtailsnippets/chooser/results.html" %}
+
+{% comment %}
+A class to hang the responsive rules on. The modal's table is shared markup, so the stylesheet
+must not reach every chooser in the admin -- only this one.
+{% endcomment %}
+{% block results_listing %}
+  <div class="field-photo-results">{{ block.super }}</div>
+{% endblock %}

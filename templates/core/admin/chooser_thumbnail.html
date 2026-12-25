@@ -1,0 +1,6 @@
+{% load wagtailimages_tags %}
+<td{% if column.classname %} class="{{ column.classname }}"{% endif %}>
+  {% if instance.image %}
+    {% image instance.image fill-80x80 class="field-photo-chooser__thumb" alt="" decoding="async" %}
+  {% endif %}
+</td>
