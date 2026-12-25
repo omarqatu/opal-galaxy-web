@@ -83,9 +83,15 @@ def gallery_url() -> str:
     return page.full_url or ""
 
 
-def photo_urls(photo) -> dict:
-    """Where a published photograph can actually be seen. Never a fabricated per-photo URL."""
-    base = gallery_url()
+def photo_urls(photo, base=None) -> dict:
+    """Where a published photograph can actually be seen. Never a fabricated per-photo URL.
+
+    ``base`` lets a caller listing a page look the gallery page up once. Without it this is
+    a query per photograph -- which it has been since before albums existed, and which shows
+    up as fifty identical page lookups on a full page of results.
+    """
+    if base is None:
+        base = gallery_url()
     if not base:
         return {"gallery_url": "", "category_url": "", "note":
                 "No published gallery page was found, so no public URL can be given."}

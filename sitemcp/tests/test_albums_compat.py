@@ -229,3 +229,98 @@ class HomepageSlotsTests(AlbumVisibilityTestCase):
                          {"limit", "used", "remaining"})
         for key in ("limit", "used", "remaining"):
             self.assertIsInstance(slots[key], int)
+
+
+class ListingAPageDoesNotAskPerPhotographTests(AlbumVisibilityTestCase):
+    """Naming the albums must not cost a query per row.
+
+    ``albums_showing`` answers for one photograph. Called from ``describe`` for every row of
+    a page that is a query each, for a field that is usually empty -- the same N+1 the public
+    gallery was fixed for in PR2, reintroduced on the other side of the house.
+    """
+
+    def setUp(self):
+        super().setUp()
+        # A real gallery role, not a bare view permission: _require_reader asks whether the
+        # account may upload or approve, which PR #54 tightened on purpose.
+        self.reader = get_user_model().objects.create_user("reader",
+                                                           password="a-long-password")
+        group = Group.objects.create(name="MCP readers")
+        group.permissions.add(*Permission.objects.filter(
+            codename__in=("approve_fieldphoto", "view_fieldphoto")))
+        self.reader.groups.add(group)
+        self.reader = get_user_model().objects.get(pk=self.reader.pk)
+
+    def add_albums(self, count):
+        for index in range(count):
+            self.album(f"Album {index}", photos=[self.album_only_photo()])
+
+    def queries_now(self):
+        """One listing's worth of queries, with the renditions and anything cached warmed."""
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        unpublication.list_published(self.reader, page_size=50)
+        with CaptureQueriesContext(connection) as captured:
+            unpublication.list_published(self.reader, page_size=50)
+        return len(captured)
+
+    def test_the_count_does_not_grow_with_the_page(self):
+        """Measured by adding photographs, not by rebuilding: the same listing, longer."""
+        self.add_albums(3)
+        few = self.queries_now()
+        self.assertEqual(len(unpublication.list_published(
+            self.reader, page_size=50)["photographs"]), 3)
+
+        self.add_albums(12)
+        many = self.queries_now()
+        self.assertEqual(len(unpublication.list_published(
+            self.reader, page_size=50)["photographs"]), 15)
+
+        self.assertEqual(few, many, "naming the albums costs a query per photograph")
+
+    def test_and_the_albums_are_still_named_correctly(self):
+        """The bulk lookup has to give the same answer as the per-photograph one.
+
+        The second photograph here is a feed one, because a photograph that is in no album
+        *and* has no card of its own is not on the site at all and rightly absent from the
+        listing -- which is the behaviour the rest of this file pins.
+        """
+        inside = self.album_only_photo()
+        holding = self.album("Crane work", photos=[inside])
+        standalone = photo(approved_for_publication=True, show_in_feed=True)
+
+        answer = unpublication.list_published(self.reader, page_size=50)
+        by_id = {row["photo_id"]: row for row in answer["photographs"]}
+        self.assertEqual([a["album_id"] for a in by_id[inside.pk]["albums"]], [holding.pk])
+        self.assertEqual(by_id[standalone.pk]["albums"], [])
+        self.assertTrue(by_id[standalone.pk]["in_feed"])
+        self.assertFalse(by_id[inside.pk]["in_feed"])
+
+    def test_a_photograph_in_two_albums_is_named_once_per_album(self):
+        shared = self.album_only_photo()
+        first = self.album("First", photos=[shared])
+        second = self.album("Second", photos=[shared])
+        answer = unpublication.list_published(self.reader, page_size=50)
+        row = next(r for r in answer["photographs"] if r["photo_id"] == shared.pk)
+        self.assertEqual(sorted(a["album_id"] for a in row["albums"]),
+                         sorted([first.pk, second.pk]))
+
+    def test_the_bulk_lookup_agrees_with_the_one_at_a_time_one(self):
+        """The two must not drift: same rule, asked two ways."""
+        from core import visibility as v
+        inside = self.album_only_photo()
+        holding = self.album(photos=[inside])
+        # The withdrawn one sits in a published album **beside an eligible one**, which is
+        # the case PR1's albums_showing was written for: the album is public and lists it,
+        # and it is still not something a visitor can see.
+        withdrawn = photo(approved_for_publication=False)
+        self.album("Other", photos=[withdrawn, self.album_only_photo()])
+
+        bulk = v.albums_showing_many([inside.pk, withdrawn.pk])
+        self.assertEqual(sorted(a.pk for a in bulk.get(inside.pk, [])),
+                         sorted(a.pk for a in v.albums_showing(inside)))
+        self.assertEqual(sorted(a.pk for a in bulk.get(withdrawn.pk, [])),
+                         sorted(a.pk for a in v.albums_showing(withdrawn)))
+        self.assertEqual([a.pk for a in bulk[inside.pk]], [holding.pk])
+        self.assertEqual(bulk.get(withdrawn.pk, []), [],
+                         "a withdrawn photograph was reported as publicly placed")

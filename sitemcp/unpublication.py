@@ -206,9 +206,16 @@ def _category_names(photo) -> dict:
             "category_name_ar": photo.category.name_ar}
 
 
-def describe(photo, *, on_homepage_ids=None, publication_time=None) -> dict:
+def describe(photo, *, on_homepage_ids=None, publication_time=None,
+             albums_by_photo=None, gallery_base=None) -> dict:
     """One published photograph, as every tool in this module reports it."""
     when, source, note = publication_time or (None, "", "")
+    # Worked out once. Each of these used to be a question of its own, and
+    # ``is_visible_anywhere`` reaches the album tables, so asking it twice per photograph was
+    # four queries a row on a page of fifty.
+    in_feed = visibility.is_in_feed(photo)
+    albums = _albums_showing(photo, albums_by_photo)
+    on_the_site = in_feed or bool(albums)
     entry = {
         "photo_id": photo.pk,
         "title_en": photo.title_en or "",
@@ -225,21 +232,20 @@ def describe(photo, *, on_homepage_ids=None, publication_time=None) -> dict:
         # Whether a visitor can find it anywhere -- its own card or inside a published album
         # -- not merely whether a person cleared it. The fields below say which of the
         # answers moved, so a client never has to guess.
-        "published": visibility.is_visible_anywhere(photo),
-        "publication_status": ("published" if visibility.is_visible_anywhere(photo)
-                               else "not_published"),
+        "published": on_the_site,
+        "publication_status": "published" if on_the_site else "not_published",
         # Added, never replacing anything: an existing client reads the keys it always read.
         "approved_for_publication": photo.approved_for_publication,
         "show_in_feed": photo.show_in_feed,
         # Where it is, which "published" alone no longer tells you.
-        "in_feed": visibility.is_in_feed(photo),
-        "albums": _albums_showing(photo),
+        "in_feed": in_feed,
+        "albums": albums,
         "archived": visibility.is_archived(photo),
         "visibility_state": visibility.state_of(photo),
         "published_at": when.isoformat() if when else None,
         "published_at_source": source,
         "version": photo.fingerprint(),
-        **photo_urls(photo),
+        **photo_urls(photo, gallery_base),
     }
     if note:
         entry["published_at_note"] = note
@@ -357,10 +363,15 @@ def list_published(user, *, category: str = "", search: str = "", photo_id=None,
     start = (page_number - 1) * page_size
     rows = list(photos[start:start + page_size])
     times = _publication_times([p.pk for p in rows])
+    # One query for the whole page rather than one per photograph.
+    in_albums = visibility.albums_showing_many([p.pk for p in rows])
+    base = gallery_url()
 
     result = {
         "photographs": [describe(p, on_homepage_ids=on_homepage_ids,
-                                 publication_time=times.get(p.pk)) for p in rows],
+                                 publication_time=times.get(p.pk),
+                                 albums_by_photo=in_albums, gallery_base=base)
+                        for p in rows],
         "total": total,
         "page": page_number,
         "page_size": page_size,
@@ -458,15 +469,23 @@ def confirmation_reference(record: UnpublicationRequest) -> str:
         f"unpublish:{record.uuid}:{record.created.isoformat()}".encode()).hexdigest()[:12]
 
 
-def _albums_showing(photo) -> list:
-    """The published albums a visitor can see this photograph in, named not merely counted."""
+def _albums_showing(photo, prepared=None) -> list:
+    """The published albums a visitor can see this photograph in, named not merely counted.
+
+    ``prepared`` is a map built once for a whole page. Without it this is a query per
+    photograph, which on a page of fifty is fifty queries for a field that is usually empty.
+    """
+    if prepared is not None:
+        albums = prepared.get(photo.pk, [])
+    else:
+        albums = visibility.albums_showing(photo).only("pk", "title_en", "title_ar")
     return [{"album_id": album.pk,
              "title_en": album.title_en or "",
              "title_ar": album.title_ar or ""}
-            for album in visibility.albums_showing(photo).only("pk", "title_en", "title_ar")]
+            for album in albums]
 
 
-def _entry(photo, on_homepage_ids) -> dict:
+def _entry(photo, on_homepage_ids, albums_by_photo=None) -> dict:
     return {
         "photo_id": photo.pk,
         "title_en": photo.title_en or "",
@@ -482,7 +501,7 @@ def _entry(photo, on_homepage_ids) -> dict:
         # is what makes an album eligible to show it -- and somebody agreeing to "take this
         # photograph off the gallery" should not discover the album afterwards.
         "in_feed": visibility.is_in_feed(photo),
-        "albums": _albums_showing(photo),
+        "albums": _albums_showing(photo, albums_by_photo),
         "version": photo.fingerprint(),
     }
 
@@ -514,6 +533,7 @@ def prepare(user, *, photo_ids, oauth_client=None) -> tuple[UnpublicationRequest
     found = {p.pk: p for p in
              FieldPhoto.objects.select_related("category", "image").filter(pk__in=wanted)}
     on_homepage_ids = homepage_photo_ids()
+    in_albums = visibility.albums_showing_many(wanted)
 
     included, excluded = [], []
     for pk in wanted:
@@ -528,7 +548,7 @@ def prepare(user, *, photo_ids, oauth_client=None) -> tuple[UnpublicationRequest
                              **_category_names(photo),
                              "reasons": ["This photograph is already not published."]})
             continue
-        included.append(_entry(photo, on_homepage_ids))
+        included.append(_entry(photo, on_homepage_ids, in_albums))
 
     if not included:
         detail = "; ".join(
