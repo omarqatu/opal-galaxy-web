@@ -12,8 +12,8 @@ from django.http import Http404
 from django.shortcuts import get_object_or_404
 from modelcluster.fields import ParentalKey
 from modelcluster.models import ClusterableModel
-from wagtail.admin.panels import (FieldPanel, FieldRowPanel, InlinePanel, MultiFieldPanel, ObjectList,
-                                  TabbedInterface)
+from wagtail.admin.panels import (FieldPanel, FieldRowPanel, InlinePanel, MultiFieldPanel,
+                                  MultipleChooserPanel, ObjectList, TabbedInterface)
 from wagtail.contrib.routable_page.models import RoutablePageMixin, path
 from wagtail.contrib.settings.models import BaseGenericSetting, BaseSiteSetting, register_setting
 from wagtail.models import Orderable, Page
@@ -1226,7 +1226,10 @@ CONTENT_KINDS = [
 class ContentPage(Page):
     """A simple bilingual page: heading, lead and titled text sections."""
     parent_page_types = ["core.HomePage"]
-    subpage_types = []
+    # Albums are the only thing that may live under a content page, and GalleryAlbumPage
+    # narrows it further to the gallery one -- this list cannot express "only when kind is
+    # gallery", so can_create_at does (see GalleryAlbumPage). Not a database field: no migration.
+    subpage_types = ["core.GalleryAlbumPage"]
 
     kind = models.CharField(max_length=10, choices=CONTENT_KINDS, default="text")
     title_en = models.CharField(max_length=160)
@@ -1317,6 +1320,175 @@ class ContentSection(_Bi):
             else:
                 out.append(("p", " ".join(lines)))
         return out
+
+
+# ---------------------------------------------------------------- gallery albums
+class GalleryAlbumPage(Page):
+    """A group of field photographs under one title, with a public address of its own.
+
+    A Wagtail page rather than a snippet, and the reasons are all things that would otherwise
+    have to be built and maintained: ``/gallery/<slug>/`` and ``/ar/gallery/<slug>/`` come from
+    the page tree, slugs are unique under their parent and auto-suffixed, changing one leaves a
+    permanent redirect behind, drafts and revisions and preview are native, and the editor /
+    publisher split is Wagtail's own page permissions rather than a second scheme beside them.
+
+    What an album deliberately does **not** have: a description, a project, a customer, a
+    location, a date, or any technical specification. The client shares a group of photographs
+    under one title, and the model says exactly that and nothing more.
+    """
+    parent_page_types = ["core.ContentPage"]
+    subpage_types = []
+    page_description = "A group of field photographs under one title"
+
+    title_en = models.CharField("Title (EN)", max_length=160)
+    title_ar = models.CharField("Title (AR)", max_length=160, blank=True)
+    category = models.ForeignKey("core.GalleryCategory", null=True, blank=True,
+                                 on_delete=models.SET_NULL, related_name="albums")
+    featured = models.BooleanField("Featured album", default=False,
+                                   help_text="Shown larger in the gallery.")
+    show_on_homepage = models.BooleanField(
+        "Show on homepage", default=False,
+        help_text="The home page shows up to eight cards in all, albums and photos together.")
+    home_order = models.PositiveIntegerField("Homepage order", default=0,
+                                             help_text="Lower numbers come first on the home page")
+    sort_order = models.IntegerField(
+        "Manual order", null=True, blank=True,
+        help_text="Optional. Albums and photos with a number come first, lowest first; "
+                  "the rest follow, newest first.")
+
+    content_panels = Page.content_panels + [
+        bi("title"),
+        FieldPanel("category"),
+        MultipleChooserPanel("items", chooser_field_name="photo",
+                             heading="Photographs · الصور",
+                             help_text="Add several at once, drag to reorder, and tick one as "
+                                       "the cover. Adding a photo here never changes where else "
+                                       "it appears."),
+        MultiFieldPanel([FieldRowPanel([FieldPanel("featured"), FieldPanel("sort_order")]),
+                         FieldRowPanel([FieldPanel("show_on_homepage"), FieldPanel("home_order")])],
+                        heading="Where it appears"),
+    ]
+    promote_panels = Page.promote_panels
+
+    class Meta:
+        verbose_name = "Gallery album"
+        verbose_name_plural = "Gallery albums"
+
+    # ---------------------------------------------------------- where it may live
+    @classmethod
+    def can_create_at(cls, parent):
+        """Only under the gallery page. ``subpage_types`` can say "under a content page" and no
+        more, and an album under Privacy Policy would be a live page at a nonsense address."""
+        return super().can_create_at(parent) and cls._is_gallery(parent)
+
+    def can_move_to(self, parent):
+        """The same rule for a move. Without it the admin's move view is a way round creation."""
+        return super().can_move_to(parent) and self._is_gallery(parent)
+
+    @staticmethod
+    def _is_gallery(parent) -> bool:
+        return getattr(parent.specific_deferred, "kind", "") == "gallery"
+
+    # ---------------------------------------------------------- content
+    def cover_photo(self):
+        from .albums import cover_photo
+        return cover_photo(self)
+
+    def eligible_items(self):
+        from .albums import eligible_items
+        return eligible_items(self)
+
+    def photo_count(self):
+        from .albums import photo_count
+        return photo_count(self)
+
+    def is_public(self):
+        from .visibility import is_album_public
+        return is_album_public(self)
+
+    def clean(self):
+        """An album is published with something in it, and stays live when it empties.
+
+        The check fires only on the save that **turns a page live**, which is every publication
+        path there is -- the admin's Publish, publishing a revision, and the scheduled publisher
+        all set ``live`` and call ``save()``, and ``Page.save`` calls ``full_clean``.
+
+        It deliberately does not fire on a page that is already live. When the last eligible
+        photograph is withdrawn the album keeps its address and shows an empty state rather
+        than vanishing, and an editor must still be able to save it -- refusing every later edit
+        would leave the one page nobody can fix.
+        """
+        super().clean()
+        if not self.live:
+            return                      # drafts may be as incomplete as the editor likes
+        was_live = (type(self).objects.filter(pk=self.pk).values_list("live", flat=True).first()
+                    if self.pk else False)
+        if was_live:
+            return
+        from .albums import eligible_items
+        if not eligible_items(self):
+            raise ValidationError({"items": (
+                "Add at least one approved photograph before publishing this album. "
+                "A photo counts only when it is approved for publication and not archived.")})
+
+    def get_context(self, request, *args, **kwargs):
+        from .albums import cover_item, eligible_items
+        context = super().get_context(request, *args, **kwargs)
+        items = eligible_items(self)
+        context.update({"page_kind": "album", "album_items": items,
+                        "album_cover": cover_item(self)})
+        if not items:
+            # Live, and every photograph in it withdrawn. The address keeps working because it
+            # may have been shared, but there is nothing here worth a search result.
+            context["site_noindex"] = True
+        return context
+
+    def serve(self, request, *args, **kwargs):
+        """Nothing about albums is public until the feature is switched on.
+
+        The flag has to gate the page itself and not only the listings, or an album built in the
+        admin before launch would already be reachable by anyone who guessed its address --
+        "off" would mean "unlisted", which is not the same thing. An editor's preview still
+        works, because that is how an album gets reviewed before any of this goes live.
+        """
+        from .visibility import albums_enabled
+        if not albums_enabled() and not getattr(request, "is_preview", False):
+            raise Http404
+        response = super().serve(request, *args, **kwargs)
+        # Revalidated on every request, exactly as the gallery page is: a photograph whose
+        # approval is withdrawn has to be gone at once, not when a cache feels like it.
+        response["Cache-Control"] = "no-cache"
+        return response
+
+
+class GalleryAlbumItem(Orderable):
+    """One photograph's place in one album.
+
+    A placement, not an asset: removing it deletes nothing, and the same photograph may be
+    placed in as many albums as anyone likes. ``on_delete=PROTECT`` means a photograph in use
+    cannot be deleted out from under an album.
+
+    ``video`` is not here yet. P3 adds it beside ``photo`` with a constraint that exactly one is
+    set; nothing in this phase pretends otherwise with a column that is always null.
+    """
+    album = ParentalKey(GalleryAlbumPage, on_delete=models.CASCADE, related_name="items")
+    photo = models.ForeignKey("core.FieldPhoto", on_delete=models.PROTECT,
+                              related_name="album_items")
+    is_cover = models.BooleanField(
+        "Cover", default=False,
+        help_text="Tick one photo to front the album. With none ticked the first one is used.")
+
+    panels = [FieldPanel("photo"), FieldPanel("is_cover")]
+
+    class Meta(Orderable.Meta):
+        verbose_name = "Album photograph"
+        verbose_name_plural = "Album photographs"
+        constraints = [
+            models.UniqueConstraint(fields=["album", "photo"], name="unique_photo_per_album"),
+        ]
+
+    def __str__(self):
+        return str(self.photo)
 
 
 # ---------------------------------------------------------------- attribution and click log

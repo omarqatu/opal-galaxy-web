@@ -222,8 +222,8 @@ def describe(photo, *, on_homepage_ids=None, publication_time=None) -> dict:
         "sort_order": photo.sort_order,
         # Whether a visitor can find it, not merely whether a person cleared it. The two fields
         # below say which of the two answers moved, so a client never has to guess.
-        "published": visibility.is_publicly_visible(photo),
-        "publication_status": ("published" if visibility.is_publicly_visible(photo)
+        "published": visibility.is_in_feed(photo),
+        "publication_status": ("published" if visibility.is_in_feed(photo)
                                else "not_published"),
         # Added, never replacing anything: an existing client reads the keys it always read.
         "approved_for_publication": photo.approved_for_publication,
@@ -502,7 +502,7 @@ def prepare(user, *, photo_ids, oauth_client=None) -> tuple[UnpublicationRequest
             excluded.append({"photo_id": pk, "title_en": "", "title_ar": "",
                              "reasons": ["There is no photograph with this id."]})
             continue
-        if not visibility.is_publicly_visible(photo):
+        if not visibility.is_in_feed(photo):
             excluded.append({"photo_id": pk, "title_en": photo.title_en or "",
                              "title_ar": photo.title_ar or "",
                              **_category_names(photo),
@@ -716,7 +716,7 @@ def _apply(user, record: UnpublicationRequest, *, oauth_client=None) -> dict:
         if photo is None:
             changed.append(f"{pk}: the photograph no longer exists")
             continue
-        if not visibility.is_publicly_visible(photo):
+        if not visibility.is_in_feed(photo):
             # Not a change that invalidates anything: the request asked for it to be off the
             # gallery and it already is. Reported as already_unpublished, which is what makes a
             # repeat of the whole operation safe.
@@ -750,7 +750,7 @@ def _apply(user, record: UnpublicationRequest, *, oauth_client=None) -> dict:
                    "title_en": entry.get("title_en", ""),
                    "title_ar": entry.get("title_ar", ""),
                    "category": entry.get("category", "")}
-        if not visibility.is_publicly_visible(photo):
+        if not visibility.is_in_feed(photo):
             already += 1
             results.append({**outcome, "status": "already_unpublished",
                             **photo_urls(photo)})

@@ -201,6 +201,13 @@ OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED = env_bool("OPAL_MCP_ATTACHMENT_UPLOAD_ENABLE
 # default: the host ChatGPT uses is not documented, and a guess in the code would read as fact.
 OPAL_MCP_ATTACHMENT_HOSTS = os.environ.get("OPAL_MCP_ATTACHMENT_HOSTS", "")
 
+# ---------------------------------------------------------------- gallery albums (P2)
+# Albums: a group of field photographs under one title, with a public address of its own. Off by
+# default and off until every part of the feature has passed acceptance -- with it off there are
+# no public albums at all, and the gallery page, the home page, the sitemap and the MCP tools
+# answer exactly as they did before albums existed. Drafts can still be built in the admin.
+OPAL_GALLERY_ALBUMS_ENABLED = env_bool("OPAL_GALLERY_ALBUMS_ENABLED", False)
+
 # The commit this image was built from, set by the Dockerfile at build time. Empty in a checkout
 # that was never built into an image, which is the honest answer there.
 OPAL_BUILD_SHA = os.environ.get("OPAL_BUILD_SHA", "")

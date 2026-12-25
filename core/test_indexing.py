@@ -287,6 +287,7 @@ class SitemapLastmodTests(TestCase):
 
 
 @override_settings(INDEXABLE_HOSTS=frozenset(LIVE), ALLOWED_HOSTS=[*LIVE, STAGING, "testserver"])
+@override_settings(OPAL_GALLERY_ALBUMS_ENABLED=True)
 class DraftOnEveryRouteTests(TestCase):
     """?draft=1 from anyone without a Wagtail admin session is a 404 on every route and page type."""
 
@@ -300,6 +301,17 @@ class DraftOnEveryRouteTests(TestCase):
                               title_ar="معرض الصور الميدانية", live=False)
         HomePage.objects.get().add_child(instance=gallery)
         gallery.save_revision().publish()
+        # An album too, so these rules are proven for every page model rather than most of them.
+        # It needs a photograph a visitor may see, or it would not be publishable.
+        from core.models import GalleryAlbumItem, GalleryAlbumPage
+        from core.test_visibility import photo
+        album = GalleryAlbumPage(title="Crane operations", title_en="Crane operations",
+                                 title_ar="عمليات الرافعة", live=False)
+        gallery.add_child(instance=album)
+        album.items.add(GalleryAlbumItem(
+            photo=photo(approved_for_publication=True, show_in_feed=False), sort_order=0))
+        album.save()
+        album.save_revision().publish()
         User = get_user_model()
         cls.visitor = User.objects.create_user("visitor", password="x")               # signed in, no admin access
         cls.editor = User.objects.create_user("editor", password="x")
@@ -312,10 +324,17 @@ class DraftOnEveryRouteTests(TestCase):
         from core.models import CONTENT_KINDS, ContentPage, HomePage
         home = HomePage.objects.get()
         children = [p.specific for p in home.get_children().live()]
+        # Albums are grandchildren -- the only page model that does not sit directly under the
+        # home page -- so they are collected from their own parent rather than assumed away.
+        grandchildren = [p.specific for c in children for p in c.get_children().live()]
         # nothing may be missing: every page model, and every kind of content page, has a page in this list
-        self.assertEqual({type(p) for p in [home, *children]}, {m for m in get_page_models() if m is not Page})
+        self.assertEqual({type(p) for p in [home, *children, *grandchildren]},
+                         {m for m in get_page_models() if m is not Page})
         self.assertEqual({p.kind for p in children if isinstance(p, ContentPage)}, {k for k, _ in CONTENT_KINDS})
         paths = ["/"] + [f"/{p.slug}/" for p in children]
+        # Built from slugs rather than from .url, which under i18n_patterns gives whichever
+        # language happens to be active when it is read.
+        paths += [f"/{p.get_parent().slug}/{p.slug}/" for p in grandchildren]
         paths += [f"/products/{c.slug}/" for c in ProductCategory.objects.live()]
         paths += [f"/brands/{b.slug}/" for b in Brand.objects.all()]
         paths += ["/styleguide/"]

@@ -1,0 +1,40 @@
+{% extends "base.html" %}{% load i18n opal wagtailimages_tags %}
+{% comment %}
+The album page, PR1: the skeleton that makes the page model complete and testable. It reuses the
+gallery's own components -- the breadcrumb, the editorial wall, the shared viewer -- and invents
+no new ones, because PR2 is where this page is designed, with the media counter, the swipe
+strip, the share actions, the empty state and the screenshots at 1440, 768 and 390 in both
+languages. Nothing here is public: GalleryAlbumPage.serve 404s while the feature flag is off.
+{% endcomment %}
+{% block title %}{{ page|tr:"title" }} — Opal Galaxy{% if lang == 'ar' %}، دبي{% else %}, Dubai{% endif %}{% endblock %}
+{% block content %}
+{% include "includes/crumbs.html" with parent_href=gallery_url parent_label=_("Gallery") current_label=page|tr:"title" %}
+
+<section class="page-hero page-hero--text"><div class="container">
+  <div class="page-hero__copy">
+    <h1>{{ page|tr:"title" }}</h1>
+    <p class="lead">
+      {% blocktranslate count n=album_items|length %}{{ n }} photograph{% plural %}{{ n }} photographs{% endblocktranslate %}
+      {% if page.category %} · {{ page.category|tr:"name" }}{% endif %}
+    </p>
+  </div>
+</div></section>
+
+<section class="section section--white" id="photos"><div class="container">
+  {% if album_items %}
+  <ul class="gallery-wall" id="gallery">{% for item in album_items %}{% image item.photo.image max-1600x1600 format-webp as full %}
+    <li><figure class="shot">
+      <a class="frame" href="{{ full.url }}" data-lightbox data-caption="{{ item.photo|tr:'title' }}{% if item.photo.caption_en %} · {{ item.photo|tr:'caption' }}{% endif %}">
+        {% photo item.photo.image "320 480 720" "3:4" as im %}<img src="{{ im.src }}" srcset="{{ im.srcset }}" sizes="(max-width:640px) 46vw, (max-width:1180px) 31vw, 24rem" alt="{{ item.photo|tr:'alt' }}" width="{{ im.width }}" height="{{ im.height }}"{% if forloop.counter > 2 %} loading="lazy"{% endif %} decoding="async"></a>
+      {% if item.photo.title_en or item.photo.caption_en %}<figcaption>{% if item.photo.title_en %}<b>{{ item.photo|tr:"title" }}</b>{% endif %}{% if item.photo.caption_en %}<span>{{ item.photo|tr:"caption" }}</span>{% endif %}</figcaption>{% endif %}
+    </figure></li>{% endfor %}
+  </ul>
+  {% include "includes/lightbox.html" %}
+  {% else %}
+  {# The album is live and every photograph in it has been withdrawn. The page keeps its address
+     because it may have been shared; it is in no listing and no sitemap, and it is not indexed. #}
+  <p class="lead">{% translate "No photographs in this album are available at the moment." %}</p>
+  {% if gallery_url %}<p><a class="btn btn-outline" href="{{ gallery_url }}">{% translate "Back to the gallery" %}</a></p>{% endif %}
+  {% endif %}
+</div></section>
+{% endblock %}
