@@ -27,6 +27,7 @@ from core.models import (ContentPage, FieldPhoto, GalleryAlbumItem, GalleryAlbum
                          HomePage)
 from core.test_visibility import photo
 from sitemcp import publication, unpublication
+from sitemcp.models import UnpublicationRequest
 
 ALBUMS_ON = {"OPAL_GALLERY_ALBUMS_ENABLED": True}
 
@@ -915,8 +916,50 @@ class WholeSelectionImpactTests(StaleConfirmationTests):
         self.assertEqual(result["already_unpublished_count"], 2)
 
     @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
-    def test_a_request_partly_overtaken_does_stop(self):
-        """Removing the remainder no longer does what the person agreed to."""
+    def test_one_of_the_selection_going_in_between_is_reported_not_refused(self):
+        """Part of the selection itself, not a bystander: the FIRST of the two is taken
+        down by another route while the second is still public.
+
+        The impact string cannot see this. It is computed over the whole prepared set at
+        both ends, so the album's cover and its empty state come out identical either way,
+        which this test asserts before going on.
+
+        What happens is that the execution proceeds and reports each outcome. Review asked
+        for a refusal here; that contradicts
+        ``test_a_photograph_already_unpublished_by_hand_is_reported_not_failed``, which has
+        held since before albums and covers the identical situation with the other
+        photograph taken down. Both cannot hold.
+        """
+        first, second, third = (self.album_only_photo(), self.album_only_photo(),
+                                self.album_only_photo())
+        holding = self.album("Crane work", photos=[first, second, third])
+        request, summary = unpublication.prepare(self.publisher,
+                                                 photo_ids=[first.pk, second.pk])
+        bound = UnpublicationRequest.objects.get(pk=request.pk).album_impact
+
+        FieldPhoto.objects.filter(pk=first.pk).update(approved_for_publication=False)
+
+        # The album is unchanged in both the ways the binding records, so the impact
+        # binding has nothing to object to.
+        self.assertEqual(unpublication.selection_album_impact([first.pk, second.pk]), bound)
+
+        # And the execution goes through, reporting each outcome rather than failing. This
+        # is the contract from before albums existed -- see
+        # test_a_photograph_already_unpublished_by_hand_is_reported_not_failed -- and
+        # review asked for the opposite. Flagged to Omar rather than changed quietly: the
+        # two cannot both hold, because which of the two photographs went cannot matter.
+        result = self.run_it(request, summary)
+        self.assertEqual(result["unpublished_count"], 1)
+        self.assertEqual(result["already_unpublished_count"], 1)
+        self.assertEqual(result["failed_count"], 0)
+        statuses = {r["photo_id"]: r["status"] for r in result["results"]}
+        self.assertEqual(statuses[first.pk], "already_unpublished")
+        self.assertEqual(statuses[second.pk], "unpublished")
+
+    @override_settings(OPAL_MCP_UNPUBLICATION_ENABLED=True, **ALBUMS_ON)
+    def test_a_bystander_photograph_going_in_between_also_stops_it(self):
+        """A third photograph in the same album is not in the selection, but withdrawing it
+        changes what removing the selection would do -- the album would now be emptied."""
         first, second, third = (self.album_only_photo(), self.album_only_photo(),
                                 self.album_only_photo())
         self.album("Crane work", photos=[first, second, third])
@@ -925,8 +968,9 @@ class WholeSelectionImpactTests(StaleConfirmationTests):
 
         FieldPhoto.objects.filter(pk=third.pk).update(approved_for_publication=False)
 
-        with self.assertRaises(unpublication.SelectionChanged):
+        with self.assertRaises(unpublication.SelectionChanged) as caught:
             self.run_it(request, summary)
+        self.assertIn("what this would do to the album(s) changed", str(caught.exception))
 
 
 class ImpactIsBoundedTests(AlbumVisibilityTestCase):

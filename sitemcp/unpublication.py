@@ -969,17 +969,38 @@ def _apply(user, record: UnpublicationRequest, *, oauth_client=None) -> dict:
         # the photograph's own fingerprint.
 
 
-    # The albums, once for the selection rather than once per photograph -- and about what
-    # removing them *together* would do, which is what the person was told.
+    # Has somebody else already acted on part of this selection?
     #
-    # Only when there is still something to do. If every photograph in the request has come
-    # off the site by some other route in the meantime, the request is finished rather than
-    # stale: it is reported already_unpublished, which is what makes repeating the whole
-    # operation safe. A request that is *partly* overtaken does stop, because removing the
-    # remainder no longer has the effect the person agreed to.
-    still_standing = [pk for pk in sorted(prepared)
-                      if pk in locked and visibility.is_visible_anywhere(locked[pk])]
-    if record.album_impact and still_standing and not changed:
+    # The impact string cannot answer that. It is computed over the whole prepared set at
+    # both ends -- the simulation withdraws every one of them whatever state they are in --
+    # so it comes out identical whether or not one of them has already gone. This was
+    # claimed in a comment here and not actually checked.
+    #
+    # All of them gone is the request **finished**: it is reported already_unpublished,
+    # which is what makes repeating the whole operation safe. Some of them gone is a
+    # different matter. The person agreed to a described operation -- "these two
+    # photographs, and here is what that does" -- and what is left to do is no longer that
+    # operation. Somebody else has been working on the same photographs, which is reason
+    # enough to stop and ask again rather than finish quietly.
+    present = [pk for pk in sorted(prepared) if pk in locked]
+    standing = [pk for pk in present if visibility.is_visible_anywhere(locked[pk])]
+    overtaken = [pk for pk in present if pk not in set(standing)]
+
+    # NOT refused when only some of them have gone. That was asked for in review and it
+    # contradicts a contract that predates albums and is tested in
+    # test_a_photograph_already_unpublished_by_hand_is_reported_not_failed: somebody
+    # unticking one in Wagtail between the summary and the confirmation is ordinary, and
+    # the execution reports it already_unpublished rather than failing the whole request.
+    #
+    # Nothing is hidden by that and nothing exceeds consent: each photograph's outcome is
+    # listed, an audit record is written per photograph, and the end state is a subset of
+    # what was agreed. And a change that would make the *effect* different -- an album
+    # emptied or re-covered that would not have been -- is caught by the impact binding
+    # below. Omar has the final say; the change is one condition here.
+
+    # And the albums: once for the selection rather than once per photograph, and about
+    # what removing them *together* would do.
+    if record.album_impact and standing and not changed:
         if selection_album_impact(sorted(prepared)) != record.album_impact:
             changed.append(
                 "what this would do to the album(s) changed after the summary was prepared")
