@@ -1316,3 +1316,171 @@ class ThirtyPhotographsTests(AlbumUploadTests):
         answer = self.bulk_post("site-01.jpg")
         self.assertIn(answer.status_code, (302, 403))
         self.assertEqual(FieldPhoto.objects.count(), before)
+
+
+@override_settings(**ON)
+class LostResponseTests(AlbumUploadTests):
+    """Sending the same file twice must not make two photographs.
+
+    The case: the server saves the photograph and the answer never arrives -- a phone losing
+    signal between the commit and the response. The uploader marks the file failed and the
+    person presses Retry. Nothing about that second request looks different from the first,
+    so the server has to be told they are the same file, and each file carries an id that
+    stays the same across its own retries to say so.
+    """
+
+    def attempt(self, name="site-01.jpg", *, session="run-1", upload_id="file-1",
+                content=None):
+        from django.core.files.uploadedfile import SimpleUploadedFile
+        from core.test_visibility import jpeg
+        upload = (SimpleUploadedFile(name, content, content_type="image/jpeg")
+                  if content is not None else jpeg(name))
+        return self.client.post(
+            self.url,
+            {"field-photo-upload-file": upload,
+             "field-photo-upload-alt_en": "", "field-photo-upload-alt_ar": "",
+             "field-photo-upload-upload_session": session,
+             "field-photo-upload-upload_id": upload_id},
+            HTTP_X_FIELD_PHOTO_UPLOAD="1")
+
+    def test_a_retry_after_a_lost_response_makes_no_second_photograph(self):
+        self.client.force_login(self.editor)
+        before = FieldPhoto.objects.count()
+
+        first = self.attempt()                      # committed; imagine the answer is lost
+        again = self.attempt()                      # the person presses Retry
+
+        self.assertEqual(first.status_code, 200)
+        self.assertEqual(again.status_code, 200)
+        self.assertEqual(again.json()["result"]["id"], first.json()["result"]["id"])
+        self.assertEqual(FieldPhoto.objects.count(), before + 1,
+                         "the retry made a second photograph out of the same file")
+
+    def test_and_no_second_image_either(self):
+        """The asset, not only the photograph: a duplicate image is a duplicate file in
+        storage and a second thing to find in the image listing."""
+        from wagtail.images import get_image_model
+        self.client.force_login(self.editor)
+        before = get_image_model().objects.count()
+        self.attempt()
+        self.attempt()
+        self.assertEqual(get_image_model().objects.count(), before + 1)
+
+    def test_ten_retries_of_the_same_file_are_still_one_photograph(self):
+        self.client.force_login(self.editor)
+        before = FieldPhoto.objects.count()
+        ids = {self.attempt().json()["result"]["id"] for _ in range(10)}
+        self.assertEqual(len(ids), 1)
+        self.assertEqual(FieldPhoto.objects.count(), before + 1)
+
+    def test_different_files_in_one_run_are_different_photographs(self):
+        """The id is per file, not per run: thirty files in one session are thirty."""
+        self.client.force_login(self.editor)
+        before = FieldPhoto.objects.count()
+        ids = {self.attempt(upload_id=f"file-{n}").json()["result"]["id"] for n in range(30)}
+        self.assertEqual(len(ids), 30)
+        self.assertEqual(FieldPhoto.objects.count(), before + 30)
+
+    def test_the_same_file_in_a_later_run_is_a_new_photograph(self):
+        """Reopening the chooser and uploading it again is a new deliberate act. Retrying
+        inside one run is not. That is what scoping to the session buys."""
+        self.client.force_login(self.editor)
+        first = self.attempt(session="run-1").json()["result"]["id"]
+        later = self.attempt(session="run-2").json()["result"]["id"]
+        self.assertNotEqual(first, later)
+
+    def test_another_account_is_not_handed_someone_else_s_photograph(self):
+        """The receipt is scoped to the uploader. Two people whose browsers happen to pick
+        the same id must not be able to read each other's uploads."""
+        other = self.member(permissions.EDITOR, "ozan")
+        self.client.force_login(self.editor)
+        mine = self.attempt().json()["result"]["id"]
+        self.client.force_login(other)
+        theirs = self.attempt().json()["result"]["id"]
+        self.assertNotEqual(mine, theirs)
+
+    def test_a_receipt_is_written_for_each_file(self):
+        from core.models import PhotoUploadReceipt
+        self.client.force_login(self.editor)
+        self.attempt(upload_id="a")
+        self.attempt(upload_id="b")
+        self.attempt(upload_id="a")                 # a retry, not a third file
+        self.assertEqual(
+            PhotoUploadReceipt.objects.filter(uploaded_by=self.editor,
+                                              session="run-1").count(), 2)
+
+    def test_a_file_that_was_refused_leaves_no_receipt_to_trip_over(self):
+        """A rejected file never got as far as a photograph, so retrying it must actually
+        try again rather than be handed the nothing it made last time."""
+        self.client.force_login(self.editor)
+        refused = self.attempt(content=b"not an image")
+        self.assertEqual(refused.status_code, 400)
+        good = self.attempt()                        # same session and id, a real file now
+        self.assertEqual(good.status_code, 200)
+        self.assertTrue(good.json()["result"]["id"])
+
+    def test_the_one_at_a_time_form_is_unaffected(self):
+        """It sends no id, and a person pressing Submit twice is making a second deliberate
+        choice with the photograph in front of them."""
+        self.client.force_login(self.editor)
+        before = FieldPhoto.objects.count()
+        self.upload(self.editor)
+        self.upload(self.editor)
+        self.assertEqual(FieldPhoto.objects.count(), before + 2)
+
+
+@override_settings(**ON)
+class SelectionOrderTests(ThirtyPhotographsTests):
+    """An album is a sequence somebody chose, so a retried photograph belongs where it was
+    picked and not at the end.
+
+    Two places lost the order and both had to be fixed: the uploader wrote its hidden inputs
+    as each file *finished*, and Wagtail's ``chosen_multiple`` answers ``filter(pk__in=...)``,
+    which is whatever order the table gives.
+    """
+
+    def ids_in_order(self, ids):
+        chosen = reverse(
+            FieldPhoto.snippet_viewset.chooser_viewset.get_url_name("chosen_multiple"))
+        body = self.client.get(chosen, {"id": ids}).json()
+        return [item["id"] for item in body["result"]]
+
+    def test_the_batch_comes_back_in_the_order_it_was_asked_for(self):
+        self.client.force_login(self.editor)
+        made = [self.bulk_post(f"site-{n:02d}.jpg").json()["result"]["id"]
+                for n in range(1, 11)]
+        # as the uploader would send them after files 4 and 8 failed and were retried last:
+        # the hidden inputs are rewritten in selection order, so this is what arrives.
+        self.assertEqual(self.ids_in_order(made), made)
+
+    def test_even_when_that_is_not_the_order_of_the_primary_keys(self):
+        """The real case. The two that failed were uploaded last, so they have the highest
+        ids -- and they still belong in positions four and eight."""
+        self.client.force_login(self.editor)
+        succeeded = [self.bulk_post(f"site-{n:02d}.jpg").json()["result"]["id"]
+                     for n in (1, 2, 3, 5, 6, 7, 9, 10)]
+        retried = [self.bulk_post(f"site-{n:02d}.jpg").json()["result"]["id"]
+                   for n in (4, 8)]
+
+        selection = (succeeded[:3] + [retried[0]] + succeeded[3:6]
+                     + [retried[1]] + succeeded[6:])
+        self.assertEqual(len(selection), 10)
+        self.assertNotEqual(selection, sorted(selection),
+                            "the fixture is wrong: this has to differ from primary-key order")
+        self.assertEqual(self.ids_in_order(selection), selection)
+
+    def test_an_id_that_is_not_there_is_dropped_rather_than_breaking_the_rest(self):
+        self.client.force_login(self.editor)
+        made = [self.bulk_post(f"site-{n:02d}.jpg").json()["result"]["id"] for n in (1, 2)]
+        asked = [made[0], 9_999_999, made[1]]
+        self.assertEqual(self.ids_in_order(asked), made)
+
+    def test_the_uploader_writes_its_hidden_inputs_in_selection_order(self):
+        """The other half, in the script. Read rather than run: the browser half was
+        exercised with Playwright, and this is here so a change to the function that does it
+        is noticed."""
+        source = pathlib.Path("static/core/js/field-photo-upload.js").read_text()
+        self.assertIn("function rememberAll", source)
+        self.assertIn("holder.textContent = ''", source,
+                      "the inputs must be rewritten, not appended to")
+        self.assertNotIn("function remember(", source)

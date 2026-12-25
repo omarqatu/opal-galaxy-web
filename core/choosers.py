@@ -85,7 +85,17 @@ class PhotoChosenView(ChosenPhotoMixin, SnippetChosenView):
 
 class PhotoChosenMultipleView(ChosenPhotoMixin, SnippetChosenMultipleView):
     def get_objects(self, pks):
-        return super().get_objects(pks).select_related("image")
+        """In the order they were asked for, not the order the database keeps them in.
+
+        Wagtail's ``filter(pk__in=pks)`` returns whatever order the table gives, which for a
+        batch of uploads is the order they finished in. The album is a sequence somebody
+        chose, so a photograph that failed and was retried belongs where it was picked and
+        not at the end.
+        """
+        wanted = [str(pk) for pk in pks]
+        found = {str(photo.pk): photo
+                 for photo in super().get_objects(pks).select_related("image")}
+        return [found[pk] for pk in wanted if pk in found]
 
 
 # ---------------------------------------------------------------- uploading into an album
@@ -112,17 +122,44 @@ class PhotographUploadForm(forms.Form):
         js = ["core/js/field-photo-upload.js"]
 
     file = forms.ImageField(label=_("Photograph"))
+    #: Written by the bulk uploader; absent when a person fills the one-at-a-time form, and
+    #: that is fine -- a person pressing Submit twice is making a second deliberate choice,
+    #: and has the photograph in front of them to see it.
+    upload_session = forms.CharField(max_length=64, required=False,
+                                     widget=forms.HiddenInput)
+    upload_id = forms.CharField(max_length=64, required=False, widget=forms.HiddenInput)
     alt_en = forms.CharField(label=_("Alt text (EN)"), max_length=200, required=False,
                              help_text=_("What the photograph shows, for someone who cannot "
                                          "see it. Can be written later."))
     alt_ar = forms.CharField(label=_("Alt text (AR)"), max_length=200, required=False)
 
+    def already_made(self, user):
+        """The photograph a previous attempt at this same file produced, if there was one."""
+        from core.models import PhotoUploadReceipt
+
+        session = self.cleaned_data.get("upload_session")
+        upload_id = self.cleaned_data.get("upload_id")
+        if not (session and upload_id):
+            return None
+        receipt = (PhotoUploadReceipt.objects
+                   .filter(uploaded_by=user, session=session, upload_id=upload_id)
+                   .select_related("photo__image").first())
+        return receipt.photo if receipt else None
+
     def save(self, user):
-        """The image, then the photograph the signal made for it, with the text applied."""
-        from django.db import transaction
+        """The image, then the photograph the signal made for it, with the text applied.
+
+        Idempotent per file: an attempt that already succeeded is handed back rather than
+        done again, so a lost response costs a round trip and not a duplicate asset.
+        """
+        from django.db import IntegrityError, transaction
         from wagtail.images import get_image_model
 
-        from core.models import FieldPhoto, field_gallery_collection
+        from core.models import FieldPhoto, PhotoUploadReceipt, field_gallery_collection
+
+        done_before = self.already_made(user)
+        if done_before is not None:
+            return done_before
 
         upload = self.cleaned_data["file"]
         with transaction.atomic():
@@ -148,7 +185,28 @@ class PhotographUploadForm(forms.Form):
             # an existing photograph into an album still changes nothing about it.
             photo.show_in_feed = False
             photo.save(update_fields=["alt_en", "alt_ar", "show_in_feed", "updated"])
+
+            session = self.cleaned_data.get("upload_session")
+            upload_id = self.cleaned_data.get("upload_id")
+            if session and upload_id:
+                # Inside the same transaction as the image and the photograph, so a failure
+                # anywhere leaves no receipt pointing at something that was rolled back.
+                try:
+                    with transaction.atomic():
+                        PhotoUploadReceipt.objects.create(
+                            uploaded_by=user, session=session, upload_id=upload_id,
+                            photo=photo)
+                except IntegrityError:
+                    # Two requests for the same file raced and the other one won. Its
+                    # photograph is the real one; this transaction is about to be rolled
+                    # back, so nothing of ours survives.
+                    raise _AlreadyBeingMade()
         return photo
+
+
+class _AlreadyBeingMade(Exception):
+    """Raised inside the atomic block when a racing request has already claimed this file,
+    so that everything this one made is rolled back before the receipt is read again."""
 
 
 class PhotoCreationFormMixin(CreationFormMixin):
@@ -195,7 +253,11 @@ class PhotoUploadView(ChosenPhotoMixin, PhotoCreationFormMixin, SnippetCreateVie
     """
 
     def save_form(self, form):
-        return form.save(self.request.user)
+        try:
+            return form.save(self.request.user)
+        except _AlreadyBeingMade:
+            # The racing request committed; read what it made.
+            return form.already_made(self.request.user)
 
     def is_bulk(self):
         return bool(self.request.META.get(BULK_HEADER))

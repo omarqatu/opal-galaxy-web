@@ -17,9 +17,20 @@
 
   var states = new WeakMap();
 
+  function token() {
+    if (window.crypto && window.crypto.randomUUID) { return window.crypto.randomUUID(); }
+    return 'u' + Date.now().toString(36) + Math.random().toString(36).slice(2, 10);
+  }
+
   function stateOf(container) {
     if (!states.has(container)) {
-      states.set(container, { entries: [], running: false, nextId: 0 });
+      states.set(container, {
+        entries: [],
+        running: false,
+        // One run of the uploader. Each file gets its own id within it, and keeps that id
+        // across its retries, so the server can tell a retry from a second upload.
+        session: token(),
+      });
     }
     return states.get(container);
   }
@@ -128,17 +139,26 @@
       payload.append('field-photo-upload-file', entry.file);
       payload.append('field-photo-upload-alt_en', '');
       payload.append('field-photo-upload-alt_ar', '');
+      payload.append('field-photo-upload-upload_session', stateOf(container).session);
+      payload.append('field-photo-upload-upload_id', entry.uploadId);
       request.send(payload);
     });
   }
 
-  function remember(container, id) {
+  function rememberAll(container) {
+    /* Written out in the order the files were chosen, every time, rather than appended as
+     * each one finishes. Otherwise a file that failed and was retried would arrive at the
+     * end of the album instead of where it was picked. */
     var holder = container.querySelector('[data-upload-ids]');
-    var field = document.createElement('input');
-    field.type = 'hidden';
-    field.name = 'id';
-    field.value = id;
-    holder.appendChild(field);
+    holder.textContent = '';
+    stateOf(container).entries.forEach(function (entry) {
+      if (entry.state !== 'done') { return; }
+      var field = document.createElement('input');
+      field.type = 'hidden';
+      field.name = 'id';
+      field.value = entry.id;
+      holder.appendChild(field);
+    });
   }
 
   // ---------------------------------------------------------------- the queue
@@ -161,7 +181,7 @@
           if (answer.ok) {
             entry.state = 'done';
             entry.id = answer.result.id;
-            remember(container, answer.result.id);
+            rememberAll(container);
           } else {
             entry.state = 'failed';
             entry.error = answer.error;
@@ -189,7 +209,14 @@
     if (!container) { return; }
     var state = stateOf(container);
     Array.prototype.forEach.call(input.files, function (file) {
-      state.entries.push({ file: file, state: 'waiting', progress: 0 });
+      state.entries.push({
+        file: file,
+        state: 'waiting',
+        progress: 0,
+        // Fixed now and kept through every retry of this file, which is what lets the
+        // server recognise a second attempt at the same thing.
+        uploadId: token(),
+      });
     });
     input.value = '';            // so choosing the same file again still counts as a change
     run(container);

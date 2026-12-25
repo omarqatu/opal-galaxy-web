@@ -389,6 +389,47 @@ Events are delegated from the document rather than bound on load, because the mo
 arrives by AJAX and can be replaced while it is open: there is nothing to initialise and
 nothing to tear down.
 
+### Sending a file twice does not make two
+
+The case this guards: the server saves the photograph and the answer never arrives — a phone
+losing signal between the commit and the response, which is the ordinary way thirty uploads
+from a site visit go wrong. The uploader marks that file failed, the person presses Retry,
+and nothing about the second request looks different from the first.
+
+So each file carries an id, fixed when it is chosen and kept through every retry, alongside
+an id for the run of the uploader it belongs to. `PhotoUploadReceipt` records what the first
+request made, and a later one with the same `(uploader, session, file)` is handed that
+photograph instead of making another.
+
+Two layers, deliberately:
+
+- the **fast path** reads the receipt before doing any work, so a retry costs a round trip;
+- the **unique constraint** is what makes a duplicate impossible rather than unlikely. Two
+  requests racing both try to write the receipt; the loser's transaction — image, photograph
+  and all — is rolled back and it reads the winner's row. Tested by removing the fast path:
+  the guarantee holds without it.
+
+Scoped to the person and to one run. Reopening the chooser and uploading the same file again
+is a new deliberate act and makes a new photograph; retrying inside one run is not. The
+one-at-a-time form sends no id at all, because a person pressing Submit twice is making a
+second choice with the photograph in front of them.
+
+### The album keeps the order the photographs were chosen in
+
+Two places lost it, and both had to be fixed.
+
+The uploader wrote its hidden inputs as each file *finished*, so a file that failed and was
+retried arrived at the end. It now rewrites the whole list in selection order every time one
+completes.
+
+And `chosen_multiple` answers `filter(pk__in=...)`, which is whatever order the table gives —
+for a batch of uploads, the order they finished in. `PhotoChosenMultipleView.get_objects`
+returns them in the order they were asked for instead.
+
+Checked in a browser with the 4th and 8th uploads aborted mid-flight: the form ended up
+holding `200,201,202,208,203,204,205,209,206,207` — the two retried ids in positions four and
+eight, not at the end — and the album read `site-01` through `site-10`.
+
 ### Approval is one decision, placement is another
 
 A photograph uploaded here arrives `approved_for_publication=False` **and**

@@ -1724,6 +1724,45 @@ class DuplicateAttempt(models.Model):
 FIELD_GALLERY_COLLECTION = "Field gallery"
 
 
+class PhotoUploadReceipt(models.Model):
+    """What came of one file in one bulk upload, so sending it twice cannot make two.
+
+    The bulk uploader posts one file per request. If the server saves the photograph and the
+    answer never arrives -- a phone losing signal between the commit and the response, which
+    is the ordinary way thirty uploads from a site visit go wrong -- the uploader marks that
+    file failed and the person presses Retry. Without this, the retry makes a second image
+    and a second photograph out of the same file.
+
+    So each file carries an id that stays the same across its own retries, and the first
+    request to arrive with that id writes down what it made. A later one reads the receipt
+    and hands back the photograph that already exists.
+
+    Scoped to the person and to one run of the uploader. Reopening the chooser and uploading
+    the same file again is a new deliberate act and makes a new photograph; retrying inside
+    one run is not and does not.
+    """
+    uploaded_by = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                                    related_name="+")
+    #: One run of the uploader: a new value each time the chooser's upload tab is opened.
+    session = models.CharField(max_length=64)
+    #: One file within that run, stable across its retries.
+    upload_id = models.CharField(max_length=64)
+    photo = models.ForeignKey("core.FieldPhoto", on_delete=models.CASCADE,
+                              related_name="upload_receipts")
+    created = models.DateTimeField(auto_now_add=True)
+
+    class Meta:
+        constraints = [
+            # The thing that makes a repeat impossible rather than merely unlikely: two
+            # requests racing both try to write this, and the loser reads the winner's row.
+            models.UniqueConstraint(fields=["uploaded_by", "session", "upload_id"],
+                                    name="one_receipt_per_file_per_upload"),
+        ]
+
+    def __str__(self):
+        return f"{self.session}/{self.upload_id} -> photo {self.photo_id}"
+
+
 #: FieldPhoto's admin form refuses a change to a published photograph's text or placement from
 #: an account that cannot approve one. ``base_form_class`` is Wagtail's own extension point, so
 #: no view is overridden; the bulk actions are covered separately in wagtail_hooks. Assigned
