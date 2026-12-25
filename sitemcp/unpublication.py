@@ -125,18 +125,20 @@ def _require_enabled():
 def published_photos():
     """Every photograph a visitor can see, by the site's own rule and no other.
 
-    The rule is ``core.visibility``'s and no other: approved by a person, wanted as an entry of
-    its own, not archived. The home page, the gallery page and the category filter all start
-    from the same function, so this is one reading of that rule rather than a second opinion
-    about it.
+    The rule is ``core.visibility``'s and no other, and the question is **can a visitor see
+    it**, not **does it have a card of its own**. A photograph inside a published album is on
+    the site whether or not it is also listed in the feed, so it is published.
 
-    Before the feed flag was split out of approval the rule was a single boolean, and for every
-    photograph that existed then the two say the same thing -- the migration saw to that. What
-    changes is that a photograph deliberately kept out of the feed is no longer described as
-    published, which is what an honest answer requires.
+    This was ``feed_photos()`` until albums existed, and the two agreed while the feed was the
+    only way onto the site. They stopped agreeing the moment an album could show a photograph
+    that was deliberately kept out of the feed -- and since photographs uploaded into an album
+    now arrive that way by default, that is most of them. Leaving it would have meant the
+    gallery tools reporting as "not published" the very photographs a visitor was looking at,
+    and -- worse -- the unpublication tools refusing to take them down on the grounds that
+    they were already down.
     """
-    from core.visibility import feed_photos
-    return feed_photos()
+    from core.visibility import publicly_visible_photos
+    return publicly_visible_photos()
 
 
 def homepage_photo_ids() -> list[int]:
@@ -220,14 +222,18 @@ def describe(photo, *, on_homepage_ids=None, publication_time=None) -> dict:
         "show_on_homepage": photo.show_on_homepage,
         "home_order": photo.home_order,
         "sort_order": photo.sort_order,
-        # Whether a visitor can find it, not merely whether a person cleared it. The two fields
-        # below say which of the two answers moved, so a client never has to guess.
-        "published": visibility.is_in_feed(photo),
-        "publication_status": ("published" if visibility.is_in_feed(photo)
+        # Whether a visitor can find it anywhere -- its own card or inside a published album
+        # -- not merely whether a person cleared it. The fields below say which of the
+        # answers moved, so a client never has to guess.
+        "published": visibility.is_visible_anywhere(photo),
+        "publication_status": ("published" if visibility.is_visible_anywhere(photo)
                                else "not_published"),
         # Added, never replacing anything: an existing client reads the keys it always read.
         "approved_for_publication": photo.approved_for_publication,
         "show_in_feed": photo.show_in_feed,
+        # Where it is, which "published" alone no longer tells you.
+        "in_feed": visibility.is_in_feed(photo),
+        "albums": _albums_showing(photo),
         "archived": visibility.is_archived(photo),
         "visibility_state": visibility.state_of(photo),
         "published_at": when.isoformat() if when else None,
@@ -452,6 +458,14 @@ def confirmation_reference(record: UnpublicationRequest) -> str:
         f"unpublish:{record.uuid}:{record.created.isoformat()}".encode()).hexdigest()[:12]
 
 
+def _albums_showing(photo) -> list:
+    """The published albums a visitor can see this photograph in, named not merely counted."""
+    return [{"album_id": album.pk,
+             "title_en": album.title_en or "",
+             "title_ar": album.title_ar or ""}
+            for album in visibility.albums_showing(photo).only("pk", "title_en", "title_ar")]
+
+
 def _entry(photo, on_homepage_ids) -> dict:
     return {
         "photo_id": photo.pk,
@@ -463,6 +477,12 @@ def _entry(photo, on_homepage_ids) -> dict:
         "visible_on_homepage": photo.pk in set(on_homepage_ids),
         "publication_settings": photo.publication_settings(),
         "approved_for_publication": photo.approved_for_publication,
+        # So the summary read back before anyone agrees to an unpublication says what else
+        # it will come out of. Withdrawing approval takes it out of every album too -- that
+        # is what makes an album eligible to show it -- and somebody agreeing to "take this
+        # photograph off the gallery" should not discover the album afterwards.
+        "in_feed": visibility.is_in_feed(photo),
+        "albums": _albums_showing(photo),
         "version": photo.fingerprint(),
     }
 
@@ -502,7 +522,7 @@ def prepare(user, *, photo_ids, oauth_client=None) -> tuple[UnpublicationRequest
             excluded.append({"photo_id": pk, "title_en": "", "title_ar": "",
                              "reasons": ["There is no photograph with this id."]})
             continue
-        if not visibility.is_in_feed(photo):
+        if not visibility.is_visible_anywhere(photo):
             excluded.append({"photo_id": pk, "title_en": photo.title_en or "",
                              "title_ar": photo.title_ar or "",
                              **_category_names(photo),
@@ -716,7 +736,7 @@ def _apply(user, record: UnpublicationRequest, *, oauth_client=None) -> dict:
         if photo is None:
             changed.append(f"{pk}: the photograph no longer exists")
             continue
-        if not visibility.is_in_feed(photo):
+        if not visibility.is_visible_anywhere(photo):
             # Not a change that invalidates anything: the request asked for it to be off the
             # gallery and it already is. Reported as already_unpublished, which is what makes a
             # repeat of the whole operation safe.
@@ -750,7 +770,7 @@ def _apply(user, record: UnpublicationRequest, *, oauth_client=None) -> dict:
                    "title_en": entry.get("title_en", ""),
                    "title_ar": entry.get("title_ar", ""),
                    "category": entry.get("category", "")}
-        if not visibility.is_in_feed(photo):
+        if not visibility.is_visible_anywhere(photo):
             already += 1
             results.append({**outcome, "status": "already_unpublished",
                             **photo_urls(photo)})

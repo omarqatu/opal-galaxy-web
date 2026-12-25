@@ -105,13 +105,18 @@ def photo_urls(photo) -> dict:
 
 def homepage_slots() -> dict:
     """How many home page gallery slots are in use, against the limit the template enforces."""
+    from core.albums import homepage_cards
     from core.models import HomePage
-    from core.visibility import feed_photos
     limit = HomePage.HOME_GALLERY_LIMIT
-    # The same rule the home page itself uses, read from the same place: a count taken on a
-    # different rule from the template's would quietly mis-state how much room is left.
-    used = feed_photos().filter(show_on_homepage=True).count()
-    return {"limit": limit, "used": used, "remaining": max(0, limit - used)}
+    # The selection itself, not a count of photographs that have asked for a slot. Albums
+    # share those eight slots, so counting only photographs would report room that is not
+    # there -- and ``show_on_homepage`` is a request rather than a guarantee either way.
+    cards = homepage_cards()
+    used = len(cards)
+    return {"limit": limit, "used": used, "remaining": max(0, limit - used),
+            # Added, never replacing anything, so a client can see why the number moved.
+            "used_by_photos": sum(1 for card in cards if card.kind == "photo"),
+            "used_by_albums": sum(1 for card in cards if card.kind == "album")}
 
 
 # ---------------------------------------------------------------- preparation
