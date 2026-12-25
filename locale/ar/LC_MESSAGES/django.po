@@ -709,3 +709,10 @@ msgstr "لا تتوفّر أي صورة في هذا الألبوم حالياً.
 
 msgid "Back to the gallery"
 msgstr "العودة إلى المعرض"
+
+# The products menu already says "All categories" and renders it "جميع الفئات". The gallery
+# filter is a different list in a different place, so it takes a context of its own rather
+# than one of them being made to read oddly for the sake of a shared string.
+msgctxt "gallery filter"
+msgid "All categories"
+msgstr "جميع التصنيفات"

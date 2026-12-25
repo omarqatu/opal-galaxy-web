@@ -996,6 +996,50 @@ class GalleryFeedTests(AlbumTestCase):
         self.assertNotIn("Crane operations", only_photos)
         self.assertIn("A standalone photograph", only_photos)
 
+    def test_no_template_syntax_reaches_the_page(self):
+        """Belt to the scan's braces: the feed renders the filters, and they have form a
+        comment in them that must not be read by anybody but a developer."""
+        self.make_album("Crane operations", photos=[self.approved()])
+        photo(approved_for_publication=True, show_in_feed=True)
+        for query in ("", "?type=albums", "?type=photos", "?category=lifting"):
+            with self.subTest(query):
+                body = self.feed(query)
+                self.assertNotIn("{#", body)
+                self.assertNotIn("{%", body)
+
+    def test_the_category_filter_is_about_categories_once_albums_can_be_in_it(self):
+        # The row renders only when some visible entry uses a category. An album and a
+        # photograph are both put in one, so the row is there with albums on and with them off.
+        lifting = GalleryCategory.objects.create(name_en="Lifting", name_ar="رفع", slug="lifting")
+        self.make_album(photos=[self.approved()], category=lifting)
+        photo(approved_for_publication=True, show_in_feed=True, category=lifting)
+
+        # A request to /ar/ leaves Arabic active for whatever runs next, so each language is
+        # asked for by name rather than inherited from the request before it.
+        from django.utils import translation
+        with translation.override("en"):
+            filters = self.category_filter(self.feed())
+            self.assertIn("All categories", filters)
+            self.assertNotIn("All photos", filters)
+        with translation.override("ar"):
+            arabic = self.category_filter(self.client.get("/ar/gallery/").content.decode())
+            self.assertIn("جميع التصنيفات", arabic)
+            self.assertNotIn("جميع الفئات", arabic)      # that is the products menu's wording
+
+        # with albums off it is a photograph gallery again, and says so
+        with translation.override("en"), override_settings(OPAL_GALLERY_ALBUMS_ENABLED=False):
+            filters = self.category_filter(self.feed())
+            self.assertIn("All photos", filters)
+            self.assertNotIn("All categories", filters)
+
+    @staticmethod
+    def category_filter(body):
+        """Just the category row. "All categories" is also the products menu in the header, so
+        an assertion against the whole page would be answered by the wrong nav."""
+        marker = '<nav class="gallery-filter" aria-label='
+        start = body.index(marker)
+        return body[start:body.index("</nav>", start)]
+
     def test_an_unknown_type_falls_back_to_everything(self):
         photo(approved_for_publication=True, show_in_feed=True, alt_en="A standalone photograph")
         self.make_album("Crane operations", photos=[self.approved()])
@@ -1226,3 +1270,150 @@ class RenderedQueryCountTests(AlbumTestCase):
 
         self.assertEqual(with_two, with_eight,
                          f"two cards: {with_two} queries, eight: {with_eight}")
+
+
+# ---------------------------------------------------------------- PR2 review: bounded reads
+@override_settings(**ON)
+class BoundedReadTests(AlbumTestCase):
+    """A constant query count is not the same as a bounded one.
+
+    Eight queries that each read the whole table cost the same number of round trips and all
+    of the memory. These tests look at what the queries *ask for*: every statement must either
+    carry a ``LIMIT`` or name its rows by id, and the id lists must be no longer than the page.
+    """
+
+    #: Statements that may read without a bound, because they answer a question about the whole
+    #: table rather than fetching rows to hydrate.
+    UNBOUNDED_IS_FINE = ("COUNT(", "EXISTS(")
+
+    def statements(self, path):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        self.client.get(path)                       # renditions exist before anything is counted
+        with CaptureQueriesContext(connection) as captured:
+            self.assertEqual(self.client.get(path).status_code, 200)
+        return [q["sql"] for q in captured]
+
+    def gallery_reads(self, statements):
+        """Statements that fetch album or photograph rows, ignoring Wagtail's own plumbing."""
+        return [s for s in statements
+                if ('FROM "core_fieldphoto"' in s or 'FROM "core_galleryalbumpage"' in s)
+                and not any(ok in s for ok in self.UNBOUNDED_IS_FINE)]
+
+    def assert_bounded(self, statements, limit):
+        import re
+        for sql in self.gallery_reads(statements):
+            with self.subTest(sql=sql[:90]):
+                in_lists = re.findall(r" IN \(([^)]*)\)", sql)
+                if in_lists:
+                    for ids in in_lists:
+                        self.assertLessEqual(len(ids.split(",")), limit,
+                                             "an id list longer than the page")
+                    continue
+                found = re.search(r"LIMIT (\d+)", sql)
+                self.assertIsNotNone(found, "a read with neither a LIMIT nor an id list")
+                self.assertLessEqual(int(found.group(1)), limit)
+
+    # ------------------------------------------------------------ the home page
+    def crowd_the_homepage(self, albums_wanted, photos_wanted):
+        for i in range(albums_wanted):
+            self.make_album(f"Album {i}", photos=[self.approved()],
+                            show_on_homepage=True, home_order=i)
+        for i in range(photos_wanted):
+            photo(approved_for_publication=True, show_in_feed=True, show_on_homepage=True,
+                  home_order=100 + i)
+
+    def test_the_home_page_reads_eight_rows_however_many_ask_for_a_slot(self):
+        self.crowd_the_homepage(40, 40)
+        self.assertEqual(len(albums.homepage_cards()), HomePage.HOME_GALLERY_LIMIT)
+        self.assert_bounded(self.statements("/"), HomePage.HOME_GALLERY_LIMIT)
+
+    def test_the_home_page_selection_is_limited_in_the_database(self):
+        from django.db import connection
+        from django.test.utils import CaptureQueriesContext
+        self.crowd_the_homepage(40, 40)
+        with CaptureQueriesContext(connection) as captured:
+            albums.homepage_cards()
+        self.assertTrue(any("LIMIT 8" in q["sql"] for q in captured),
+                        "the eight are chosen by the database, not in Python")
+
+    def test_the_home_page_hydrates_only_the_cards_it_shows(self):
+        """The count that matters for memory: how many model instances come back."""
+        self.crowd_the_homepage(40, 40)
+        cards = albums.homepage_cards()
+        self.assertEqual(len(cards), 8)
+        # every card carries exactly one object, and there are eight of them
+        self.assertEqual(len({(c.kind, c.pk) for c in cards}), 8)
+        self.assertTrue(all(c.obj is not None for c in cards))
+
+    # ------------------------------------------------------------ the gallery feed
+    def test_the_feed_reads_one_page_of_rows_however_large_the_gallery(self):
+        for i in range(40):
+            self.make_album(f"Album {i}", photos=[self.approved()])
+        for i in range(40):
+            photo(approved_for_publication=True, show_in_feed=True)
+        self.assert_bounded(self.statements("/gallery/"), ContentPage.GALLERY_PAGE_SIZE)
+        self.assert_bounded(self.statements("/gallery/?page=2"), ContentPage.GALLERY_PAGE_SIZE)
+
+    def test_an_album_page_reads_only_its_own_photographs(self):
+        """Bounded by the album, not by the gallery: the other thousand are never touched."""
+        import re
+        for i in range(30):
+            self.make_album(f"Other {i}", photos=[self.approved()])
+        mine = self.make_album("Mine", photos=[self.approved() for _ in range(5)])
+        for sql in self.gallery_reads(self.statements(mine.url)):
+            ids = re.findall(r" IN \(([^)]*)\)", sql)
+            for found in ids:
+                self.assertLessEqual(len(found.split(",")), 5)
+
+    # ------------------------------------------------------------ deterministic order
+    def test_an_album_and_a_photograph_sharing_a_primary_key_have_a_settled_order(self):
+        """Different tables, so the same id can be in both. Without a last tie-breaker the
+        database is free to order them differently on one page than on the next."""
+        from django.utils import timezone
+        when = timezone.now()
+        album = self.make_album(photos=[self.approved()])
+        standalone = photo(approved_for_publication=True, show_in_feed=True)
+        # the same everything the ordering looks at, before the tie-breaker
+        FieldPhoto.objects.filter(pk=standalone.pk).update(sort_order=None, created=when)
+        GalleryAlbumPage.objects.filter(pk=album.pk).update(sort_order=None,
+                                                            first_published_at=when)
+
+        orders = [[(c.kind, c.pk) for c in albums.gallery_cards()] for _ in range(5)]
+        self.assertEqual(len(set(map(tuple, orders))), 1, f"unstable order: {orders}")
+        self.assertEqual(len(orders[0]), 2)
+
+    def test_the_tie_breaker_is_last_in_the_ordering(self):
+        """Asserted on the ORDER BY, not on the query text -- ``card_kind`` is also a selected
+        column, so merely appearing somewhere would prove nothing.
+
+        A union orders by column position rather than by name, and ``card_kind`` is the first
+        column of the index, so the clause must end in ``1``.
+        """
+        for label, index in (("feed", albums.card_index()),
+                             ("home page", albums.card_index(on_homepage=True))):
+            with self.subTest(label):
+                sql = str(index.query)
+                clause = sql[sql.rindex("ORDER BY"):]
+                self.assertTrue(clause.rstrip().endswith("1 ASC"), clause)
+        # and home_order leads the home page's ordering, which is the whole point of it
+        home = str(albums.card_index(on_homepage=True).query)
+        self.assertTrue(home[home.rindex("ORDER BY"):].startswith("ORDER BY 6 ASC"))
+
+
+class TemplateCommentTests(TestCase):
+    """Django's ``{# … #}`` is single-line. Spread one over two and it renders as text.
+
+    This has now happened twice -- once on the album page, once on the gallery filters -- and
+    both times the only thing that caught it was looking at a screenshot. A scan is cheaper
+    than a pair of eyes, and it covers the templates nobody is looking at today.
+    """
+
+    def test_no_template_spreads_a_hash_comment_over_two_lines(self):
+        import pathlib
+        offenders = []
+        for path in sorted(pathlib.Path("templates").rglob("*.html")):
+            for number, line in enumerate(path.read_text().splitlines(), 1):
+                if "{#" in line and "#}" not in line[line.index("{#"):]:
+                    offenders.append(f"{path}:{number}: {line.strip()[:70]}")
+        self.assertEqual(offenders, [], "use {% comment %} for a comment over several lines")

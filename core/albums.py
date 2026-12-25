@@ -206,23 +206,32 @@ def _album_index_queryset(category=None):
     return queryset
 
 
-def card_index(*, category=None, kinds=("album", "photo")):
-    """Every entry the feed would show, as ``(kind, pk, …)`` rows the database can order.
+def card_index(*, category=None, kinds=("album", "photo"), on_homepage=False):
+    """Every entry a listing would show, as ``(kind, pk, …)`` rows the database can order.
 
-    An index and not the things themselves, so that a page of twenty-four can be taken **in
-    SQL** -- ``LIMIT 24`` -- instead of by loading every photograph on the site and throwing
-    all but a screenful away. The gallery has always paginated in the database and has a test
-    that says so; building cards first and slicing afterwards quietly ended that, which is the
-    kind of regression that does not show until the gallery is big.
+    An index and not the things themselves, so that a page can be taken **in SQL** --
+    ``LIMIT 24`` for the feed, ``LIMIT 8`` for the home page -- instead of by loading every
+    album and every photograph on the site and throwing all but a screenful away. The gallery
+    has always paginated in the database and has a test that says so; building cards first and
+    slicing afterwards quietly ended that, which is the kind of regression that does not show
+    until the gallery is big.
 
-    The ordering is the one the photograph feed has always used -- a manual number first,
-    lowest first, then newest -- applied across both kinds, so a card does not jump position
-    because of what kind it is.
+    With ``on_homepage`` the rows are narrowed to the cards asking for a home page slot and
+    ordered by ``home_order`` -- in the database, for the same reason.
+
+    The ordering is the one the photograph feed has always used: a manual number first, lowest
+    first, then newest. It is applied across both kinds, so a card does not jump position
+    because of what kind it is, and ``card_kind`` is the last tie-breaker -- an album and a
+    photograph can hold the same primary key, since they are different tables, and without it
+    two cards that agree on everything else would be in whatever order the database felt like,
+    which can differ between one page of a listing and the next.
     """
     from django.db.models import Case, DateTimeField, F, IntegerField, Value, When
     from django.db.models.functions import Coalesce
 
     def indexed(queryset, kind, created_field):
+        if on_homepage:
+            queryset = queryset.filter(show_on_homepage=True)
         # order_by() with nothing in it clears the model's default ordering. It has to go:
         # with DISTINCT in play -- and pages carry both a default ordering and a distinct --
         # PostgreSQL requires the ordering columns in the SELECT, so Django adds them, and the
@@ -236,7 +245,8 @@ def card_index(*, category=None, kinds=("album", "photo")):
                            output_field=IntegerField()),
             order_value=Coalesce(F("sort_order"), Value(0), output_field=IntegerField()),
             created_at=Coalesce(F(created_field), Value(None), output_field=DateTimeField()),
-        ).values_list("card_kind", "pk", "unordered", "order_value", "created_at", named=True)
+        ).values_list("card_kind", "pk", "unordered", "order_value", "created_at",
+                      "home_order", named=True)
 
     parts = []
     if "album" in kinds and visibility.albums_enabled():
@@ -247,7 +257,9 @@ def card_index(*, category=None, kinds=("album", "photo")):
         from .models import FieldPhoto
         return FieldPhoto.objects.none().values_list("pk", named=True)
     combined = parts[0] if len(parts) == 1 else parts[0].union(*parts[1:], all=True)
-    return combined.order_by("unordered", "order_value", "-created_at", "-pk")
+    order = ("home_order",) if on_homepage else ()
+    return combined.order_by(*order, "unordered", "order_value", "-created_at", "-pk",
+                             "card_kind")
 
 
 def cards_for(rows) -> list[Card]:
@@ -293,20 +305,19 @@ def sort_cards(cards) -> list[Card]:
 def homepage_cards(limit=None) -> list[Card]:
     """The home page's gallery selection: albums and photographs competing for the same slots.
 
+    Narrowed, ordered and limited **in the database**, so eight cards cost eight rows however
+    many entries ask for a slot. It used to build every card in the gallery and keep the first
+    eight, which worked and read the whole site to do it.
+
     One implementation, used by the home page itself, by anything that works out what an
-    unpublication would do to the home page, and by previews. Three readings of this would drift,
-    and the first symptom would be a summary telling somebody a slot frees up when it does not.
+    unpublication would do to the home page, and by previews. Three readings of this would
+    drift, and the first symptom would be a summary telling somebody a slot frees up when it
+    does not.
     """
     from .models import HomePage
     if limit is None:
         limit = HomePage.HOME_GALLERY_LIMIT
-    cards = [card for card in gallery_cards() if card.obj.show_on_homepage]
-    cards.sort(key=lambda card: (card.home_order,
-                                 0 if card.sort_order is not None else 1,
-                                 card.sort_order if card.sort_order is not None else 0,
-                                 -(card.created.timestamp() if card.created else 0),
-                                 -card.pk))
-    chosen = cards[:limit]
+    chosen = cards_for(card_index(on_homepage=True)[:limit])
     for index, card in enumerate(chosen):
         card.is_lead = index < 2        # the home page's first two lead, as they always have
     return chosen

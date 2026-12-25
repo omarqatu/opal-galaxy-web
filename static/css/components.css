@@ -1183,11 +1183,13 @@ html[dir=ltr] p.tech__foot{max-width:none}
 
 /* ---------- gallery albums: a card that goes somewhere, rather than one that enlarges ---------- */
 .frame--album{position:relative;display:block;overflow:hidden}
+/* Every album card is a 3:4 crop, featured or not. A photograph is the thing itself and is
+   shown at its own proportions; a cover only stands for what is inside, so it is cropped --
+   left to a tall portrait source a featured card ran most of a phone screen before anything
+   else could be seen. 3:4 and not something wider because it is the gallery's own proportion:
+   a featured album then stands exactly as tall as the featured photograph beside it, and the
+   leading row reads as one row rather than two things of different sizes. */
 .gallery-wall>li .frame--album{aspect-ratio:3/4}
-/* A featured album keeps a crop rather than the cover's own proportions. A photograph is the
-   thing itself and is shown whole; a cover only stands for what is inside, and left to a tall
-   portrait source a lead card ran most of a phone screen before anything else could be seen. */
-.gallery-wall>li.is-lead .frame--album{aspect-ratio:4/3}
 .frame--album img{inline-size:100%;block-size:100%;object-fit:cover}
 /* The count sits on the cover: it is what tells an album apart from a photograph at a glance. */
 .album-badge{position:absolute;inset-block-start:var(--s-3);inset-inline-end:var(--s-3);display:inline-flex;

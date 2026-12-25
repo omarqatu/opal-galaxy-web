@@ -1,11 +1,11 @@
 # Gallery albums (P2) — visual review
 
-Captured from a throwaway database with `OPAL_GALLERY_ALBUMS_ENABLED=1`, at
-`deviceScaleFactor: 2`. No production content was used: the photographs are generated
-placeholders, so judge the layout, the typography, the RTL mirroring and the chrome — not the
-pictures.
+Captured with `OPAL_GALLERY_ALBUMS_ENABLED=1` at `deviceScaleFactor: 2` and saved at 1.5x (sharp on a retina screen, two thirds of the pixels), from a throwaway
+database built out of **the repository's own approved field photographs** — `seed/images/gal-*.jpg`
+with the bilingual alt text and captions from `seed/opal.json`, the same eight photographs the
+site already ships. No production data was read or written.
 
-The fixture: four published albums (9, 6, 4 and 5 photographs), one of them with an **Arabic-only
+The fixture: four published albums (9, 6, 4 and 3 photographs), one with an **Arabic-only
 title**; five standalone photographs; three categories; and one album whose every photograph has
 been withdrawn, for the empty state.
 
@@ -19,19 +19,27 @@ been withdrawn, for the empty state.
 | Album with every photograph withdrawn | `album-empty-…` |
 | The shared viewer, opened from an album | `viewer-…` |
 
-Widths are 1440, 768 and 390; languages are `en` and `ar`.
+Widths 1440, 768 and 390; languages `en` and `ar`. The home-page shots are of the `#projects`
+section itself rather than the whole page, so the site's fixed header sits over the top of
+them — that is the capture, not the page.
 
-## What these caught
+## Against the approved UX
 
-- A multi-line `{# … #}` comment rendering as visible text on the empty-album page. Django's
-  `{# #}` is single-line only; it is now `{% comment %}`, and a test asserts no template syntax
-  reaches the page.
-- "Albums", "Photos" and the photograph count untranslated on the Arabic pages, with the count
-  reading "photographs 9" in RTL. Arabic strings added, with all six plural forms.
-- A featured album card running most of a phone screen tall, because it inherited the
-  photograph treatment of showing the source at its own proportions. A cover only stands for
-  what is inside, so featured album cards are a 4:3 crop.
+| | |
+|---|---|
+| **Prominent album covers** | The cover fills the card; the only thing over it is the count badge |
+| **Clear titles and counts** | Title under the card, then "9 photographs · Projects"; the badge repeats the count on the cover |
+| **Balanced card proportions** | Every album card is a 3:4 crop — the gallery's own proportion — so a featured album stands exactly as tall as the featured photograph beside it |
+| **Albums vs standalone photographs** | A badge, a count line, and the card links to a page instead of opening the viewer. A photograph is shown at its own proportions; a cover is cropped |
+| **Mobile-first** | One column at 390 with full-width cards; both filter rows scroll sideways rather than wrapping into a wall of pills |
+
+## What earlier rounds of these caught
+
+- A multi-line `{# … #}` comment rendering as visible text — **twice**, once on the album page
+  and once on the gallery filters. Django's `{# #}` is single-line only. Both are
+  `{% comment %}` now, and `TemplateCommentTests` scans every template so there is no third time.
+- "Albums", "Photos" and the photograph count untranslated on the Arabic pages, the count
+  reading "photographs 9" in RTL. Arabic strings added with all six plural forms.
+- A featured album card running most of a phone screen tall, then — once that was capped at
+  4:3 — standing conspicuously shorter than the featured photograph beside it. 3:4 for both.
 - "0 photographs" on the empty-album page.
-
-
-The home-page shots are of the `#projects` section itself rather than the whole page, so the site's fixed header sits over the top of them. That is the capture, not the page.

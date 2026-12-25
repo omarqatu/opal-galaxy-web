@@ -199,7 +199,11 @@ Three kinds of thing on one page, all of them cards:
 - nothing else. **An album of forty photographs is one card**, and its contents get no cards of
   their own.
 
-Filters, in two rows: **All / Albums / Photos**, then the existing categories. They combine
+Filters, in two rows: **All / Albums / Photos**, then the existing categories — whose "All
+photos" becomes **"All categories" / "جميع التصنيفات"** once albums are on, because the row
+below is about categories and the row above it is the one about photographs. The Arabic takes a
+message context of its own: the products menu already says "All categories" and renders it
+"جميع الفئات", and neither should be made to read oddly for the sake of a shared string. They combine
 (`?category=lifting&type=albums`), `All` carries no parameter so the plain address still means
 the whole gallery, and an unknown `type` falls back to everything. On a phone each row scrolls
 sideways rather than wrapping into a wall of pills.
@@ -264,6 +268,7 @@ they could not see the fan-out that showed up the moment a page was actually ren
 | Gallery, page 2 of the same | — | **34** |
 | Album page, 3 → 30 photographs | 39 → **147** | 33 → **33** |
 | Home page, 2 → 8 cards | 58 → **88** | 53 → **53** |
+| Home page, 80 cards asking for 8 slots | — | **bounded to 8 rows** |
 
 Three changes did it.
 
@@ -276,7 +281,15 @@ image and renditions behind it an album of thirty cost over a hundred.
 
 **The page is chosen in the database.** `card_index()` unions the albums and the photographs into
 `(kind, pk, …)` rows the database can order, so `Paginator` takes `LIMIT 24` — and then only
-those twenty-four rows are fetched as objects. Building every card and slicing the list
+those twenty-four rows are fetched as objects. The home page does the same with `LIMIT 8`:
+`card_index(on_homepage=True)` narrows, orders by `home_order` and limits **before** anything
+is hydrated. It used to build every card in the gallery and keep the first eight, which gave
+the right eight and read the whole site to do it.
+
+`BoundedReadTests` is the guard, and it checks something a query count cannot: every statement
+that fetches album or photograph rows must carry a `LIMIT` no larger than the page, or name its
+rows by id in a list no longer than the page. Eight queries that each read the whole table cost
+the same number of round trips and all of the memory. Building every card and slicing the list
 afterwards gave the same page and read every photograph on the site to do it; the gallery has
 always paginated in SQL and `test_gallery_is_paginated_and_reads_one_page_at_a_time` says so.
 
@@ -287,6 +300,13 @@ Two details of the union are worth knowing, because both cost a debugging sessio
   `SELECT`, which Django duly adds — leaving the two sides with different column counts;
 - the album branch must not carry the count annotation either, for the same reason. The count
   belongs to a card, not to an index row, and is fetched for the page's albums alone.
+
+The ordering ends with **`card_kind`**. An album and a photograph are rows in different tables
+and can hold the same primary key, so two cards agreeing on sort order, date and id would
+otherwise come back in whatever order the database felt like — which can differ between one
+page of a listing and the next, and would move a card between pages as a visitor paged through.
+A union orders by column position, so the clause ends in `1`; a test asserts that rather than
+looking for the name, which is also a selected column.
 
 `RenderedQueryCountTests` asserts the counts **do not grow with the content**, which is the
 property worth keeping. The absolute numbers include the whole page's chrome — navigation,

@@ -75,7 +75,11 @@
     {% for value, label in gallery_types %}<li><a href="?{% if active_category %}category={{ active_category.slug }}{% if value %}&amp;{% endif %}{% endif %}{% if value %}type={{ value }}{% endif %}#photos"{% if active_type == value %} aria-current="true"{% endif %}>{% if value == "albums" %}{% translate "Albums" %}{% elif value == "photos" %}{% translate "Photos" %}{% else %}{% translate "All" %}{% endif %}</a></li>{% endfor %}
   </ul></nav>{% endif %}
   {% if gallery_categories %}<nav class="gallery-filter" aria-label="{% translate 'Photo categories' %}"><ul>
-    <li><a href="?{% if active_type %}type={{ active_type }}{% endif %}#photos"{% if not active_category %} aria-current="true"{% endif %}>{% translate "All photos" %}</a></li>
+    {% comment %}
+    "All photos" is wrong once the row below it can hold albums: this filter is about
+    categories, and the row above it is the one about photographs.
+    {% endcomment %}
+    <li><a href="?{% if active_type %}type={{ active_type }}{% endif %}#photos"{% if not active_category %} aria-current="true"{% endif %}>{% if albums_enabled %}{% translate "All categories" context "gallery filter" %}{% else %}{% translate "All photos" %}{% endif %}</a></li>
     {% for c in gallery_categories %}<li><a href="?category={{ c.slug }}{% if active_type %}&amp;type={{ active_type }}{% endif %}#photos"{% if active_category.pk == c.pk %} aria-current="true"{% endif %}>{{ c|tr:"name" }}</a></li>{% endfor %}
   </ul></nav>{% endif %}
   {% if cards %}<ul class="gallery-wall" id="gallery">{% for card in cards %}{% if forloop.counter <= 2 %}{% with eager=True %}
