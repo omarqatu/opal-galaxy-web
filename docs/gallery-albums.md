@@ -171,3 +171,158 @@ existed. Drafts can still be built in the admin.
 
 It stays off until PR1–PR5 have all passed acceptance, including album-scoped upload and MCP
 compatibility.
+
+
+---
+
+# The public gallery (PR2)
+
+## Routes
+
+| | English | Arabic |
+|---|---|---|
+| The feed | `/gallery/` | `/ar/gallery/` |
+| One album | `/gallery/<slug>/` | `/ar/gallery/<slug>/` |
+
+One slug, two addresses. `Page.url` returns the one for the **active language**, which is
+i18n_patterns doing its job and not an accident — code that builds a URL outside a request has
+to say which language it means.
+
+## The feed
+
+Three kinds of thing on one page, all of them cards:
+
+- **album cards** — cover, title, photograph count on the cover, category under it; the whole
+  card is one link to the album's page, never into the viewer, because an album is a place to go
+  rather than a picture to enlarge;
+- **standalone photograph cards** — exactly the markup they always had;
+- nothing else. **An album of forty photographs is one card**, and its contents get no cards of
+  their own.
+
+Filters, in two rows: **All / Albums / Photos**, then the existing categories — whose "All
+photos" becomes **"All categories" / "جميع التصنيفات"** once albums are on, because the row
+below is about categories and the row above it is the one about photographs. The Arabic takes a
+message context of its own: the products menu already says "All categories" and renders it
+"جميع الفئات", and neither should be made to read oddly for the sake of a shared string. They combine
+(`?category=lifting&type=albums`), `All` carries no parameter so the plain address still means
+the whole gallery, and an unknown `type` falls back to everything. On a phone each row scrolls
+sideways rather than wrapping into a wall of pills.
+
+Pagination counts **cards**: 24 per page as before, so twenty-five albums of three photographs
+are two pages and not nine.
+
+A category is offered when a photograph **or an album** uses it. Before PR2 the filter asked
+only about photographs, which would have hidden a category that only albums used.
+
+### Getting back
+
+An album link carries the filters the visitor arrived with (`?from=category%3D…%26type%3D…`), and
+the album's breadcrumb and its empty state carry them back. Anything that is not a `category`,
+`type` or `page` parameter is ignored.
+
+## Titles in either language
+
+One title is enough, in whichever language the client wrote it. Being made to produce the other
+before anything can be saved is how an English placeholder ends up on the Arabic site.
+
+- Wagtail's own `title` is **not on the form**. It is filled from the bilingual pair, so an
+  editor fills one box (or two) rather than three, and the title Wagtail keeps for the page tree
+  cannot drift from the ones the site shows.
+- The **slug prefers the English title** even when the page title came from the Arabic one: it
+  is shared by both addresses, and ASCII travels better through the places these links get
+  pasted. With no English title Wagtail's own behaviour stands, and the slug is the Arabic title
+  — which works, and which an editor can replace by hand.
+- `display_title()` falls back **in both directions**. `core.i18n.tr` falls back Arabic→English
+  only, which is right for copy that is always written in English first; an album may be Arabic
+  only, and an English page with an empty heading is worse than one showing the Arabic title.
+- No title at all is refused, naming `title_en` — a box the editor can see — rather than
+  Wagtail's `title`, which they cannot.
+
+## Emptying a published album
+
+Publication is refused when there is nothing eligible to show, on every path. Since PR2 that
+includes **publishing a revision that removes the last photograph**: Wagtail validates a page in
+`save_revision`, so the editor is stopped when they save rather than discovering it at publish
+time, and the live album keeps showing what it was showing.
+
+The rule distinguishes two things that look alike:
+
+| | |
+|---|---|
+| A photograph was **withdrawn** elsewhere and the album emptied by itself | Allowed to stay live, and to be saved and edited |
+| **This publication** is what empties it | Refused |
+
+It is decided by reading the **live rows** rather than the page in hand, which during a publish
+holds the revision being published. Swapping every photograph in one edit is fine — the album is
+not empty when it is saved.
+
+## Performance, measured on rendered pages
+
+Service-level query counts were not enough, and said so: they never touched `item.photo`, so
+they could not see the fan-out that showed up the moment a page was actually rendered.
+
+| Page | Before | After |
+|---|---|---|
+| Gallery, 3 albums → 12 albums | 61 → **160** | 32 → **32** |
+| Gallery, 12 albums + 40 standalone photographs | — | **30** |
+| Gallery, page 2 of the same | — | **34** |
+| Album page, 3 → 30 photographs | 39 → **147** | 33 → **33** |
+| Home page, 2 → 8 cards | 58 → **88** | 53 → **53** |
+| Home page, 80 cards asking for 8 slots | — | **bounded to 8 rows** |
+
+Three changes did it.
+
+**The feed prefetches each album's cover** — its items, the photograph, its image and that
+image's renditions — with the albums rather than one album at a time.
+
+**`eligible_items` bulk-loads photographs** for any caller that did not prefetch, in two queries
+whatever the album's size. Reading `item.photo` one item at a time is a query each, and with the
+image and renditions behind it an album of thirty cost over a hundred.
+
+**The page is chosen in the database.** `card_index()` unions the albums and the photographs into
+`(kind, pk, …)` rows the database can order, so `Paginator` takes `LIMIT 24` — and then only
+those twenty-four rows are fetched as objects. The home page does the same with `LIMIT 8`:
+`card_index(on_homepage=True)` narrows, orders by `home_order` and limits **before** anything
+is hydrated. It used to build every card in the gallery and keep the first eight, which gave
+the right eight and read the whole site to do it.
+
+`BoundedReadTests` is the guard, and it checks something a query count cannot: every statement
+that fetches album or photograph rows must carry a `LIMIT` no larger than the page, or name its
+rows by id in a list no longer than the page. Eight queries that each read the whole table cost
+the same number of round trips and all of the memory. Building every card and slicing the list
+afterwards gave the same page and read every photograph on the site to do it; the gallery has
+always paginated in SQL and `test_gallery_is_paginated_and_reads_one_page_at_a_time` says so.
+
+Two details of the union are worth knowing, because both cost a debugging session:
+
+- each branch needs `order_by()` with nothing in it. Pages carry a default ordering and the
+  album branch carries `DISTINCT`, and PostgreSQL then requires the ordering columns in the
+  `SELECT`, which Django duly adds — leaving the two sides with different column counts;
+- the album branch must not carry the count annotation either, for the same reason. The count
+  belongs to a card, not to an index row, and is fetched for the page's albums alone.
+
+The ordering ends with **`card_kind`**. An album and a photograph are rows in different tables
+and can hold the same primary key, so two cards agreeing on sort order, date and id would
+otherwise come back in whatever order the database felt like — which can differ between one
+page of a listing and the next, and would move a card between pages as a visitor paged through.
+A union orders by column position, so the clause ends in `1`; a test asserts that rather than
+looking for the name, which is also a selected column.
+
+`RenderedQueryCountTests` asserts the counts **do not grow with the content**, which is the
+property worth keeping. The absolute numbers include the whole page's chrome — navigation,
+brands, categories, contact settings — and will move for reasons that have nothing to do with
+albums.
+
+## Sitemap
+
+Published albums are listed in both languages with their hreflang pairs. Left out: drafts,
+albums behind a view restriction, albums with no eligible photograph, and — while the flag is
+off — all of them. They sit a level below the pages the sitemap used to walk, so they are
+collected from `public_albums()` rather than from the home page's children.
+
+## The empty state
+
+An album that is live and has lost every photograph keeps its address, says so in the visitor's
+language, offers a way back to the gallery, and carries `noindex`. It is in no listing and no
+sitemap. It is not unpublished, and it comes back by itself when a photograph becomes eligible
+again.

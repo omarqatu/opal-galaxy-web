@@ -61,6 +61,19 @@ def a_wagtail_image(name="legacy.jpg", colour=(90, 120, 150)):
     return image
 
 
+
+def gallery_photo_ids(category_slug=""):
+    """The standalone photographs the gallery page would show, in its order.
+
+    Since albums share the feed its context holds *cards*, and a card is an album or a
+    photograph. Reading that shape in one place keeps these tests about unpublication rather
+    than about the gallery's internals.
+    """
+    from core.models import ContentPage
+    cards = ContentPage.gallery_context(category_slug)["cards"]
+    return [card.pk for card in cards if not card.is_album]
+
+
 class UnpublicationTestCase(McpTestCase):
     """A gallery page, a home page, an editor, a publisher, and photographs already published."""
 
@@ -259,7 +272,7 @@ class ListPublishedTests(UnpublicationTestCase):
         second = self.a_published_photo(title_en="Manual second", sort_order=2)
         unordered = self.a_published_photo(title_en="No manual order")
         listed = [r["photo_id"] for r in self.listing({"sort": "gallery"})["photographs"]]
-        on_page = [p.pk for p in ContentPage.gallery_context()["gallery_page"].object_list]
+        on_page = gallery_photo_ids()
         self.assertEqual(listed, on_page)
         self.assertEqual(listed[:2], [first.pk, second.pk])
         self.assertIn(unordered.pk, listed)
@@ -727,10 +740,8 @@ class UnpublishTests(UnpublicationTestCase):
         self.unpublish(self.prepared([photo.pk]))
 
         self.assertNotIn(photo.pk, [p.pk for p in HomePage.objects.get().home_gallery()])
-        self.assertNotIn(photo.pk,
-                         [p.pk for p in ContentPage.gallery_context()["photos"]])
-        self.assertNotIn(photo.pk,
-                         [p.pk for p in ContentPage.gallery_context("maintenance")["photos"]])
+        self.assertNotIn(photo.pk, gallery_photo_ids())
+        self.assertNotIn(photo.pk, gallery_photo_ids("maintenance"))
         self.assertFalse(FieldPhoto.objects.filter(pk=photo.pk, featured=True,
                                                    approved_for_publication=True).exists())
         self.assertNotIn(self.maintenance.pk,
@@ -1188,7 +1199,7 @@ class ExistingWorkflowsStillWorkTests(UnpublicationTestCase):
         photo.refresh_from_db()
         photo.approved_for_publication = True
         photo.save()
-        self.assertIn(photo.pk, [p.pk for p in ContentPage.gallery_context()["photos"]])
+        self.assertIn(photo.pk, gallery_photo_ids())
 
     def test_the_server_instructions_explain_the_whole_workflow(self):
         from sitemcp.server import INSTRUCTIONS

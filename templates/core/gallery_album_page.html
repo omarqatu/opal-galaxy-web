@@ -1,22 +1,26 @@
 {% extends "base.html" %}{% load i18n opal wagtailimages_tags %}
 {% comment %}
-The album page, PR1: the skeleton that makes the page model complete and testable. It reuses the
-gallery's own components -- the breadcrumb, the editorial wall, the shared viewer -- and invents
-no new ones, because PR2 is where this page is designed, with the media counter, the swipe
-strip, the share actions, the empty state and the screenshots at 1440, 768 and 390 in both
-languages. Nothing here is public: GalleryAlbumPage.serve 404s while the feature flag is off.
+One album. It reuses the gallery's own components -- the breadcrumb, the editorial wall, the
+shared viewer with its swipe, arrow keys and Escape -- and invents none, so the page a visitor
+lands on from the feed looks and behaves like the feed they came from.
+
+"Back to the gallery" carries the filters they arrived with, on the breadcrumb and on the empty
+state, so returning puts them where they were rather than at the top of an unfiltered page.
+
+Nothing here is public while OPAL_GALLERY_ALBUMS_ENABLED is off: serve() 404s.
 {% endcomment %}
-{% block title %}{{ page|tr:"title" }} — Opal Galaxy{% if lang == 'ar' %}، دبي{% else %}, Dubai{% endif %}{% endblock %}
+{% block title %}{{ page.display_title }} — Opal Galaxy{% if lang == 'ar' %}، دبي{% else %}, Dubai{% endif %}{% endblock %}
 {% block content %}
-{% include "includes/crumbs.html" with parent_href=gallery_url parent_label=_("Gallery") current_label=page|tr:"title" %}
+{% with back_url=gallery_url|add:album_back_suffix %}
+{% include "includes/crumbs.html" with parent_href=back_url parent_label=_("Gallery") current_label=page.display_title %}
 
 <section class="page-hero page-hero--text"><div class="container">
   <div class="page-hero__copy">
-    <h1>{{ page|tr:"title" }}</h1>
-    <p class="lead">
+    <h1>{{ page.display_title }}</h1>
+    {% if album_items %}<p class="lead">
       {% blocktranslate count n=album_items|length %}{{ n }} photograph{% plural %}{{ n }} photographs{% endblocktranslate %}
       {% if page.category %} · {{ page.category|tr:"name" }}{% endif %}
-    </p>
+    </p>{% elif page.category %}<p class="lead">{{ page.category|tr:"name" }}</p>{% endif %}
   </div>
 </div></section>
 
@@ -31,10 +35,13 @@ languages. Nothing here is public: GalleryAlbumPage.serve 404s while the feature
   </ul>
   {% include "includes/lightbox.html" %}
   {% else %}
-  {# The album is live and every photograph in it has been withdrawn. The page keeps its address
-     because it may have been shared; it is in no listing and no sitemap, and it is not indexed. #}
+  {% comment %}
+  The album is live and every photograph in it has been withdrawn. The page keeps its address
+  because it may have been shared; it is in no listing and no sitemap, and it is not indexed.
+  {% endcomment %}
   <p class="lead">{% translate "No photographs in this album are available at the moment." %}</p>
-  {% if gallery_url %}<p><a class="btn btn-outline" href="{{ gallery_url }}">{% translate "Back to the gallery" %}</a></p>{% endif %}
+  {% if gallery_url %}<p><a class="btn btn-outline" href="{{ back_url }}">{% translate "Back to the gallery" %}</a></p>{% endif %}
   {% endif %}
 </div></section>
+{% endwith %}
 {% endblock %}

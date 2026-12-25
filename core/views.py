@@ -209,6 +209,13 @@ def sitemap_xml(request):
     entries += [(f"/brands/{b.slug}/", None) for b in Brand.objects.all()]
     if home:  # every published page under the home page: services, about, FAQ, contact, privacy…
         entries += [(f"/{p.slug}/", p.last_published_at) for p in home.get_children().live().order_by("path")]
+    # Albums sit a level deeper, under the gallery page, so they are not in the list above. Only
+    # the ones a visitor can actually open and see something in: a draft, one behind a view
+    # restriction, and one whose photographs have all been withdrawn are all left out, and the
+    # feature flag keeps every album out until it is switched on.
+    from .visibility import public_albums
+    entries += [(album.url_path.replace(home.url_path, "/", 1), album.last_published_at)
+                for album in public_albums().order_by("path")] if home else []
     return render(request, "sitemap.xml", {"base": settings.CANONICAL_BASE_URL, "entries": entries},
                   content_type="application/xml")
 

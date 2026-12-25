@@ -760,10 +760,15 @@ class HomePage(RoutablePageMixin, Page):
         return feed_photos()
 
     def home_gallery(self):
-        """Up to eight approved photos explicitly marked "Show on homepage", in their homepage order."""
-        photos = (self.approved_gallery().filter(show_on_homepage=True).select_related("image")
-                  .order_by("home_order", models.F("sort_order").asc(nulls_last=True), "-created", "-pk"))
-        return list(photos[:self.HOME_GALLERY_LIMIT])
+        """Up to eight cards marked "Show on homepage": albums and photographs, in their order.
+
+        Eight **cards**, not eight photographs -- an album of forty takes one slot. The selection
+        comes from ``core.albums.homepage_cards``, which is also what works out what an
+        unpublication would do to the home page, so the two cannot disagree about which card
+        occupies which slot.
+        """
+        from .albums import homepage_cards
+        return homepage_cards(self.HOME_GALLERY_LIMIT)
 
     def home_faqs(self):
         """Questions shown on the home page; every question stays on the FAQ page."""
@@ -986,8 +991,10 @@ class GalleryCategory(models.Model):
         The rule itself lives in ``core.visibility`` and is read from there, so a category can
         never be offered on a rule that disagrees with the one the grid below it uses.
         """
-        from .visibility import feed_photos
-        return cls.objects.filter(pk__in=feed_photos().values("category_id")).distinct()
+        from .visibility import feed_photos, public_albums
+        return cls.objects.filter(
+            models.Q(pk__in=feed_photos().values("category_id"))
+            | models.Q(pk__in=public_albums().values("category_id"))).distinct()
 
 
 def _usage_panel():
@@ -1250,7 +1257,9 @@ class ContentPage(Page):
             home = HomePage.objects.live().first()
             ctx["faqs"] = home.faqs.all() if home else []
         if self.kind == "gallery":
-            ctx.update(self.gallery_context(request.GET.get("category", ""), request.GET.get("page", 1)))
+            ctx.update(self.gallery_context(request.GET.get("category", ""),
+                                            request.GET.get("page", 1),
+                                            request.GET.get("type", "")))
         return ctx
 
     def text_sections(self):
@@ -1262,36 +1271,51 @@ class ContentPage(Page):
     GALLERY_LEADS = 2
     GALLERY_PAGE_SIZE = 24
 
-    @classmethod
-    def gallery_context(cls, category_slug="", page_number=1):
-        """One page of approved field photos, optionally narrowed to one category.
+    #: The media-type filter, in the order it is shown. "All" is the default and carries no
+    #: parameter, so the plain gallery address keeps meaning the whole gallery.
+    GALLERY_TYPES = (("", "All"), ("albums", "Albums"), ("photos", "Photos"))
+    GALLERY_TYPE_KINDS = {"": ("album", "photo"), "albums": ("album",), "photos": ("photo",)}
 
-        Only the requested page is read from the database. On the first page up to two featured
-        photos lead the grid; a single featured photo is paired with the next photo so the leading
-        row is never lopsided, and with no featured photo the grid is uniform.
+    @classmethod
+    def gallery_context(cls, category_slug="", page_number=1, media_type=""):
+        """One page of the gallery: albums and standalone photographs, as cards.
+
+        An album of forty photographs is **one** card, so the page size counts cards and not
+        underlying assets. On the first page up to two featured cards lead the grid; a single
+        featured card is paired with the next one so the leading row is never lopsided.
+
+        The cards are built once, by ``core.albums``, which is also what the home page and the
+        impact calculations read -- the feed cannot disagree with them about what is on the site.
         """
         from django.core.paginator import Paginator
-        from .visibility import feed_photos
-        approved = feed_photos()
+        from . import albums as album_services
+        media_type = media_type if media_type in cls.GALLERY_TYPE_KINDS else ""
         categories = list(GalleryCategory.with_approved_photos())
         active = next((c for c in categories if c.slug == category_slug), None)
-        if active:
-            approved = approved.filter(category=active)
-        approved = approved.select_related("image").prefetch_related("image__renditions")
-        page = Paginator(approved, cls.GALLERY_PAGE_SIZE).get_page(page_number)
-        photos = list(page.object_list)
+        # Paginate the index in the database -- LIMIT 24 -- and build cards for that page only.
+        index = album_services.card_index(category=active,
+                                          kinds=cls.GALLERY_TYPE_KINDS[media_type])
+        page = Paginator(index, cls.GALLERY_PAGE_SIZE).get_page(page_number)
+        shown = album_services.cards_for(page.object_list)
         leads = []
         if page.number == 1:
-            leads = list(approved.filter(featured=True)[:cls.GALLERY_LEADS])
+            leads = [card for card in shown if card.featured][:cls.GALLERY_LEADS]
             if len(leads) == 1:
-                partner = next((g for g in photos if g.pk != leads[0].pk), None)
+                partner = next((c for c in shown if c is not leads[0]), None)
                 leads += [partner] if partner else []
-        lead_ids = {g.pk for g in leads}
-        rest = [g for g in photos if g.pk not in lead_ids]
-        for g in leads:
-            g.is_lead = True
-        return {"photos": leads + rest, "gallery_categories": categories, "active_category": active,
-                "gallery_page": page}
+        lead_ids = {(c.kind, c.pk) for c in leads}
+        rest = [c for c in shown if (c.kind, c.pk) not in lead_ids]
+        for card in leads:
+            card.is_lead = True
+        # What an album link carries so that "back to the gallery" returns to this exact view.
+        back = [f"category={active.slug}"] if active else []
+        back += [f"type={media_type}"] if media_type else []
+        back += [f"page={page.number}"] if page.number > 1 else []
+        return {"cards": leads + rest, "gallery_categories": categories,
+                "active_category": active, "gallery_page": page,
+                "gallery_types": cls.GALLERY_TYPES, "active_type": media_type,
+                "gallery_back": "&".join(back),
+                "albums_enabled": album_services.visibility.albums_enabled()}
 
     def serve(self, request, *args, **kwargs):
         response = super().serve(request, *args, **kwargs)
@@ -1340,7 +1364,10 @@ class GalleryAlbumPage(Page):
     subpage_types = []
     page_description = "A group of field photographs under one title"
 
-    title_en = models.CharField("Title (EN)", max_length=160)
+    # Either one is enough. The client writes a title in whichever language comes to hand, and
+    # being made to produce the other before anything can be saved is the kind of friction that
+    # ends with an English placeholder on the Arabic site.
+    title_en = models.CharField("Title (EN)", max_length=160, blank=True)
     title_ar = models.CharField("Title (AR)", max_length=160, blank=True)
     category = models.ForeignKey("core.GalleryCategory", null=True, blank=True,
                                  on_delete=models.SET_NULL, related_name="albums")
@@ -1356,7 +1383,10 @@ class GalleryAlbumPage(Page):
         help_text="Optional. Albums and photos with a number come first, lowest first; "
                   "the rest follow, newest first.")
 
-    content_panels = Page.content_panels + [
+    # Wagtail's own title field is deliberately not on this form. It is set from the bilingual
+    # pair below, so an editor fills one title (or two) rather than three, and the one Wagtail
+    # keeps for the page tree can never drift from the ones the site shows.
+    content_panels = [
         bi("title"),
         FieldPanel("category"),
         MultipleChooserPanel("items", chooser_field_name="photo",
@@ -1389,6 +1419,66 @@ class GalleryAlbumPage(Page):
     def _is_gallery(parent) -> bool:
         return getattr(parent.specific_deferred, "kind", "") == "gallery"
 
+    # ---------------------------------------------------------- titles and the slug
+    def display_title(self, lang=None):
+        """The title to show, in either language, falling back to the one that exists.
+
+        ``core.i18n.tr`` falls back from Arabic to English and not the other way, which is right
+        for editorial copy that is always written in English first. An album may be written in
+        Arabic only, and an English page showing an empty heading would be worse than showing
+        the Arabic title.
+        """
+        from .i18n import current_lang
+        lang = lang or current_lang()
+        first = self.title_ar if lang == "ar" else self.title_en
+        return (first or self.title_en or self.title_ar or self.title or "").strip()
+
+    def _set_core_field_defaults(self):
+        """Fill Wagtail's title and slug before anything is validated.
+
+        Wagtail needs a ``title`` and a ``slug`` and generates the second from the first, which
+        it does before field validation -- so this has to run there too, and not in ``clean``.
+
+        The slug prefers the **English** title even when the page's title came from the Arabic
+        one, because it is shared by both addresses and an ASCII slug travels better through
+        the places these links get pasted. With no English title Wagtail's own behaviour stands
+        and the slug is the Arabic title, which works and which an editor can replace by hand.
+        """
+        from django.utils.text import slugify
+        if not self.title:
+            self.title = (self.title_en or self.title_ar or "").strip()
+        if not self.slug and (self.title_en or "").strip():  # noqa: E501 (see full_clean below)
+            base = slugify(self.title_en, allow_unicode=False)
+            if base:
+                self.slug = self._get_autogenerated_slug(base)
+        super()._set_core_field_defaults()
+
+    def full_clean(self, exclude=None, *args, **kwargs):
+        """Keep Wagtail's own ``title`` out of field validation.
+
+        It is derived from the bilingual pair and is not on the form, so Django's "this field
+        cannot be blank" would name a box the editor cannot see. ``clean`` below reports the
+        same problem against ``title_en``, in words that say what to do about it. Nothing is
+        lost: the value it would have validated came from fields that were validated already.
+        """
+        self._require_a_title()
+        exclude = list(exclude or [])
+        if "title" not in exclude:
+            exclude.append("title")
+        super().full_clean(exclude=exclude, *args, **kwargs)
+
+    def minimal_clean(self):
+        """Wagtail's shortcut validation, which checks ``title`` directly and so needs the
+        same help: left alone it reports "this field cannot be blank" about a box that is not
+        on the form."""
+        self._require_a_title()
+        super().minimal_clean()
+
+    def _require_a_title(self):
+        if not (self.title_en or "").strip() and not (self.title_ar or "").strip():
+            raise ValidationError({"title_en": (
+                "Give the album a title in English or in Arabic. One is enough.")})
+
     # ---------------------------------------------------------- content
     def cover_photo(self):
         from .albums import cover_photo
@@ -1419,24 +1509,48 @@ class GalleryAlbumPage(Page):
         would leave the one page nobody can fix.
         """
         super().clean()
+        self._require_a_title()
         if not self.live:
             return                      # drafts may be as incomplete as the editor likes
+        from .albums import eligible_items
+        if eligible_items(self):
+            return
         was_live = (type(self).objects.filter(pk=self.pk).values_list("live", flat=True).first()
                     if self.pk else False)
-        if was_live:
+        if was_live and not self._live_items_are_eligible():
+            # Already empty before this save, so this is not what emptied it -- a photograph was
+            # withdrawn somewhere else. The album keeps its address and shows an empty state,
+            # and it has to stay editable or it would be the one page nobody could repair.
             return
-        from .albums import eligible_items
-        if not eligible_items(self):
-            raise ValidationError({"items": (
-                "Add at least one approved photograph before publishing this album. "
-                "A photo counts only when it is approved for publication and not archived.")})
+        raise ValidationError({"items": (
+            "Add at least one approved photograph before publishing this album. A photo counts "
+            "only when it is approved for publication and not archived. An album that is "
+            "already published cannot be emptied by publishing a revision: withdraw the "
+            "photographs, or unpublish the album.")})
+
+    def _live_items_are_eligible(self) -> bool:
+        """Whether the album **as published** still has something to show.
+
+        Read from the table rather than from ``self``, which during a publish holds the revision
+        being published. That difference is the whole point: it separates "a photograph was
+        withdrawn and this album emptied by itself" from "this publication is what empties it".
+        """
+        from .visibility import placeable_photos
+        return GalleryAlbumItem.objects.filter(
+            album_id=self.pk, photo__in=placeable_photos()).exists()
 
     def get_context(self, request, *args, **kwargs):
         from .albums import cover_item, eligible_items
         context = super().get_context(request, *args, **kwargs)
         items = eligible_items(self)
+        # Where "back to the gallery" goes. The filters a visitor arrived with are carried on
+        # the link they followed, so returning puts them where they were rather than at the top
+        # of an unfiltered first page.
+        back = request.GET.get("from", "") if request else ""
         context.update({"page_kind": "album", "album_items": items,
-                        "album_cover": cover_item(self)})
+                        "album_cover": cover_item(self),
+                        "album_back_suffix": (f"?{back}#photos" if back.startswith(
+                            ("category=", "type=", "page=")) else "#photos")})
         if not items:
             # Live, and every photograph in it withdrawn. The address keeps working because it
             # may have been shared, but there is nothing here worth a search result.

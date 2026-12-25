@@ -71,21 +71,28 @@
 </div></section>{% endif %}
 
 {% if page.kind == "gallery" %}<section class="section section--white" id="photos"><div class="container">
-  {% if gallery_categories %}<nav class="gallery-filter" aria-label="{% translate 'Photo categories' %}"><ul>
-    <li><a href="{{ request.path }}#photos"{% if not active_category %} aria-current="true"{% endif %}>{% translate "All photos" %}</a></li>
-    {% for c in gallery_categories %}<li><a href="?category={{ c.slug }}#photos"{% if active_category.pk == c.pk %} aria-current="true"{% endif %}>{{ c|tr:"name" }}</a></li>{% endfor %}
+  {% if albums_enabled %}<nav class="gallery-filter gallery-filter--type" aria-label="{% translate 'Media type' %}"><ul>
+    {% for value, label in gallery_types %}<li><a href="?{% if active_category %}category={{ active_category.slug }}{% if value %}&amp;{% endif %}{% endif %}{% if value %}type={{ value }}{% endif %}#photos"{% if active_type == value %} aria-current="true"{% endif %}>{% if value == "albums" %}{% translate "Albums" %}{% elif value == "photos" %}{% translate "Photos" %}{% else %}{% translate "All" %}{% endif %}</a></li>{% endfor %}
   </ul></nav>{% endif %}
-  {% if photos %}<ul class="gallery-wall" id="gallery">{% for g in photos %}{% image g.image max-1600x1600 format-webp as full %}
-    <li{% if g.is_lead %} class="is-lead"{% endif %}><figure class="shot">
-      <a class="frame" href="{{ full.url }}" data-lightbox data-caption="{{ g|tr:'title' }}{% if g.caption_en %} · {{ g|tr:'caption' }}{% endif %}">
-        {% if g.is_lead %}{% photo g.image "480 720 960 1200" as im %}{% else %}{% photo g.image "320 480 720" "3:4" as im %}{% endif %}<img src="{{ im.src }}" srcset="{{ im.srcset }}" sizes="{% if g.is_lead %}(max-width:640px) 92vw, (max-width:1180px) 46vw, 36rem{% else %}(max-width:640px) 46vw, (max-width:1180px) 31vw, 24rem{% endif %}" alt="{{ g|tr:'alt' }}" width="{{ im.width }}" height="{{ im.height }}"{% if forloop.counter > 2 %} loading="lazy"{% endif %} decoding="async"></a>
-      {% if g.title_en or g.caption_en %}<figcaption>{% if g.title_en %}<b>{{ g|tr:"title" }}</b>{% endif %}{% if g.caption_en %}<span>{{ g|tr:"caption" }}</span>{% endif %}</figcaption>{% endif %}
-    </figure></li>{% endfor %}
-  </ul>
+  {% if gallery_categories %}<nav class="gallery-filter" aria-label="{% translate 'Photo categories' %}"><ul>
+    {% comment %}
+    "All photos" is wrong once the row below it can hold albums: this filter is about
+    categories, and the row above it is the one about photographs.
+    {% endcomment %}
+    <li><a href="?{% if active_type %}type={{ active_type }}{% endif %}#photos"{% if not active_category %} aria-current="true"{% endif %}>{% if albums_enabled %}{% translate "All categories" context "gallery filter" %}{% else %}{% translate "All photos" %}{% endif %}</a></li>
+    {% for c in gallery_categories %}<li><a href="?category={{ c.slug }}{% if active_type %}&amp;type={{ active_type }}{% endif %}#photos"{% if active_category.pk == c.pk %} aria-current="true"{% endif %}>{{ c|tr:"name" }}</a></li>{% endfor %}
+  </ul></nav>{% endif %}
+  {% if cards %}<ul class="gallery-wall" id="gallery">{% for card in cards %}{% if forloop.counter <= 2 %}{% with eager=True %}
+    {% if card.is_album %}{% include "core/includes/album_card.html" with album=card.obj count=card.photo_count lead=card.is_lead gallery_back=gallery_back %}
+    {% else %}{% include "core/includes/photo_card.html" with g=card.obj lead=card.is_lead %}{% endif %}
+  {% endwith %}{% else %}
+    {% if card.is_album %}{% include "core/includes/album_card.html" with album=card.obj count=card.photo_count lead=card.is_lead gallery_back=gallery_back %}
+    {% else %}{% include "core/includes/photo_card.html" with g=card.obj lead=card.is_lead %}{% endif %}
+  {% endif %}{% endfor %}</ul>
   {% if gallery_page.has_other_pages %}<nav class="gallery-pages" aria-label="{% translate 'Gallery pages' %}">
-    {% if gallery_page.has_previous %}<a class="btn btn-outline" rel="prev" href="?{% if active_category %}category={{ active_category.slug }}&amp;{% endif %}page={{ gallery_page.previous_page_number }}#photos">{% translate "Previous page" %}</a>{% endif %}
+    {% if gallery_page.has_previous %}<a class="btn btn-outline" rel="prev" href="?{% if active_category %}category={{ active_category.slug }}&amp;{% endif %}{% if active_type %}type={{ active_type }}&amp;{% endif %}page={{ gallery_page.previous_page_number }}#photos">{% translate "Previous page" %}</a>{% endif %}
     <span class="gallery-pages__at">{% blocktranslate with n=gallery_page.number total=gallery_page.paginator.num_pages %}Page {{ n }} of {{ total }}{% endblocktranslate %}</span>
-    {% if gallery_page.has_next %}<a class="btn btn-outline" rel="next" href="?{% if active_category %}category={{ active_category.slug }}&amp;{% endif %}page={{ gallery_page.next_page_number }}#photos">{% translate "Next page" %}</a>{% endif %}
+    {% if gallery_page.has_next %}<a class="btn btn-outline" rel="next" href="?{% if active_category %}category={{ active_category.slug }}&amp;{% endif %}{% if active_type %}type={{ active_type }}&amp;{% endif %}page={{ gallery_page.next_page_number }}#photos">{% translate "Next page" %}</a>{% endif %}
   </nav>{% endif %}
   {% include "includes/lightbox.html" %}{% endif %}
 </div></section>{% endif %}

@@ -1718,7 +1718,12 @@ class FieldPhotoTests(TestCase):
             self.client.get("/gallery/?page=2")
         photo_selects = [q["sql"] for q in queries if 'FROM "core_fieldphoto"' in q["sql"] and "COUNT" not in q["sql"]]
         self.assertTrue(any("LIMIT 24" in q for q in photo_selects))
-        self.assertFalse([q for q in photo_selects if "LIMIT" not in q and "EXISTS" not in q and "DISTINCT" not in q])
+        # Nothing reads the table unbounded. Since albums share the feed, the page is chosen by
+        # a LIMIT-ed index query and the rows are then fetched by their ids -- bounded by the
+        # page size just as firmly, and the only shape added to the ones already allowed here.
+        self.assertFalse([q for q in photo_selects
+                          if "LIMIT" not in q and "EXISTS" not in q and "DISTINCT" not in q
+                          and " IN (" not in q])
 
     # ------------------------------------------------------------ the legacy gallery is gone
     def test_legacy_model_table_editor_and_command_are_removed(self):

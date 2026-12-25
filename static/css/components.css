@@ -1180,3 +1180,32 @@ html[dir=ltr] p.tech__foot{max-width:none}
 .hours__row--today dt,.hours__row--today dd{color:var(--navy);font-weight:600}
 .hours__note{margin:var(--s-4) 0 0;font-size:var(--fs-small);color:var(--muted)}
 @media (min-width:48rem){.hours__list{grid-template-columns:repeat(2,minmax(0,1fr));column-gap:var(--s-6)}}
+
+/* ---------- gallery albums: a card that goes somewhere, rather than one that enlarges ---------- */
+.frame--album{position:relative;display:block;overflow:hidden}
+/* Every album card is a 3:4 crop, featured or not. A photograph is the thing itself and is
+   shown at its own proportions; a cover only stands for what is inside, so it is cropped --
+   left to a tall portrait source a featured card ran most of a phone screen before anything
+   else could be seen. 3:4 and not something wider because it is the gallery's own proportion:
+   a featured album then stands exactly as tall as the featured photograph beside it, and the
+   leading row reads as one row rather than two things of different sizes. */
+.gallery-wall>li .frame--album{aspect-ratio:3/4}
+.frame--album img{inline-size:100%;block-size:100%;object-fit:cover}
+/* The count sits on the cover: it is what tells an album apart from a photograph at a glance. */
+.album-badge{position:absolute;inset-block-start:var(--s-3);inset-inline-end:var(--s-3);display:inline-flex;
+  align-items:center;gap:.375rem;padding:.3rem .625rem;border-radius:var(--radius-btn);
+  background:rgba(11,26,43,.82);color:var(--white);font-size:var(--fs-micro);font-weight:600;line-height:1;
+  backdrop-filter:blur(2px)}
+.album-badge svg{inline-size:.875rem;block-size:.875rem;fill:currentColor}
+.album-badge b{font-variant-numeric:tabular-nums;direction:ltr}
+.shot--album figcaption span{display:block;color:var(--steel);font-size:var(--fs-micro)}
+.gallery-ed .frame--album{position:relative}
+/* The two filter rows stack on a phone and scroll sideways rather than wrapping into a wall. */
+.gallery-filter--type{margin-block-end:var(--s-3)}
+.gallery-filter--type a{font-weight:600}
+@media (max-width:640px){
+  .gallery-filter ul{flex-wrap:nowrap;overflow-x:auto;scrollbar-width:none;-webkit-overflow-scrolling:touch;
+    padding-block-end:.25rem}
+  .gallery-filter ul::-webkit-scrollbar{display:none}
+  .gallery-filter li{flex:0 0 auto}
+}
