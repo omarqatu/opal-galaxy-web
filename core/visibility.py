@@ -199,6 +199,28 @@ def is_album_public(album) -> bool:
     return bool(eligible_items(album))
 
 
+def _through(relation, condition):
+    """The same condition, asked across a relation: ``approved`` becomes ``photo__approved``.
+
+    Derived rather than written out a second time. Two hand-copied versions of one rule are
+    two rules the day somebody edits one of them, and this one decides what the public can
+    see. The assertion is the price of deriving it: if ``AVAILABLE_FOR_PLACEMENT`` ever grows
+    an OR or a nested Q, this stops rather than silently prefixing something it has not
+    understood.
+    """
+    assert condition.connector == Q.AND and not condition.negated, condition
+    pairs = []
+    for child in condition.children:
+        assert isinstance(child, tuple) and len(child) == 2, child
+        pairs.append((f"{relation}__{child[0]}", child[1]))
+    return Q(*pairs)
+
+
+#: ``AVAILABLE_FOR_PLACEMENT`` as seen from a ``GalleryAlbumItem``, so the one rule can be
+#: asked of the item rows directly instead of a query per photograph.
+AVAILABLE_FOR_PLACEMENT_ON_PHOTO = _through("photo", AVAILABLE_FOR_PLACEMENT)
+
+
 def albums_showing(photo):
     """Every public album that is actually showing **this** photograph. One album named once.
 
@@ -213,6 +235,31 @@ def albums_showing(photo):
     if not is_available_for_placement(photo):
         return GalleryAlbumPage.objects.none()
     return public_albums().filter(items__photo=photo).distinct()
+
+
+def albums_showing_many(photo_pks):
+    """``{photo_pk: [album, ...]}`` for many photographs in one query.
+
+    ``albums_showing`` answers for one, which is a query per photograph when something is
+    listing a page of them. Same rule, same two conditions -- the photograph's own
+    eligibility and the album being public -- asked once.
+    """
+    from .models import GalleryAlbumItem
+    wanted = list(photo_pks)
+    if not wanted:
+        return {}
+    found = {}
+    items = (GalleryAlbumItem.objects
+             .filter(AVAILABLE_FOR_PLACEMENT_ON_PHOTO, photo_id__in=wanted,
+                     album__in=public_albums())
+             .select_related("album")
+             .only("photo_id", "album__id", "album__title_en", "album__title_ar"))
+    for item in items:
+        albums = found.setdefault(item.photo_id, [])
+        # One album named once, however many times it lists the photograph.
+        if not any(album.pk == item.album_id for album in albums):
+            albums.append(item.album)
+    return found
 
 
 def publicly_visible_photos():

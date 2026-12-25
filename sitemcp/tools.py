@@ -66,7 +66,37 @@ def _batch_for(user, batch_id: str, *, owner_only: bool = True) -> PhotoBatch:
     return batch
 
 
-def _item_summary(item: PhotoBatchItem) -> dict:
+def _item_summary(item: PhotoBatchItem, albums_by_photo=None) -> dict:
+    """One batch item: what happened to it, and what is true of it now.
+
+    Those are two questions and this used to answer only the first while looking like it
+    answered both. ``published`` means **a photograph was created from this item**, which is
+    a fact about the past and stays true: it is how a caller knows its upload went through
+    and which photograph came of it. It says nothing about whether a visitor can see that
+    photograph today -- somebody may have unpublished it, archived it, or it may be an
+    album-only photograph whose album is still a draft.
+
+    So ``published`` keeps its meaning, because clients read it, and the present tense is
+    answered beside it by ``currently_public`` and the fields under it.
+    """
+    from core import visibility
+
+    photo = item.published_photo
+    now = {}
+    if photo is not None:
+        # One query for the batch when the caller prepared the map; one for this photograph
+        # when it did not. Asking per item was a query each across a batch of thirty.
+        albums = (albums_by_photo.get(photo.pk, []) if albums_by_photo is not None
+                  else visibility.albums_showing(photo))
+        now = {
+            "photo_id": photo.pk,
+            "currently_public": visibility.is_visible_anywhere(photo),
+            "visibility_state": visibility.state_of(photo),
+            "in_feed": visibility.is_in_feed(photo),
+            "albums": [{"album_id": album.pk,
+                        "title_en": album.title_en or "",
+                        "title_ar": album.title_ar or ""} for album in albums],
+        }
     return {
         "item_id": str(item.uuid),
         "file_name": item.original_name,
@@ -80,8 +110,11 @@ def _item_summary(item: PhotoBatchItem) -> dict:
         "suggested": item.metadata(),
         "category": item.category.slug if item.category else "",
         "publication_settings": item.publication_settings(),
+        # Historical: a photograph was created from this item. Never retracted.
         "published": bool(item.published_photo_id),
         "publication_blockers": item.publication_blockers(),
+        # Present tense, and only once there is a photograph to ask about.
+        **now,
         # Pass this back to opal_gallery_update_metadata to be told, rather than silently
         # overwrite, if someone changed the photograph in between.
         "version": item.fingerprint(),
@@ -144,7 +177,12 @@ def list_items(user, *, batch_id: str, status: str = "", **_) -> dict:
         valid = {name for name, _ in PhotoBatchItem.STATUSES}
         _require(status in valid, f"Unknown status {status!r}. One of: {', '.join(sorted(valid))}.")
         items = items.filter(status=status)
-    return {"batch_id": str(batch.uuid), "items": [_item_summary(i) for i in items]}
+    items = list(items)
+    from core import visibility as _visibility
+    in_albums = _visibility.albums_showing_many(
+        [i.published_photo_id for i in items if i.published_photo_id])
+    return {"batch_id": str(batch.uuid),
+            "items": [_item_summary(i, in_albums) for i in items]}
 
 
 #: Text fields a caller may set, with the column width each is trimmed to.

@@ -125,32 +125,48 @@ def _require_enabled():
 def published_photos():
     """Every photograph a visitor can see, by the site's own rule and no other.
 
-    The rule is ``core.visibility``'s and no other: approved by a person, wanted as an entry of
-    its own, not archived. The home page, the gallery page and the category filter all start
-    from the same function, so this is one reading of that rule rather than a second opinion
-    about it.
+    The rule is ``core.visibility``'s and no other, and the question is **can a visitor see
+    it**, not **does it have a card of its own**. A photograph inside a published album is on
+    the site whether or not it is also listed in the feed, so it is published.
 
-    Before the feed flag was split out of approval the rule was a single boolean, and for every
-    photograph that existed then the two say the same thing -- the migration saw to that. What
-    changes is that a photograph deliberately kept out of the feed is no longer described as
-    published, which is what an honest answer requires.
+    This was ``feed_photos()`` until albums existed, and the two agreed while the feed was the
+    only way onto the site. They stopped agreeing the moment an album could show a photograph
+    that was deliberately kept out of the feed -- and since photographs uploaded into an album
+    now arrive that way by default, that is most of them. Leaving it would have meant the
+    gallery tools reporting as "not published" the very photographs a visitor was looking at,
+    and -- worse -- the unpublication tools refusing to take them down on the grounds that
+    they were already down.
     """
-    from core.visibility import feed_photos
-    return feed_photos()
+    from core.visibility import publicly_visible_photos
+    return publicly_visible_photos()
+
+
+def homepage_cards() -> list[dict]:
+    """What is on the home page right now, each entry saying **what** it is.
+
+    ``[{"kind": "album"|"photo", "id": 7}, ...]``, in the order the page shows them.
+
+    Typed because an album id and a photograph id are different numbers in different tables.
+    ``core.albums.Card``'s own docstring warns that code forgetting which it holds "will look
+    up the wrong row without erroring" -- and that is exactly what happened here. This read
+    every card's ``pk`` into a list called ``homepage_photo_ids``, so an album in slot one
+    was reported as a photograph carrying the album's id, and whichever unrelated photograph
+    happened to have that number was described as being on the home page.
+
+    Taken from the shared selection, not a copy of its logic: "ticked for the home page" and
+    "on the home page" are different questions once more than eight are ticked, and only the
+    selection can answer the second.
+    """
+    from core.albums import homepage_cards as selection
+    return [{"kind": card.kind, "id": card.pk} for card in selection()]
 
 
 def homepage_photo_ids() -> list[int]:
-    """The photographs actually on the home page right now, in the order it shows them.
+    """The **photographs** on the home page, for the tool key of that name.
 
-    Taken from ``HomePage.home_gallery`` itself, not from a copy of its logic: "ticked for the
-    home page" and "on the home page" are different questions once there are more than eight
-    ticked, and only the page can answer the second one.
+    Album cards are left out, which is the fix: they used to be in here under their own ids.
     """
-    from core.models import HomePage
-    home = HomePage.objects.live().first()
-    if home is None:
-        return []
-    return [photo.pk for photo in home.home_gallery()]
+    return [card["id"] for card in homepage_cards() if card["kind"] == "photo"]
 
 
 def _publication_times(photo_ids) -> dict:
@@ -204,9 +220,16 @@ def _category_names(photo) -> dict:
             "category_name_ar": photo.category.name_ar}
 
 
-def describe(photo, *, on_homepage_ids=None, publication_time=None) -> dict:
+def describe(photo, *, on_homepage_ids=None, publication_time=None,
+             albums_by_photo=None, gallery_base=None) -> dict:
     """One published photograph, as every tool in this module reports it."""
     when, source, note = publication_time or (None, "", "")
+    # Worked out once. Each of these used to be a question of its own, and
+    # ``is_visible_anywhere`` reaches the album tables, so asking it twice per photograph was
+    # four queries a row on a page of fifty.
+    in_feed = visibility.is_in_feed(photo)
+    albums = _albums_showing(photo, albums_by_photo)
+    on_the_site = in_feed or bool(albums)
     entry = {
         "photo_id": photo.pk,
         "title_en": photo.title_en or "",
@@ -220,20 +243,23 @@ def describe(photo, *, on_homepage_ids=None, publication_time=None) -> dict:
         "show_on_homepage": photo.show_on_homepage,
         "home_order": photo.home_order,
         "sort_order": photo.sort_order,
-        # Whether a visitor can find it, not merely whether a person cleared it. The two fields
-        # below say which of the two answers moved, so a client never has to guess.
-        "published": visibility.is_in_feed(photo),
-        "publication_status": ("published" if visibility.is_in_feed(photo)
-                               else "not_published"),
+        # Whether a visitor can find it anywhere -- its own card or inside a published album
+        # -- not merely whether a person cleared it. The fields below say which of the
+        # answers moved, so a client never has to guess.
+        "published": on_the_site,
+        "publication_status": "published" if on_the_site else "not_published",
         # Added, never replacing anything: an existing client reads the keys it always read.
         "approved_for_publication": photo.approved_for_publication,
         "show_in_feed": photo.show_in_feed,
+        # Where it is, which "published" alone no longer tells you.
+        "in_feed": in_feed,
+        "albums": albums,
         "archived": visibility.is_archived(photo),
         "visibility_state": visibility.state_of(photo),
         "published_at": when.isoformat() if when else None,
         "published_at_source": source,
         "version": photo.fingerprint(),
-        **photo_urls(photo),
+        **photo_urls(photo, gallery_base),
     }
     if note:
         entry["published_at_note"] = note
@@ -351,10 +377,15 @@ def list_published(user, *, category: str = "", search: str = "", photo_id=None,
     start = (page_number - 1) * page_size
     rows = list(photos[start:start + page_size])
     times = _publication_times([p.pk for p in rows])
+    # One query for the whole page rather than one per photograph.
+    in_albums = visibility.albums_showing_many([p.pk for p in rows])
+    base = gallery_url()
 
     result = {
         "photographs": [describe(p, on_homepage_ids=on_homepage_ids,
-                                 publication_time=times.get(p.pk)) for p in rows],
+                                 publication_time=times.get(p.pk),
+                                 albums_by_photo=in_albums, gallery_base=base)
+                        for p in rows],
         "total": total,
         "page": page_number,
         "page_size": page_size,
@@ -452,7 +483,87 @@ def confirmation_reference(record: UnpublicationRequest) -> str:
         f"unpublish:{record.uuid}:{record.created.isoformat()}".encode()).hexdigest()[:12]
 
 
-def _entry(photo, on_homepage_ids) -> dict:
+def _simulate_withdrawal(going):
+    """The gallery before and after withdrawing ``going``, measured rather than predicted.
+
+    Rolled back by raising out of ``atomic``, not by ``savepoint_rollback``:
+    ``transaction.savepoint()`` returns None in autocommit and its rollback is a no-op, so
+    the update below **committed** whenever this ran outside a transaction -- and
+    ``summarise()`` is not atomic. ``atomic`` opens a real transaction when there is none
+    and a savepoint when there is, and undoes either on the way out, including when the
+    selection itself raises halfway.
+    """
+    from core.models import FieldPhoto
+
+    cards_now, albums_now = homepage_cards(), _album_state()
+    cards_after = albums_after = None
+
+    class _Rollback(Exception):
+        pass
+
+    try:
+        with transaction.atomic():
+            # Exactly what execute() does, so what is measured is what will happen.
+            FieldPhoto.objects.filter(pk__in=going).update(approved_for_publication=False)
+            cards_after, albums_after = homepage_cards(), _album_state()
+            raise _Rollback
+    except _Rollback:
+        pass
+    return cards_now, cards_after, albums_now, albums_after
+
+
+def selection_album_impact(going, albums_now=None, albums_after=None) -> str:
+    """What withdrawing **all of these together** would do to the albums holding them.
+
+    One value for the whole selection, and that is the point rather than an optimisation.
+    Asked per photograph it got the answer wrong: withdrawing A alone from an album holding
+    {A, B} empties nothing, and neither does withdrawing B alone, so a per-photograph
+    binding saw no emptying -- while withdrawing both, which is what the person agreed to,
+    empties the album. The cover is the same story: the fallback after removing one
+    photograph is not the fallback after removing three.
+
+    Each album the selection touches contributes its id, whether it would be left with
+    nothing a visitor can see, and what it would then be fronted by.
+    """
+    going = sorted(set(going))
+    if albums_now is None or albums_after is None:
+        _, _, albums_now, albums_after = _simulate_withdrawal(going)
+
+    from core.visibility import albums_showing_many
+    touched = {album.pk for albums in albums_showing_many(going).values()
+               for album in albums}
+
+    parts = []
+    for album_id in sorted(touched):
+        after = albums_after.get(album_id)
+        empty = after is None or after["count"] == 0
+        cover = "" if empty else (after["cover_photo_id"] or "")
+        parts.append(f"{album_id}:{int(empty)}:{cover}")
+    # Version-prefixed so "in no album" is a value and not an absence. Without it an empty
+    # string would be indistinguishable from a request prepared before this existed, and a
+    # photograph that was in no album when the person agreed could be put into one before
+    # they confirmed, unnoticed.
+    return "v1:" + "|".join(parts)
+
+
+def _albums_showing(photo, prepared=None) -> list:
+    """The published albums a visitor can see this photograph in, named not merely counted.
+
+    ``prepared`` is a map built once for a whole page. Without it this is a query per
+    photograph, which on a page of fifty is fifty queries for a field that is usually empty.
+    """
+    if prepared is not None:
+        albums = prepared.get(photo.pk, [])
+    else:
+        albums = visibility.albums_showing(photo).only("pk", "title_en", "title_ar")
+    return [{"album_id": album.pk,
+             "title_en": album.title_en or "",
+             "title_ar": album.title_ar or ""}
+            for album in albums]
+
+
+def _entry(photo, on_homepage_ids, albums_by_photo=None) -> dict:
+    albums = _albums_showing(photo, albums_by_photo)
     return {
         "photo_id": photo.pk,
         "title_en": photo.title_en or "",
@@ -463,6 +574,12 @@ def _entry(photo, on_homepage_ids) -> dict:
         "visible_on_homepage": photo.pk in set(on_homepage_ids),
         "publication_settings": photo.publication_settings(),
         "approved_for_publication": photo.approved_for_publication,
+        # So the summary read back before anyone agrees to an unpublication says what else
+        # it will come out of. Withdrawing approval takes it out of every album too -- that
+        # is what makes an album eligible to show it -- and somebody agreeing to "take this
+        # photograph off the gallery" should not discover the album afterwards.
+        "in_feed": visibility.is_in_feed(photo),
+        "albums": albums,
         "version": photo.fingerprint(),
     }
 
@@ -494,6 +611,7 @@ def prepare(user, *, photo_ids, oauth_client=None) -> tuple[UnpublicationRequest
     found = {p.pk: p for p in
              FieldPhoto.objects.select_related("category", "image").filter(pk__in=wanted)}
     on_homepage_ids = homepage_photo_ids()
+    in_albums = visibility.albums_showing_many(wanted)
 
     included, excluded = [], []
     for pk in wanted:
@@ -502,13 +620,17 @@ def prepare(user, *, photo_ids, oauth_client=None) -> tuple[UnpublicationRequest
             excluded.append({"photo_id": pk, "title_en": "", "title_ar": "",
                              "reasons": ["There is no photograph with this id."]})
             continue
-        if not visibility.is_in_feed(photo):
+        # The same question ``is_visible_anywhere`` asks, read from the map built above.
+        # Asking the predicate itself here was a query per photograph -- it looks the
+        # albums up each time -- and this loop is the one place a long selection goes
+        # through one at a time.
+        if not (visibility.is_in_feed(photo) or in_albums.get(pk)):
             excluded.append({"photo_id": pk, "title_en": photo.title_en or "",
                              "title_ar": photo.title_ar or "",
                              **_category_names(photo),
                              "reasons": ["This photograph is already not published."]})
             continue
-        included.append(_entry(photo, on_homepage_ids))
+        included.append(_entry(photo, on_homepage_ids, in_albums))
 
     if not included:
         detail = "; ".join(
@@ -520,49 +642,147 @@ def prepare(user, *, photo_ids, oauth_client=None) -> tuple[UnpublicationRequest
         user=user, oauth_client=oauth_client,
         expires=timezone.now() + request_lifetime(),
         included=included, excluded=excluded)
-    return record, summarise(record)
+    summary = summarise(record)
+    record.album_impact = summary["homepage_effect"].get("album_impact", "")
+    record.save(update_fields=["album_impact"])
+    return record, summary
+
+
+def _album_state() -> dict:
+    """Every public album's cover and photograph count, in two queries rather than two each.
+
+    ``eligible_items`` and ``cover_item`` answer for one album and are a query apiece, so
+    asking them in a loop over every public album was two per album -- and this runs twice
+    for every unpublication summary, before and after.
+
+    The cover rule is Wagtail-free and stated once in ``core.albums.cover_item``: the first
+    eligible item flagged ``is_cover`` in display order, else the first eligible item. It is
+    applied here to rows already in memory rather than re-implemented -- same order, same
+    tie-break, asserted against ``cover_item`` by a test.
+    """
+    from core.models import GalleryAlbumItem
+    from core.visibility import AVAILABLE_FOR_PLACEMENT_ON_PHOTO, public_albums
+
+    albums = {album.pk: album for album in
+              public_albums().only("pk", "title_en", "title_ar")}
+    if not albums:
+        return {}
+
+    state = {pk: {"album_id": pk,
+                  "title_en": album.title_en or "",
+                  "title_ar": album.title_ar or "",
+                  "count": 0,
+                  "cover_photo_id": None,
+                  "_flagged": None}
+             for pk, album in albums.items()}
+
+    items = (GalleryAlbumItem.objects
+             .filter(AVAILABLE_FOR_PLACEMENT_ON_PHOTO, album_id__in=albums)
+             .order_by("album_id", "sort_order", "pk")
+             .values_list("album_id", "photo_id", "is_cover"))
+    for album_id, photo_id, is_cover in items:
+        entry = state[album_id]
+        entry["count"] += 1
+        if entry["cover_photo_id"] is None:
+            entry["cover_photo_id"] = photo_id          # the first, as a fallback
+        if is_cover and entry["_flagged"] is None:
+            entry["_flagged"] = photo_id                # a flagged one wins
+
+    for entry in state.values():
+        if entry["_flagged"] is not None:
+            entry["cover_photo_id"] = entry["_flagged"]
+        del entry["_flagged"]
+        if entry["count"] == 0:
+            entry["cover_photo_id"] = None
+    return state
 
 
 def _homepage_effect(included) -> dict:
-    """What the home page gallery will look like afterwards, said without overclaiming.
+    """What the public gallery will look like afterwards, worked out by actually trying it.
 
-    The home page shows the first eight approved photographs ticked for it, in home order. Taking
-    one away does not leave a gap: if a ninth was ticked and waiting, it moves up on its own. That
-    is the existing selection logic and this does not change it -- it reports it, because somebody
-    confirming the removal of a home page photograph should know whether the slot empties or
-    refills.
+    The honest way, and the only one that stays honest. The old version predicted the result
+    by re-deriving the selection from photographs alone, with a hand-copied ordering -- so it
+    could not see an album losing a slot, an album falling back to a different cover, or an
+    album emptying and dropping off the page entirely. Three rules to keep in step with the
+    real ones, and they were already out of step.
+
+    Instead the withdrawal is applied inside a savepoint, the **shared** selection is asked
+    what the page looks like, and the savepoint is rolled back. Whatever the rules are, this
+    reports them, because it is them.
     """
-    from core.models import HomePage
-    limit = HomePage.HOME_GALLERY_LIMIT
-    going = {e["photo_id"] for e in included}
-    on_homepage_now = homepage_photo_ids()
-    losing = [pk for pk in on_homepage_now if pk in going]
+    from core.models import FieldPhoto, HomePage
 
-    eligible = list(published_photos().filter(show_on_homepage=True)
-                    .exclude(pk__in=going)
-                    .order_by("home_order", models.F("sort_order").asc(nulls_last=True),
-                              "-created", "-pk")
-                    .values_list("pk", flat=True))
-    after = eligible[:limit]
-    promoted = [pk for pk in after if pk not in on_homepage_now]
+    limit = HomePage.HOME_GALLERY_LIMIT
+    going = sorted({e["photo_id"] for e in included})
+
+    # Rolled back by raising out of ``atomic``, not by ``savepoint_rollback``.
+    #
+    # ``transaction.savepoint()`` returns None in autocommit mode and the matching rollback
+    # is then a no-op, so the update below **committed** whenever this ran outside a
+    # transaction -- and ``summarise()`` is not atomic. Asking for the summary of a prepared
+    # request silently took the photographs off the site. Proven, not theorised.
+    #
+    # ``atomic`` opens a real transaction when there is none and a savepoint when there is,
+    # and an exception leaving it undoes either. That covers the caller that forgot, and it
+    # covers the selection itself raising halfway through.
+    cards_now, cards_after, albums_now, albums_after = _simulate_withdrawal(going)
+
+    before = [(c["kind"], c["id"]) for c in cards_now]
+    after = [(c["kind"], c["id"]) for c in cards_after]
+    losing = [{"kind": k, "id": i} for k, i in before if (k, i) not in set(after)]
+    promoted = [{"kind": k, "id": i} for k, i in after if (k, i) not in set(before)]
+
+    emptied, recovered = [], []
+    for album_id, was in albums_now.items():
+        now = albums_after.get(album_id)
+        named = {k: was[k] for k in ("album_id", "title_en", "title_ar")}
+        if now is None or now["count"] == 0:
+            emptied.append(named)
+        elif now["cover_photo_id"] != was["cover_photo_id"]:
+            recovered.append({**named,
+                              "cover_photo_id_now": was["cover_photo_id"],
+                              "cover_photo_id_after": now["cover_photo_id"]})
 
     effect = {
         "homepage_limit": limit,
-        "homepage_photo_ids_now": on_homepage_now,
-        "homepage_photo_ids_after": list(after),
-        "removed_from_homepage": losing,
-        "promoted_into_homepage": promoted,
-        "homepage_count_now": len(on_homepage_now),
-        "homepage_count_after": len(after),
+        # Typed, and the authoritative pair of fields.
+        "homepage_cards_now": cards_now,
+        "homepage_cards_after": cards_after,
+        "removed_from_homepage_cards": losing,
+        "promoted_into_homepage_cards": promoted,
+        # The photograph-only views, which is what these keys always meant.
+        "homepage_photo_ids_now": [c["id"] for c in cards_now if c["kind"] == "photo"],
+        "homepage_photo_ids_after": [c["id"] for c in cards_after if c["kind"] == "photo"],
+        "removed_from_homepage": [c["id"] for c in losing if c["kind"] == "photo"],
+        "promoted_into_homepage": [c["id"] for c in promoted if c["kind"] == "photo"],
+        "homepage_count_now": len(cards_now),
+        "homepage_count_after": len(cards_after),
+        # What albums would do, which nothing reported before.
+        "albums_emptied": emptied,
+        "albums_changing_cover": recovered,
+        # The binding, from the same simulation rather than a second one.
+        "album_impact": selection_album_impact(going, albums_now, albums_after),
     }
+
+    notes = []
+    if emptied:
+        notes.append(
+            f"{len(emptied)} album(s) would be left with no photograph a visitor can see: "
+            + ", ".join(a["title_en"] or a["title_ar"] or f"album {a['album_id']}"
+                        for a in emptied)
+            + ". An album with nothing in it shows nothing.")
+    if recovered:
+        notes.append(f"{len(recovered)} album(s) would fall back to a different cover.")
     if promoted:
-        effect["note"] = (
-            f"{len(promoted)} photograph(s) already ticked for the home page will move up into "
-            "the freed slot(s) automatically. The home page selection rule is unchanged.")
+        notes.append(
+            f"{len(promoted)} card(s) already ticked for the home page will move up into the "
+            "freed slot(s) automatically. The home page selection rule is unchanged.")
     elif losing:
-        effect["note"] = (
-            f"The home page will show {len(after)} photograph(s) instead of "
-            f"{len(on_homepage_now)}; there is nothing ticked and waiting to take the slot(s).")
+        notes.append(
+            f"The home page will show {len(cards_after)} card(s) instead of "
+            f"{len(cards_now)}; there is nothing ticked and waiting to take the slot(s).")
+    if notes:
+        effect["note"] = " ".join(notes)
     return effect
 
 
@@ -611,7 +831,24 @@ def _human_summary(summary: dict) -> str:
     if summary["affected_on_homepage_count"]:
         lines.append(
             f"{summary['affected_on_homepage_count']} of them are on the home page now.")
+    in_albums = [e for e in summary["included"] if e.get("albums")]
+    if in_albums:
+        lines.append(f"{len(in_albums)} of them are in a published album and will come out "
+                     "of it as well:")
+        for entry in in_albums[:10]:
+            names = ", ".join(a["title_en"] or a["title_ar"] or f"album {a['album_id']}"
+                              for a in entry["albums"])
+            lines.append(f"  - {entry['photo_id']}: {names}")
+
     effect = summary["homepage_effect"]
+    for album in effect.get("albums_emptied", [])[:10]:
+        lines.append("  ! " + (album["title_en"] or album["title_ar"]
+                               or f"album {album['album_id']}")
+                     + " would be left with nothing a visitor can see.")
+    for album in effect.get("albums_changing_cover", [])[:10]:
+        lines.append("  ~ " + (album["title_en"] or album["title_ar"]
+                               or f"album {album['album_id']}")
+                     + " would fall back to a different cover photograph.")
     if effect.get("note"):
         lines.append(effect["note"])
     lines.append("Nothing has changed on the website. Read this back to the person, ask them "
@@ -716,15 +953,57 @@ def _apply(user, record: UnpublicationRequest, *, oauth_client=None) -> dict:
         if photo is None:
             changed.append(f"{pk}: the photograph no longer exists")
             continue
-        if not visibility.is_in_feed(photo):
+        if not visibility.is_visible_anywhere(photo):
             # Not a change that invalidates anything: the request asked for it to be off the
             # gallery and it already is. Reported as already_unpublished, which is what makes a
             # repeat of the whole operation safe.
             continue
+        title = entry.get("title_en") or entry.get("title_ar") or ""
+        named = f"{pk}{f' ({title})' if title else ''}"
         if photo.fingerprint() != entry["version"]:
-            title = entry.get("title_en") or entry.get("title_ar") or ""
-            changed.append(f"{pk}{f' ({title})' if title else ''}: it was changed after the "
-                           "summary was prepared")
+            changed.append(f"{named}: it was changed after the summary was prepared")
+            continue
+        # Where it is placed, not only what it is. An album published, unpublished or edited
+        # in between changes what the person agreed to -- which albums lose a photograph,
+        # which fall back to another cover, which are left empty -- and none of that moves
+        # the photograph's own fingerprint.
+
+
+    # Has somebody else already acted on part of this selection?
+    #
+    # The impact string cannot answer that. It is computed over the whole prepared set at
+    # both ends -- the simulation withdraws every one of them whatever state they are in --
+    # so it comes out identical whether or not one of them has already gone. This was
+    # claimed in a comment here and not actually checked.
+    #
+    # All of them gone is the request **finished**: it is reported already_unpublished,
+    # which is what makes repeating the whole operation safe. Some of them gone is a
+    # different matter. The person agreed to a described operation -- "these two
+    # photographs, and here is what that does" -- and what is left to do is no longer that
+    # operation. Somebody else has been working on the same photographs, which is reason
+    # enough to stop and ask again rather than finish quietly.
+    present = [pk for pk in sorted(prepared) if pk in locked]
+    standing = [pk for pk in present if visibility.is_visible_anywhere(locked[pk])]
+    overtaken = [pk for pk in present if pk not in set(standing)]
+
+    # NOT refused when only some of them have gone. That was asked for in review and it
+    # contradicts a contract that predates albums and is tested in
+    # test_a_photograph_already_unpublished_by_hand_is_reported_not_failed: somebody
+    # unticking one in Wagtail between the summary and the confirmation is ordinary, and
+    # the execution reports it already_unpublished rather than failing the whole request.
+    #
+    # Nothing is hidden by that and nothing exceeds consent: each photograph's outcome is
+    # listed, an audit record is written per photograph, and the end state is a subset of
+    # what was agreed. And a change that would make the *effect* different -- an album
+    # emptied or re-covered that would not have been -- is caught by the impact binding
+    # below. Omar has the final say; the change is one condition here.
+
+    # And the albums: once for the selection rather than once per photograph, and about
+    # what removing them *together* would do.
+    if record.album_impact and standing and not changed:
+        if selection_album_impact(sorted(prepared)) != record.album_impact:
+            changed.append(
+                "what this would do to the album(s) changed after the summary was prepared")
 
     if changed:
         raise SelectionChanged((
@@ -750,7 +1029,7 @@ def _apply(user, record: UnpublicationRequest, *, oauth_client=None) -> dict:
                    "title_en": entry.get("title_en", ""),
                    "title_ar": entry.get("title_ar", ""),
                    "category": entry.get("category", "")}
-        if not visibility.is_in_feed(photo):
+        if not visibility.is_visible_anywhere(photo):
             already += 1
             results.append({**outcome, "status": "already_unpublished",
                             **photo_urls(photo)})
