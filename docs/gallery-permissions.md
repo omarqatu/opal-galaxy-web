@@ -9,10 +9,17 @@ Two groups, created and maintained by one command. The list lives in `core/permi
 | Add an album under the gallery | yes | yes |
 | Change an album | yes | yes |
 | **Publish or unpublish an album** | **no** | yes |
-| Upload and edit photographs | yes | yes |
+| Delete an album | no | yes |
+| Upload a photograph and write its text | yes | yes |
+| **Approve a photograph** (`core.approve_fieldphoto`) | **no** | yes |
+| **Change a photograph that is already published** | **no** | yes |
 | **Delete a photograph** | **no** | **no** |
-| **Delete the gallery page** | **no** | **no** |
+| **Edit or publish the gallery page itself** | **no** | **no** |
 | Anything outside the gallery | no | no |
+
+Deleting an album is a publisher's to do: Wagtail derives it from publish rights, and an album
+is a placement, so removing one deletes no photograph. Nobody gets delete on the **gallery
+page**, which is the parent of every album.
 
 ## Running it
 
@@ -39,6 +46,45 @@ extra box in Wagtail's Groups screen **narrows that group back**: a group named 
 defined here, not merely topped up. That is the point — a role that quietly grows is a role
 nobody signed off on. Groups it does not name are never touched.
 
+## Two things the rows alone do not buy
+
+Granting a permission is not the same as granting an authority, and twice here they came
+apart. Both gaps are closed in code, not in the list.
+
+### A published photograph is frozen to an editor
+
+`change_fieldphoto` sounds like "may edit the metadata". In this model it was closer to "may
+publish". Only `approved_for_publication` and `show_in_feed` carry
+`permission="core.approve_fieldphoto"` on their panels; the alt text a visitor's screen reader
+reads, the caption, and `featured` / `show_on_homepage` / `home_order` / `sort_order` — which
+decide **where on the site a photograph turns up** — did not. An editor could therefore put a
+live photograph on the home page, or rewrite the words under it, with nobody approving. The
+listing's bulk actions were the same gap twenty photographs at a time.
+
+`core/photo_guard.py` closes it: a photograph that is **publicly visible** (approved and not
+archived — the same predicate the albums use for eligibility and `core.replacement` uses to
+freeze the file) may have its text and placement changed only by an account holding
+`core.approve_fieldphoto`. A photograph that is not public is freely editable, because
+preparing one is exactly the editor's job and nothing they do reaches a visitor.
+
+Enforced in both write paths: `FieldPhoto.base_form_class` for the edit form, and `check_perm`
+on the placement bulk actions. The form asks the **saved row**, not `self.instance`, which the
+form has already written the new values onto — otherwise withdrawing approval and rewriting
+the text in one save would be checked against the new state and allowed.
+
+### Neither role may touch the gallery page itself
+
+Wagtail page permissions cover the page they are attached to, not only its descendants. The
+rows hang off the gallery page because that is how a permission reaches albums that do not
+exist yet — and the same rows let both roles edit the gallery page, and a publisher publish or
+delete it. Wagtail has no "descendants only" permission, so
+`core.wagtail_hooks.gallery_roles_stay_in_the_gallery` draws the line on the way in, over
+`before_edit_page`, `before_publish_page`, `before_unpublish_page` and `before_delete_page`,
+so it holds for a POST and not only for the screen.
+
+It applies only to an account whose **entire** page authority comes from a gallery group.
+Somebody who is also in Moderators has rights from somewhere else and keeps them.
+
 ## Why these rows and not others
 
 **Publishing is the whole distinction.** An editor builds albums; nothing they do reaches a
@@ -60,12 +106,27 @@ Field gallery collection alone, so product and brand images stay out of reach.
 
 **Page rights hang off the gallery page.** Wagtail inherits page permissions down the tree, so
 a row on the gallery page covers every album under it, including albums that do not exist yet.
+It also covers the gallery page itself, which is why the hook above exists.
+
+**Publishers get `core.approve_fieldphoto`.** This is not decoration and must not be dropped
+from the list. The Site MCP tools are permission-based, not group-based:
+`sitemcp.views.can_approve` is exactly this permission, so a publisher without it can sign in,
+prepare a batch, and then be refused at `opal_gallery_publish`. And because this command
+**narrows**, granting it by hand afterwards would be taken away again on the next run — which
+is the failure mode `test_rerunning_the_command_does_not_strip_approval_from_publishers`
+exists to catch. Editors do not get it; they hold `add_fieldphoto`, so `can_upload` is true
+and the MCP upload tools work for them.
 
 ## Tests
 
 `core/test_album_admin.py`. The `PermissionCommandTests` check which rows the command writes;
 `RoleBehaviourTests` log in as a member of each group and check what those rows buy, because a
 permission list that looks right and behaves differently is the failure worth catching.
+
+`MCPCompatibilityTests` checks the roles against `can_upload` and `can_approve` directly,
+rather than against the list of codenames, so the MCP contract is pinned to the predicate the
+tools actually call. `PageAuthorityTests` checks the gallery page, and includes an account
+with authority from a second group to show the hook has not taken that away.
 
 One of those deserves a note. `test_an_editor_posting_publish_anyway_does_not_publish` posts
 the publish button an editor cannot see. It posts a **complete and valid** album, and

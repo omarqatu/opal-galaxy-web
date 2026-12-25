@@ -1917,7 +1917,16 @@ class FieldPhotoTests(TestCase):
         FieldPhoto.objects.update(approved_for_publication=True)
         self.bulk("withdraw", ids)
         self.assertEqual(FieldPhoto.objects.filter(approved_for_publication=True).count(), 8)
-        _, response = self.bulk("home_on", ids)                                      # ordinary edits are allowed
+        # Placement is not an ordinary edit once a photograph is published. Everything above
+        # has just been approved, so home_on is refused for an account that cannot approve --
+        # see core/photo_guard.py. It used to be allowed, which let anyone holding
+        # change_fieldphoto put a live photograph on the home page with nobody approving.
+        _, response = self.bulk("home_on", ids)
+        self.assertEqual(FieldPhoto.objects.filter(show_on_homepage=True).count(), 0)
+
+        # On an unpublished photograph the same account may still do it.
+        FieldPhoto.objects.update(approved_for_publication=False)
+        _, response = self.bulk("home_on", ids)
         self.assertEqual(FieldPhoto.objects.filter(show_on_homepage=True).count(), 3)
 
     def test_bulk_actions_are_closed_to_users_without_edit_permission(self):

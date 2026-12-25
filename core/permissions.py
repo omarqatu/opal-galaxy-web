@@ -6,7 +6,12 @@ Two roles, described once here so the management command and its tests read the 
 album pages under the gallery, and may upload and edit photographs. They may not publish:
 nothing they do reaches a visitor until somebody else says so.
 
-**Gallery publisher** is an editor who may also publish and unpublish album pages.
+**Gallery publisher** is an editor who may also publish: album pages, and -- through
+``core.approve_fieldphoto`` -- photographs themselves. That permission is not decoration. It
+is what the Site MCP tools check (``sitemcp.views.can_approve``), so a publisher without it
+can sign in, prepare a batch and then be refused at ``opal_gallery_publish``; it is what the
+panels on ``approved_for_publication`` and ``show_in_feed`` require; and it is what
+``core.photo_guard`` asks before letting anyone change a live photograph.
 
 Neither role is given anything outside the gallery. In particular neither may edit the gallery
 page itself, because that page is the parent whose other children -- and whose own content --
@@ -46,7 +51,8 @@ ROLES = (
             ("core", "view_gallerycategory"),
             ("wagtailadmin", "access_admin"),
         ),
-        description="Builds albums and prepares photographs. Cannot publish.",
+        description=("Builds albums and prepares photographs. Cannot publish, and cannot "
+                     "change a photograph that is already published."),
     ),
     Role(
         name=PUBLISHER,
@@ -55,10 +61,14 @@ ROLES = (
         model_permissions=(
             ("core", "add_fieldphoto"), ("core", "change_fieldphoto"),
             ("core", "view_fieldphoto"),
+            # Approval. Without it this role cannot approve a photograph in Wagtail and the
+            # MCP publish and unpublish tools refuse it, because sitemcp.views.can_approve is
+            # exactly this permission. A publisher who cannot publish is not a publisher.
+            ("core", "approve_fieldphoto"),
             ("core", "view_gallerycategory"),
             ("wagtailadmin", "access_admin"),
         ),
-        description="An editor who may also publish and unpublish albums.",
+        description="An editor who may also publish albums and approve photographs.",
     ),
 )
 
@@ -73,3 +83,15 @@ def role(name):
         if each.name == name:
             return each
     raise KeyError(name)
+
+
+#: Model permissions that must never be in the editor's list. Written down because the damage
+#: is silent: ``approve_fieldphoto`` would let an editor publish a photograph from the Wagtail
+#: panel and from the MCP tools in one go, and nothing about the admin would look different.
+NEVER_FOR_EDITORS = ("approve_fieldphoto", "delete_fieldphoto", "delete_image")
+
+#: Page types the gallery roles may edit. Their page permissions are attached to the gallery
+#: page because Wagtail inherits them downwards, and a row on a page covers that page too --
+#: so without this the roles could edit, and a publisher could publish, the gallery page
+#: itself. ``core.wagtail_hooks.gallery_roles_stay_in_the_gallery`` enforces it.
+EDITABLE_PAGE_TYPES = ("core.GalleryAlbumPage",)

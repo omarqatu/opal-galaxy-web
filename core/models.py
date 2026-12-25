@@ -1724,6 +1724,15 @@ class DuplicateAttempt(models.Model):
 FIELD_GALLERY_COLLECTION = "Field gallery"
 
 
+#: FieldPhoto's admin form refuses a change to a published photograph's text or placement from
+#: an account that cannot approve one. ``base_form_class`` is Wagtail's own extension point, so
+#: no view is overridden; the bulk actions are covered separately in wagtail_hooks. Assigned
+#: here rather than in the class body because photo_guard imports this module's siblings.
+from .photo_guard import GuardedFieldPhotoForm  # noqa: E402  (after FieldPhoto is defined)
+
+FieldPhoto.base_form_class = GuardedFieldPhotoForm
+
+
 def field_gallery_collection(create=False):
     """The image collection that holds field photographs, kept apart from product and brand images."""
     from wagtail.models import Collection

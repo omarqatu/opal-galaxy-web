@@ -80,3 +80,67 @@
     margin-block-start: 0;
   }
 }
+
+/* ---------------------------------------------------------------- the chooser on a phone
+ *
+ * Five columns in 390px is not a narrow table, it is an unusable one: the titles wrapped a
+ * character or two to a line ("Tw / in / Inv / ert / er") and the state was cut off past the
+ * right edge. Below the breakpoint each row becomes a card instead.
+ *
+ * The table elements are re-laid-out rather than replaced, so the markup, the header
+ * association and the tick boxes are exactly as they were: multi-selection still works, and
+ * so does a screen reader, which reads the cells in order.
+ */
+@media (max-width: 50rem) {
+  .field-photo-results table.listing,
+  .field-photo-results table.listing tbody { display: block; width: 100%; }
+
+  /* The header is hidden visually but left for assistive technology. */
+  .field-photo-results table.listing thead,
+  .field-photo-results table.listing col,
+  .field-photo-results table.listing colgroup { display: none; }
+
+  .field-photo-results table.listing tr {
+    display: grid;
+    grid-template-columns: 2.25rem 4.5rem minmax(0, 1fr);
+    grid-template-areas:
+      "select thumb title"
+      "select thumb meta";
+    align-items: center;
+    column-gap: 0.75rem;
+    row-gap: 0.25rem;
+    padding: 0.75rem 0.5rem;
+    border-bottom: 1px solid var(--w-color-border-furniture, #e0e0e0);
+  }
+
+  .field-photo-results table.listing td {
+    display: block;
+    width: auto;
+    padding: 0;
+    border: 0;
+  }
+  .field-photo-results table.listing td:nth-child(1) { grid-area: select; }
+  .field-photo-results table.listing td:nth-child(2) { grid-area: thumb; }
+  .field-photo-results table.listing td:nth-child(3) { grid-area: title; }
+  /* Category and state share the line under the title; an empty category adds nothing. */
+  .field-photo-results table.listing td:nth-child(4),
+  .field-photo-results table.listing td:nth-child(5) { grid-area: meta; }
+  .field-photo-results table.listing td:nth-child(4):empty { display: none; }
+
+  .field-photo-results table.listing td.title .title-wrapper { margin: 0; }
+  .field-photo-results table.listing td.title label {
+    /* The point of the whole exercise: a title that reads as a title. */
+    display: block;
+    overflow-wrap: anywhere;
+    line-height: 1.35;
+    padding: 0;
+  }
+  .field-photo-results .field-photo-chooser__thumb { width: 4.5rem; height: 4.5rem; }
+  .field-photo-results .field-photo-state { white-space: normal; }
+
+  /* A tick box at a size a thumb can hit. */
+  .field-photo-results table.listing input[type="checkbox"] {
+    width: 1.5rem;
+    height: 1.5rem;
+  }
+}

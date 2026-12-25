@@ -42,6 +42,20 @@ overridden. `test_choosing_several_at_once_returns_their_thumbnails_too` is the 
 
 ## Mobile
 
-Wagtail's admin is responsive and the row layout is behind a `min-width: 60rem` query, so at
-390 each photograph stacks: thumbnail, title, cover. Usable for a check or a quick reorder;
-curating a long album is still desk work.
+The album editor: Wagtail's admin is responsive and the row layout is behind a
+`min-width: 60rem` query, so at 390 each photograph stacks — thumbnail, title, cover. Usable
+for a check or a quick reorder; curating a long album is still desk work.
+
+**The chooser was not usable at all, and is the fix in this round.** Five columns in 390px is
+not a narrow table: the titles wrapped a character or two to a line — "Tw / in / Inv / ert /
+er / uni / ts" — the state badge was cut off past the right edge, and three photographs filled
+the screen. Below 50rem each row is now laid out as a card: tick box, thumbnail, title, and
+the category and state on the line under it. Six photographs fit, the titles read as titles,
+and the tick boxes are 1.5rem.
+
+The table elements are re-laid-out, not replaced. The markup, the header cells and the tick
+boxes are exactly as they were, so multi-selection still works and a screen reader still reads
+the cells against their headers — which replacing the table with divs would have cost.
+`MobileChooserTests` holds that: the wrapper class is present, `<thead>` and
+`data-multiple-choice-select` survive, and every rule inside the media query is scoped to
+`.field-photo-results` so it cannot reach another chooser in the admin.

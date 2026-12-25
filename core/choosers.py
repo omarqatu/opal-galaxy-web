@@ -100,6 +100,9 @@ class StateColumn(Column):
 class PhotoChooseMixin:
     """The rows in the modal."""
 
+    #: Only to wrap the table in a class the stylesheet can reach. See the template.
+    results_template_name = "core/admin/chooser_results.html"
+
     def get_object_list(self):
         return super().get_object_list().select_related("image", "category")
 

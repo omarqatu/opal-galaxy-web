@@ -9,13 +9,15 @@ from django.contrib.auth import get_user_model
 from django.contrib.auth.models import Group, Permission
 from django.core.management import CommandError, call_command
 from django.test import TestCase, override_settings
+from django.utils import timezone
 from io import StringIO
 
 from wagtail.models import Collection, GroupCollectionPermission, GroupPagePermission, Page
 
-from core import permissions
+from core import permissions, photo_guard, visibility
 from core.choosers import FieldPhotoChooser, FieldPhotoChooserViewSet, thumbnail
-from core.models import FieldPhoto, GalleryAlbumItem, GalleryAlbumPage, field_gallery_collection
+from core.models import (ContentPage, FieldPhoto, GalleryAlbumItem, GalleryAlbumPage,
+                         GalleryCategory, field_gallery_collection)
 from core.test_albums import ON, AlbumTestCase
 from core.test_visibility import photo
 
@@ -404,3 +406,374 @@ class RoleBehaviourTests(AlbumTestCase):
         subject = self.approved()
         answer = self.as_(self.editor).get(f"/admin/snippets/core/fieldphoto/edit/{subject.pk}/")
         self.assertEqual(answer.status_code, 200)
+
+
+# ---------------------------------------------------------------- a published photograph
+class PublishedPhotographIsFrozenTests(AlbumTestCase):
+    """``change_fieldphoto`` must not amount to publishing.
+
+    Only ``approved_for_publication`` and ``show_in_feed`` carry a panel permission. The alt
+    text a visitor's screen reader reads, the caption under the photograph, and the four
+    fields that decide where on the site it turns up were editable by anyone holding
+    ``change_fieldphoto`` -- which is the whole of the editor role. These tests are the
+    protection that lets the role keep that permission.
+    """
+
+    def setUp(self):
+        super().setUp()
+        field_gallery_collection(create=True)
+        call_command("gallery_permissions", "--apply", stdout=StringIO())
+        self.editor = self.member(permissions.EDITOR, "edna")
+        self.publisher = self.member(permissions.PUBLISHER, "pedro")
+
+    def member(self, group_name, username):
+        person = User.objects.create_user(username, f"{username}@example.com", "pw-long-enough")
+        person.groups.add(Group.objects.get(name=group_name))
+        return person
+
+    def form_post(self, subject, **changes):
+        """Everything the edit form sends, with the named fields changed."""
+        data = {
+            "image": str(subject.image_id),
+            "alt_en": subject.alt_en or "A field photograph", "alt_ar": subject.alt_ar or "صورة",
+            "title_en": subject.title_en or "", "title_ar": subject.title_ar or "",
+            "caption_en": subject.caption_en or "", "caption_ar": subject.caption_ar or "",
+            "home_order": str(subject.home_order), "sort_order": "",
+        }
+        data.update({k: str(v) for k, v in changes.items()})
+        return data
+
+    def edit(self, person, subject, **changes):
+        self.client.force_login(person)
+        return self.client.post(f"/admin/snippets/core/fieldphoto/edit/{subject.pk}/",
+                                self.form_post(subject, **changes))
+
+    # ------------------------------------------------------------ the predicate
+    def test_a_published_photograph_is_protected_and_a_draft_is_not(self):
+        self.assertTrue(photo_guard.is_protected(self.approved()))
+        self.assertFalse(photo_guard.is_protected(photo(approved_for_publication=False)))
+        self.assertFalse(photo_guard.is_protected(
+            photo(approved_for_publication=True, archived_at=timezone.now())))
+
+    def test_the_guard_names_the_same_rule_the_albums_use(self):
+        """One predicate. A photograph cannot be protected for one purpose and open for
+        another, which is how the two drift apart."""
+        subject = self.approved()
+        self.assertEqual(photo_guard.is_protected(subject),
+                         visibility.is_available_for_placement(subject))
+
+    # ------------------------------------------------------------ the edit form
+    def test_an_editor_cannot_move_a_published_photograph_onto_the_home_page(self):
+        subject = self.approved(show_on_homepage=False)
+        self.edit(self.editor, subject, show_on_homepage="on")
+        self.assertFalse(FieldPhoto.objects.get(pk=subject.pk).show_on_homepage)
+
+    def test_an_editor_cannot_rewrite_a_published_photograph_s_alt_text(self):
+        subject = self.approved(alt_en="Condenser units on a roof")
+        self.edit(self.editor, subject, alt_en="Something else entirely")
+        self.assertEqual(FieldPhoto.objects.get(pk=subject.pk).alt_en,
+                         "Condenser units on a roof")
+
+    def test_nor_feature_it_nor_reorder_it(self):
+        subject = self.approved(featured=False, home_order=5)
+        self.edit(self.editor, subject, featured="on", home_order="0")
+        again = FieldPhoto.objects.get(pk=subject.pk)
+        self.assertFalse(again.featured)
+        self.assertEqual(again.home_order, 5)
+
+    def test_every_guarded_field_is_refused_one_at_a_time(self):
+        """Field by field, so a gap in the list shows up as a named failure."""
+        values = {"alt_en": "x", "alt_ar": "س", "title_en": "x", "title_ar": "س",
+                  "caption_en": "x", "caption_ar": "س",
+                  "featured": "on", "show_on_homepage": "on", "home_order": "7",
+                  "sort_order": "3"}
+        for field, value in values.items():
+            with self.subTest(field):
+                subject = self.approved()
+                before = getattr(FieldPhoto.objects.get(pk=subject.pk), field)
+                self.edit(self.editor, subject, **{field: value})
+                self.assertEqual(getattr(FieldPhoto.objects.get(pk=subject.pk), field), before)
+
+    def test_a_publisher_may_make_the_same_change(self):
+        """The control. Without it these tests would pass just as well if the form were
+        rejected for some reason that has nothing to do with the permission."""
+        subject = self.approved(show_on_homepage=False, alt_en="Before")
+        self.edit(self.publisher, subject, show_on_homepage="on", alt_en="After")
+        again = FieldPhoto.objects.get(pk=subject.pk)
+        self.assertTrue(again.show_on_homepage)
+        self.assertEqual(again.alt_en, "After")
+
+    def test_an_editor_may_edit_a_photograph_that_is_not_published(self):
+        """Preparing one is the editor's job, and nothing they do reaches a visitor."""
+        subject = photo(approved_for_publication=False, alt_en="Before")
+        self.edit(self.editor, subject, alt_en="After", show_on_homepage="on")
+        again = FieldPhoto.objects.get(pk=subject.pk)
+        self.assertEqual(again.alt_en, "After")
+        self.assertTrue(again.show_on_homepage)
+
+    def test_an_editor_may_edit_an_archived_photograph(self):
+        subject = self.approved(alt_en="Before")
+        FieldPhoto.objects.filter(pk=subject.pk).update(archived_at=timezone.now())
+        self.edit(self.editor, FieldPhoto.objects.get(pk=subject.pk), alt_en="After")
+        self.assertEqual(FieldPhoto.objects.get(pk=subject.pk).alt_en, "After")
+
+    def test_saving_a_published_photograph_unchanged_is_not_refused(self):
+        """Pressing Save on an untouched form must not become an error."""
+        subject = self.approved(alt_en="Unchanged")
+        answer = self.edit(self.editor, subject)
+        self.assertIn(answer.status_code, (200, 302))
+        self.assertEqual(FieldPhoto.objects.get(pk=subject.pk).alt_en, "Unchanged")
+
+    def test_withdrawing_approval_and_rewriting_in_one_save_is_still_refused(self):
+        """The form writes its values onto the instance before clean() runs, so a guard that
+        asked the instance would see the new, unapproved state and let the change through.
+        It asks the saved row instead."""
+        subject = self.approved(alt_en="Before")
+        self.edit(self.editor, subject, approved_for_publication="", alt_en="After")
+        self.assertEqual(FieldPhoto.objects.get(pk=subject.pk).alt_en, "Before")
+
+    # ------------------------------------------------------------ the bulk actions
+    def bulk(self, person, action, subjects, **extra):
+        self.client.force_login(person)
+        ids = "&".join(f"id={p.pk}" for p in subjects)
+        url = (f"/admin/bulk/core/fieldphoto/{action}/?{ids}"
+               f"&next=/admin/snippets/core/fieldphoto/")
+        return self.client.post(url, extra)
+
+    def test_an_editor_cannot_bulk_the_home_page_change_through_instead(self):
+        """The edit form refuses this one photograph at a time; the listing would have let the
+        same account do twenty at once."""
+        subjects = [self.approved(show_on_homepage=False) for _ in range(3)]
+        self.bulk(self.editor, "home_on", subjects)
+        for each in subjects:
+            with self.subTest(each.pk):
+                self.assertFalse(FieldPhoto.objects.get(pk=each.pk).show_on_homepage)
+
+    def test_a_publisher_can(self):
+        subjects = [self.approved(show_on_homepage=False) for _ in range(3)]
+        self.bulk(self.publisher, "home_on", subjects)
+        for each in subjects:
+            with self.subTest(each.pk):
+                self.assertTrue(FieldPhoto.objects.get(pk=each.pk).show_on_homepage)
+
+    def test_an_editor_can_still_bulk_unpublished_photographs(self):
+        subjects = [photo(approved_for_publication=False, show_on_homepage=False)
+                    for _ in range(3)]
+        self.bulk(self.editor, "home_on", subjects)
+        for each in subjects:
+            with self.subTest(each.pk):
+                self.assertTrue(FieldPhoto.objects.get(pk=each.pk).show_on_homepage)
+
+    def test_an_editor_cannot_bulk_set_the_category_of_published_photographs(self):
+        category = GalleryCategory.objects.create(name_en="Lifting", name_ar="رفع", slug="lift")
+        subjects = [self.approved() for _ in range(2)]
+        self.bulk(self.editor, "set_category", subjects, category=str(category.pk))
+        for each in subjects:
+            with self.subTest(each.pk):
+                self.assertIsNone(FieldPhoto.objects.get(pk=each.pk).category_id)
+
+
+class MCPCompatibilityTests(AlbumTestCase):
+    """The roles against the Site MCP tools, which are permission-based, not group-based.
+
+    ``sitemcp.views.can_approve`` is ``user.has_perm("core.approve_fieldphoto")`` and nothing
+    else. A command that writes a publisher group without it produces an account that can sign
+    in, upload a batch, and then be refused at ``opal_gallery_publish`` -- and because this
+    command narrows as well as widens, granting the permission by hand afterwards would be
+    taken away again on the next run.
+    """
+
+    def setUp(self):
+        super().setUp()
+        field_gallery_collection(create=True)
+        call_command("gallery_permissions", "--apply", stdout=StringIO())
+
+    def member(self, group_name):
+        person = User.objects.create_user(group_name.replace(" ", "-"),
+                                          "m@example.com", "pw-long-enough")
+        person.groups.add(Group.objects.get(name=group_name))
+        return User.objects.get(pk=person.pk)
+
+    def test_a_publisher_can_approve_over_mcp(self):
+        from sitemcp.views import can_approve, can_upload
+        person = self.member(permissions.PUBLISHER)
+        self.assertTrue(can_approve(person), "the MCP publish and unpublish tools would refuse")
+        self.assertTrue(can_upload(person))
+
+    def test_an_editor_can_upload_over_mcp_but_not_approve(self):
+        from sitemcp.views import can_approve, can_upload
+        person = self.member(permissions.EDITOR)
+        self.assertTrue(can_upload(person))
+        self.assertFalse(can_approve(person))
+
+    def test_both_roles_can_hold_an_mcp_connection_at_all(self):
+        """The refresh endpoint refuses a token for an account with no gallery permission."""
+        from sitemcp.oauth_views import _has_any_gallery_permission
+        for name in (permissions.EDITOR, permissions.PUBLISHER):
+            with self.subTest(name):
+                self.assertTrue(_has_any_gallery_permission(self.member(name)))
+
+    def test_rerunning_the_command_does_not_strip_approval_from_publishers(self):
+        """The narrowing behaviour is the whole risk here: a permission the list forgets is a
+        permission the command removes, quietly, on a schedule."""
+        from sitemcp.views import can_approve
+        person = self.member(permissions.PUBLISHER)
+        for run in range(3):
+            call_command("gallery_permissions", "--apply", stdout=StringIO())
+            with self.subTest(run=run):
+                self.assertTrue(can_approve(User.objects.get(pk=person.pk)))
+
+    def test_the_editor_list_holds_nothing_it_must_never_hold(self):
+        held = set(Group.objects.get(name=permissions.EDITOR)
+                   .permissions.values_list("codename", flat=True))
+        for codename in permissions.NEVER_FOR_EDITORS:
+            with self.subTest(codename):
+                self.assertNotIn(codename, held)
+
+
+class PageAuthorityTests(AlbumTestCase):
+    """Wagtail page rights cover the page they hang off, not only its descendants.
+
+    The gallery roles' rows are attached to the gallery page, because that is how a permission
+    reaches albums that do not exist yet. Left alone, the same rows let both roles edit the
+    gallery page itself -- ordinary editorial content, nothing to do with albums -- and let a
+    publisher publish it.
+    """
+
+    @classmethod
+    def setUpClass(cls):
+        super().setUpClass()
+        cls.enabled = override_settings(**ON)
+        cls.enabled.enable()
+
+    @classmethod
+    def tearDownClass(cls):
+        cls.enabled.disable()
+        super().tearDownClass()
+
+    def setUp(self):
+        super().setUp()
+        field_gallery_collection(create=True)
+        call_command("gallery_permissions", "--apply", stdout=StringIO())
+        self.editor = self.member(permissions.EDITOR, "edna")
+        self.publisher = self.member(permissions.PUBLISHER, "pedro")
+        self.album = self.make_album(photos=[self.approved()])
+
+    def member(self, group_name, username):
+        person = User.objects.create_user(username, f"{username}@example.com", "pw-long-enough")
+        person.groups.add(Group.objects.get(name=group_name))
+        return person
+
+    def as_(self, person):
+        self.client.force_login(person)
+        return self.client
+
+    def test_neither_role_can_open_the_gallery_page_for_editing(self):
+        for person in (self.editor, self.publisher):
+            with self.subTest(person.username):
+                answer = self.as_(person).get(f"/admin/pages/{self.gallery.pk}/edit/")
+                self.assertIn(answer.status_code, (302, 403))
+
+    def gallery_post(self, title):
+        """A complete and valid publish of the gallery page.
+
+        ``action-publish`` matters: without it Wagtail saves a revision and leaves the live
+        page alone, so an assertion on the live title would hold even for an account that had
+        just written a draft over somebody's work.
+        """
+        data = {"title": title, "title_en": title, "title_ar": "معرض",
+                "slug": self.gallery.slug, "kind": "gallery",
+                "lead_en": "", "lead_ar": "", "seo_title": "", "search_description": "",
+                "action-publish": "action-publish"}
+        # The page has two inline formsets. Their management forms are not optional: without
+        # them the post is rejected before any permission is consulted, and a test built on
+        # that would be measuring nothing.
+        for formset in ("comments", "sections"):
+            data.update({f"{formset}-TOTAL_FORMS": "0", f"{formset}-INITIAL_FORMS": "0",
+                         f"{formset}-MIN_NUM_FORMS": "0", f"{formset}-MAX_NUM_FORMS": "1000"})
+        return data
+
+    def test_neither_role_can_post_a_change_to_the_gallery_page(self):
+        """The refusal is on the way in, so it covers the POST and not only the screen, and
+        not even a draft revision is written."""
+        before = self.gallery.revisions.count()
+        for person in (self.editor, self.publisher):
+            with self.subTest(person.username):
+                self.as_(person).post(f"/admin/pages/{self.gallery.pk}/edit/",
+                                      self.gallery_post("Hijacked"))
+                again = ContentPage.objects.get(pk=self.gallery.pk)
+                self.assertEqual(again.title_en, "Field gallery")
+                self.assertEqual(again.revisions.count(), before,
+                                 "a revision of the gallery page was written")
+
+    def test_the_same_post_from_an_administrator_does_change_it(self):
+        """The control for the test above. Posting an incomplete form is refused by validation
+        whoever sends it, and the test would then prove nothing about the permission."""
+        boss = User.objects.create_superuser("boss", "b@example.com", "pw-long-enough")
+        self.as_(boss).post(f"/admin/pages/{self.gallery.pk}/edit/",
+                            self.gallery_post("Renamed by an administrator"))
+        self.assertEqual(ContentPage.objects.get(pk=self.gallery.pk).title_en,
+                         "Renamed by an administrator",
+                         "the payload itself is rejected, so the refusal test proves nothing")
+
+    def test_a_publisher_cannot_publish_the_gallery_page(self):
+        for action in ("unpublish", "delete"):
+            with self.subTest(action):
+                self.as_(self.publisher).post(f"/admin/pages/{self.gallery.pk}/{action}/")
+                again = ContentPage.objects.filter(pk=self.gallery.pk).first()
+                self.assertIsNotNone(again, "the gallery page was deleted")
+                self.assertTrue(again.live, "the gallery page was unpublished")
+
+    def test_but_both_can_still_work_on_an_album(self):
+        """The control: the hook must not have shut the roles out of their own job."""
+        for person in (self.editor, self.publisher):
+            with self.subTest(person.username):
+                self.assertEqual(
+                    self.as_(person).get(f"/admin/pages/{self.album.pk}/edit/").status_code, 200)
+
+    def test_an_account_with_authority_from_elsewhere_keeps_it(self):
+        """Somebody in Moderators who is also a gallery editor has rights over the page tree
+        from somewhere else, and this must not quietly take them away."""
+        from wagtail.models import GroupPagePermission
+        from django.contrib.auth.models import Permission
+        wider = Group.objects.create(name="Site editors")
+        GroupPagePermission.objects.create(
+            group=wider, page=self.home,
+            permission=Permission.objects.get(content_type__app_label="wagtailcore",
+                                              codename="change_page"))
+        self.editor.groups.add(wider)
+        answer = self.as_(self.editor).get(f"/admin/pages/{self.gallery.pk}/edit/")
+        self.assertEqual(answer.status_code, 200)
+
+
+class MobileChooserTests(ChooserTests):
+    """The chooser's results carry the wrapper the narrow-screen rules hang off.
+
+    At 390px the five-column table wrapped titles a character or two to a line -- "Tw / in /
+    Inv / ert / er" -- and cut the state off past the right edge. The stylesheet re-lays the
+    rows out as cards below 50rem. It cannot reach them without this class, and it must not
+    reach every other chooser in the admin either.
+    """
+
+    def test_the_results_are_wrapped_in_a_class_the_stylesheet_can_reach(self):
+        self.approved()
+        self.assertIn("field-photo-results", self.modal())
+
+    def test_the_rows_keep_their_tick_boxes_and_their_headers(self):
+        """The cards are the same table, re-laid-out. Replacing the markup would have cost
+        multi-selection and the header association a screen reader reads."""
+        self.approved()
+        body = self.modal()
+        self.assertIn("data-multiple-choice-select", body)
+        self.assertIn("<thead>", body)
+        self.assertIn("<th", body)
+
+    def test_the_narrow_rules_are_scoped_to_this_chooser(self):
+        import pathlib
+        css = pathlib.Path("static/core/css/field-gallery-admin.css").read_text()
+        narrow = css[css.index("@media (max-width: 50rem)"):]
+        for line in narrow.splitlines():
+            stripped = line.strip()
+            if stripped.startswith(".") or stripped.startswith("  ."):
+                with self.subTest(stripped[:60]):
+                    self.assertIn(".field-photo-results", stripped)
