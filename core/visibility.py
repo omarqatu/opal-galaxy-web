@@ -68,14 +68,44 @@ def is_approved(photo) -> bool:
     return bool(photo.approved_for_publication)
 
 
-def is_publicly_visible(photo) -> bool:
-    """Whether a visitor can find this photograph as an entry of its own."""
+def is_in_feed(photo) -> bool:
+    """Whether a visitor finds this photograph as an **entry of its own** in the gallery feed.
+
+    Named for what it means. It used to be called ``is_publicly_visible``, and while the feed was
+    the only public placement there was, the two were the same thing. Albums end that: a
+    photograph with no card of its own is still public if a published album shows it, so a
+    predicate called "publicly visible" that answers *no* about a photograph on the site would be
+    exactly the kind of near-miss that goes unnoticed. :func:`is_visible_anywhere` is that
+    question; this one is only about the feed.
+    """
     return bool(photo.approved_for_publication) and bool(photo.show_in_feed) and not is_archived(photo)
 
 
 def is_available_for_placement(photo) -> bool:
     """Whether this photograph may be shown inside something else, such as an album."""
     return bool(photo.approved_for_publication) and not is_archived(photo)
+
+
+def is_visible_anywhere(photo) -> bool:
+    """Whether a visitor can see this photograph **at all**: its own card, or inside an album.
+
+    The question every "is this on the site?" answer should be built on, and the one the
+    unpublication tools have to ask before they tell somebody a photograph is not published.
+    """
+    if is_in_feed(photo):
+        return True
+    return albums_showing(photo).exists()
+
+
+def is_on_homepage(photo) -> bool:
+    """Whether this photograph is actually in the home page's selection right now.
+
+    ``show_on_homepage`` is a request, not a guarantee: the home page takes a fixed number of
+    cards, and since albums share those slots a photograph can be marked for the home page and
+    not be on it. Only the selection itself can answer, so that is what is asked.
+    """
+    from .albums import homepage_cards
+    return any(card.kind == "photo" and card.pk == photo.pk for card in homepage_cards())
 
 
 def state_of(photo) -> str:
@@ -124,6 +154,78 @@ def archived_photos(queryset=None):
     return (_photos() if queryset is None else queryset).exclude(archived_at__isnull=True)
 
 
+# ---------------------------------------------------------------- albums
+def albums_enabled() -> bool:
+    """The feature flag. Off by default: with it off nothing about albums is public, and every
+    predicate below answers as it did before albums existed."""
+    from django.conf import settings
+    return bool(getattr(settings, "OPAL_GALLERY_ALBUMS_ENABLED", False))
+
+
+def public_albums(queryset=None):
+    """Albums a visitor can actually open and see something in.
+
+    Every one of these conditions has been got wrong by somebody at some point, so each is
+    named rather than assumed:
+
+    * the **feature is on** -- with the flag off there are no public albums at all;
+    * the page is **live** -- a draft, or one that was unpublished, is not public;
+    * the page is **not behind a view restriction** -- Wagtail's ``public()`` excludes pages
+      under a password or login restriction, on the page itself or on any ancestor;
+    * it has **at least one eligible photograph** -- an album whose last photograph was
+      withdrawn stays live and keeps its URL, but it is in no listing and shows nothing.
+    """
+    from .models import GalleryAlbumPage
+    if not albums_enabled():
+        return GalleryAlbumPage.objects.none()
+    base = GalleryAlbumPage.objects.all() if queryset is None else queryset
+    return (base.live().public()
+            .filter(items__photo__in=placeable_photos()).distinct())
+
+
+def is_album_public(album) -> bool:
+    """The same rule asked of one album, including one restored from a revision.
+
+    A revision's items live in memory rather than in the table, so this counts them in Python
+    instead of querying -- which is also what makes it right for a preview.
+    """
+    from .albums import eligible_items
+    if not albums_enabled():
+        return False
+    if not (getattr(album, "live", False) and album.pk):
+        return False
+    if album.get_view_restrictions():
+        return False
+    return bool(eligible_items(album))
+
+
+def albums_showing(photo):
+    """Every public album that is actually showing **this** photograph. One album named once.
+
+    The photograph's own eligibility is checked first, and it is not a shortcut. Asking only
+    ``public_albums().filter(items__photo=photo)`` joins twice over: once for "this album has
+    some eligible photograph" and once for "this album lists this photograph" -- which both
+    hold for a withdrawn photograph sitting in an album that still has others. It would report
+    a photograph nobody can see as publicly placed, and that is the one direction this must
+    never be wrong in.
+    """
+    from .models import GalleryAlbumPage
+    if not is_available_for_placement(photo):
+        return GalleryAlbumPage.objects.none()
+    return public_albums().filter(items__photo=photo).distinct()
+
+
+def publicly_visible_photos():
+    """Every photograph a visitor can see anywhere: its own card, or inside a published album.
+
+    One row per photograph however many albums hold it.
+    """
+    from .models import FieldPhoto
+    inside_albums = FieldPhoto.objects.filter(
+        AVAILABLE_FOR_PLACEMENT, album_items__album__in=public_albums())
+    return (feed_photos() | inside_albums).distinct()
+
+
 # ---------------------------------------------------------------- by image
 def photos_for_image(image):
     """Every field photograph that uses this Wagtail image.
@@ -140,6 +242,12 @@ def photos_for_image(image):
 def visible_photos_for_image(image):
     """The photographs using this image that a visitor can currently see on their own."""
     return feed_photos(photos_for_image(image))
+
+
+#: The name this predicate had before albums made it ambiguous. Kept pointing at the feed
+#: question, which is what every existing caller meant by it, so that nothing changes meaning
+#: by accident; new code should say which question it is asking.
+is_publicly_visible = is_in_feed
 
 
 def image_is_public(image) -> bool:

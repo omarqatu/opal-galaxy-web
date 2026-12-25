@@ -33,7 +33,7 @@ from . import visibility
 # ---------------------------------------------------------------- placements
 def _feed_placement(photo):
     """Its own card on the gallery page."""
-    if not visibility.is_publicly_visible(photo):
+    if not visibility.is_in_feed(photo):
         return None
     from .models import ContentPage
     page = ContentPage.objects.live().filter(kind="gallery").first()
@@ -49,7 +49,7 @@ def _feed_placement(photo):
 
 def _homepage_placement(photo):
     """One of the home page's gallery slots -- and only if it actually made the cut."""
-    if not (visibility.is_publicly_visible(photo) and photo.show_on_homepage):
+    if not (visibility.is_in_feed(photo) and photo.show_on_homepage):
         return None
     from .models import HomePage
     home = HomePage.objects.live().first()
@@ -69,8 +69,20 @@ def _homepage_placement(photo):
     }
 
 
-#: Every function that can report a placement. Albums append one here and nothing else changes.
-PLACEMENT_SOURCES = [_feed_placement, _homepage_placement]
+def _album_placements(photo):
+    """Every published album showing this photograph. One entry per album."""
+    from .visibility import albums_showing
+    return [{
+        "kind": "album",
+        "label_en": f"Album: {album.title_en or album.title}",
+        "label_ar": f"ألبوم: {album.title_ar or album.title_en or album.title}",
+        "live": True,
+        "url": album.url or "",
+    } for album in albums_showing(photo).order_by("path")]
+
+
+#: Every function that can report a placement. Each returns one entry or a list of them.
+PLACEMENT_SOURCES = [_feed_placement, _homepage_placement, _album_placements]
 
 
 def placements(photo) -> list[dict]:
@@ -78,8 +90,9 @@ def placements(photo) -> list[dict]:
     found = []
     for source in PLACEMENT_SOURCES:
         entry = source(photo)
-        if entry:
-            found.append(entry)
+        if not entry:
+            continue
+        found.extend(entry) if isinstance(entry, list) else found.append(entry)
     return found
 
 
@@ -175,7 +188,8 @@ def summary(photo) -> dict:
         "approved_for_publication": bool(photo.approved_for_publication),
         "show_in_feed": bool(photo.show_in_feed),
         "archived": visibility.is_archived(photo),
-        "publicly_visible": visibility.is_publicly_visible(photo),
+        "in_feed": visibility.is_in_feed(photo),
+        "publicly_visible": visibility.is_visible_anywhere(photo),
         "available_for_placement": visibility.is_available_for_placement(photo),
         "placements": found_placements,
         "references": found_references,
@@ -193,7 +207,7 @@ def image_summary(image) -> dict:
     photograph that uses it at once, so the question has to be asked of the file.
     """
     photos = list(visibility.photos_for_image(image).select_related("category"))
-    visible = [p for p in photos if visibility.is_publicly_visible(p)]
+    visible = [p for p in photos if visibility.is_in_feed(p)]
     return {
         "image_id": image.pk,
         "photos": photos,
