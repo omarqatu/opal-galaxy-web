@@ -125,6 +125,7 @@ class ConcurrencyTests(TransactionTestCase):
         self.assertEqual(cat.live_revision_id, self.cat.live_revision_id)
         operation = ContentOperation.objects.get()
         self.assertEqual(operation.state, ContentOperation.FAILED)
-        self.assertIn("RuntimeError", operation.failure)
+        self.assertIn(operation.reference, operation.failure)
         self.assertNotIn("simulated", operation.failure)  # internals are logged, not returned
+        self.assertNotIn("RuntimeError", operation.failure)
         self.assertEqual(ContentOperationItem.objects.count(), 0)

@@ -13,6 +13,7 @@ from __future__ import annotations
 
 from dataclasses import dataclass
 
+from django.db import models
 from django.db.models import Count, Prefetch, Q
 
 from . import registry
@@ -92,9 +93,21 @@ def page_resource_type(page) -> str | None:
         return "page_home"
     if isinstance(specific, ServicePage):
         return "page_service"
-    if isinstance(specific, ContentPage) and specific.slug not in registry.LEGAL_PAGE_SLUGS:
+    if isinstance(specific, ContentPage) and not registry.is_legal_page(specific):
         return "page_content"
     return None
+
+
+def page_is_public(page) -> bool:
+    """Live and not behind a Wagtail view restriction (password, login or group). Content MCP
+    reads only what the website shows; drafts of unpublished pages stay in the admin."""
+    return bool(page.live) and not page.get_view_restrictions().exists()
+
+
+def _require_public_category(category):
+    if not category.live:
+        raise ContentNotFound("That product category is not published on the website, so it is "
+                              "not available through Content MCP.")
 
 
 def _int(value, what):
@@ -118,6 +131,7 @@ def resolve(resource_id: str, *, for_update: bool = False) -> Resolved:
     try:
         if kind == "category":
             obj = ProductCategory.objects.get(slug=rest)
+            _require_public_category(obj)
             return Resolved("category", obj, obj, boundary_key(obj))
         if kind == "supply":
             if "/" in rest:
@@ -126,9 +140,11 @@ def resolve(resource_id: str, *, for_update: bool = False) -> Resolved:
                     category__slug=cat, brand__slug=brand)
             else:
                 obj = Supply.objects.select_related("category", "brand").get(pk=_int(rest, "id"))
+            _require_public_category(obj.category)
             return Resolved("supply", obj, obj.category, boundary_key(obj.category), "supplies")
         if kind == "know_item":
             obj = KnowItem.objects.select_related("category").get(pk=_int(rest, "id"))
+            _require_public_category(obj.category)
             return Resolved("know_item", obj, obj.category, boundary_key(obj.category),
                             "know_items")
         if kind == "brand":
@@ -136,7 +152,7 @@ def resolve(resource_id: str, *, for_update: bool = False) -> Resolved:
             return Resolved("brand", obj, obj, boundary_key(obj))
         if kind == "page":
             page = Page.objects.get(pk=_int(rest, "id")).specific
-            rtype = page_resource_type(page)
+            rtype = page_resource_type(page) if page_is_public(page) else None
             if rtype is None:
                 raise ContentNotFound(f"Page {rest} is not editable through Content MCP (only the "
                                       "home page, service pages and non-legal content pages are).")
@@ -146,11 +162,14 @@ def resolve(resource_id: str, *, for_update: bool = False) -> Resolved:
             return Resolved("faq", obj, obj.page, boundary_key(obj.page), "faqs")
         if kind == "service_item":
             obj = ServiceItem.objects.select_related("page").get(pk=_int(rest, "id"))
+            if not page_is_public(obj.page):
+                raise ContentNotFound("That page is not public.")
             return Resolved("service_item", obj, obj.page, boundary_key(obj.page), "items")
         if kind == "content_section":
             obj = ContentSection.objects.select_related("page").get(pk=_int(rest, "id"))
-            if obj.page.slug in registry.LEGAL_PAGE_SLUGS:
-                raise ContentNotFound("Legal notices are not editable through Content MCP.")
+            if registry.is_legal_page(obj.page.specific) or not page_is_public(obj.page):
+                raise ContentNotFound("Legal notices and non-public pages are not available "
+                                      "through Content MCP.")
             return Resolved("content_section", obj, obj.page, boundary_key(obj.page), "sections")
         if rid == "working_hours":
             obj = contact_settings()
@@ -184,6 +203,7 @@ def resolve_object(resource_type: str, object_pk: int) -> Resolved:
         obj = ProductCategory.objects.filter(pk=object_pk).first()
         if obj is None:
             raise ContentNotFound(f"No category {object_pk}.")
+        _require_public_category(obj)
         return Resolved("category", obj, obj, boundary_key(obj))
     if resource_type == "brand":
         from catalog.models import Brand
@@ -339,8 +359,8 @@ def list_resources(resource_type: str, *, brand="", category="", search="", miss
     spec = RESOURCES[resource_type]
 
     if resource_type == "supply":
-        qs = Supply.objects.select_related("category", "brand").annotate(
-            n_sources=Count("technical_sources")).order_by(
+        qs = Supply.objects.filter(category__live=True).select_related(
+            "category", "brand").annotate(n_sources=Count("technical_sources")).order_by(
             "category__sort_order", "category__name_en", "brand__sort_order", "brand__name")
         if brand:
             qs = qs.filter(brand__slug=brand)
@@ -361,13 +381,14 @@ def list_resources(resource_type: str, *, brand="", category="", search="", miss
         elif missing:
             raise ContentError("missing must be one of specs, sources, pending, tonnage.")
     elif resource_type == "category":
-        qs = ProductCategory.objects.all()
+        qs = ProductCategory.objects.filter(live=True)
         if search:
             qs = qs.filter(Q(name_en__icontains=search) | Q(name_ar__icontains=search))
         if brand:
             qs = qs.filter(supplies__brand__slug=brand).distinct()
     elif resource_type == "know_item":
-        qs = KnowItem.objects.select_related("category").order_by("category__sort_order",
+        qs = KnowItem.objects.filter(category__live=True).select_related(
+            "category").order_by("category__sort_order",
                                                                   "category_id", "sort_order")
         if category:
             qs = qs.filter(category__slug=category)
@@ -384,16 +405,22 @@ def list_resources(resource_type: str, *, brand="", category="", search="", miss
             qs = qs.filter(Q(question_en__icontains=search) | Q(question_ar__icontains=search)
                            | Q(answer_en__icontains=search) | Q(answer_ar__icontains=search))
     elif resource_type == "page_home":
-        qs = HomePage.objects.all()
+        qs = HomePage.objects.live().public()
     elif resource_type == "page_service":
-        qs = ServicePage.objects.all().order_by("path")
+        qs = ServicePage.objects.live().public().order_by("path")
     elif resource_type == "page_content":
-        qs = ContentPage.objects.exclude(slug__in=registry.LEGAL_PAGE_SLUGS).order_by("path")
+        # Legal pages are detected by title too, so this list is filtered in Python (it is a
+        # handful of pages, bounded by the site's structure).
+        qs = [p for p in ContentPage.objects.live().public().order_by("path")
+              if not registry.is_legal_page(p)]
     elif resource_type == "service_item":
-        qs = ServiceItem.objects.select_related("page").order_by("page_id", "sort_order")
+        qs = ServiceItem.objects.filter(page__in=ServicePage.objects.live().public()).select_related(
+            "page").order_by("page_id", "sort_order")
     elif resource_type == "content_section":
-        qs = ContentSection.objects.select_related("page").exclude(
-            page__slug__in=registry.LEGAL_PAGE_SLUGS).order_by("page_id", "sort_order")
+        public = [p.pk for p in ContentPage.objects.live().public()
+                  if not registry.is_legal_page(p)]
+        qs = ContentSection.objects.filter(page_id__in=public).select_related(
+            "page").order_by("page_id", "sort_order")
     elif resource_type == "working_hours":
         qs = [contact_settings()]
     else:  # working_day
@@ -430,10 +457,10 @@ def catalogue(*, category="", brand="", include_values=True) -> dict:
     if bool(category) == bool(brand):
         raise ContentError("Give exactly one of category (a category slug) or brand (a brand "
                            "slug).")
-    supplies = Supply.objects.select_related("category", "brand").annotate(
-        n_sources=Count("technical_sources"))
+    supplies = Supply.objects.filter(category__live=True).select_related(
+        "category", "brand").annotate(n_sources=Count("technical_sources"))
     if category:
-        head = ProductCategory.objects.filter(slug=category).first()
+        head = ProductCategory.objects.filter(slug=category, live=True).first()
         if head is None:
             raise ContentNotFound(f"No category {category}.")
         rows = supplies.filter(category=head).order_by("brand__sort_order", "brand__name")
@@ -471,7 +498,8 @@ def catalogue(*, category="", brand="", include_values=True) -> dict:
 
 def supplies_for_audit(*, brand="", category="", supply_ids=None):
     from catalog.models import Supply
-    qs = Supply.objects.select_related("category", "brand").prefetch_related(
+    qs = Supply.objects.filter(category__live=True).select_related(
+        "category", "brand").prefetch_related(
         Prefetch("technical_sources"))
     if brand:
         qs = qs.filter(brand__slug=brand)
@@ -480,3 +508,47 @@ def supplies_for_audit(*, brand="", category="", supply_ids=None):
     if supply_ids is not None:
         qs = qs.filter(pk__in=supply_ids)
     return qs.order_by("category__sort_order", "category_id", "brand__sort_order", "brand_id")
+
+
+def list_text_objects(scope, supplies, resource_id=""):
+    """(resource_id, object, text fields) for every public, editable resource in an audit scope."""
+    from catalog.models import Brand, KnowItem, ProductCategory
+    from core.models import ContentPage, ContentSection, FaqItem, HomePage, ServiceItem, ServicePage
+
+    def text_fields(rtype):
+        model = RESOURCES[rtype].model_class()
+        return [n for n in RESOURCES[rtype].fields
+                if isinstance(model._meta.get_field(n), (models.CharField, models.TextField))]
+
+    if scope == "resource":
+        resolved = resolve(resource_id)
+        return [(resolved.resource_id, resolved.obj, text_fields(resolved.resource_type))]
+    out = [(f"supply:{s.category.slug}/{s.brand.slug}", s, text_fields("supply"))
+           for s in supplies]
+    if scope != "all":
+        return out
+    for c in ProductCategory.objects.filter(live=True):
+        out.append((f"category:{c.slug}", c, text_fields("category")))
+    for k in KnowItem.objects.filter(category__live=True).select_related("category"):
+        out.append((f"know_item:{k.pk}", k, text_fields("know_item")))
+    for b in Brand.objects.all():
+        out.append((f"brand:{b.slug}", b, text_fields("brand")))
+    for h in HomePage.objects.live().public():
+        out.append((f"page:{h.pk}", h, text_fields("page_home")))
+        for f in FaqItem.objects.filter(page=h):
+            out.append((f"faq:{f.pk}", f, text_fields("faq")))
+    for p in ServicePage.objects.live().public():
+        out.append((f"page:{p.pk}", p, text_fields("page_service")))
+    for i in ServiceItem.objects.filter(page__in=ServicePage.objects.live().public()):
+        out.append((f"service_item:{i.pk}", i, text_fields("service_item")))
+    for p in ContentPage.objects.live().public():
+        if registry.is_legal_page(p):
+            continue
+        out.append((f"page:{p.pk}", p, text_fields("page_content")))
+        for sec in ContentSection.objects.filter(page=p):
+            out.append((f"content_section:{sec.pk}", sec, text_fields("content_section")))
+    try:
+        out.append(("working_hours", contact_settings(), text_fields("working_hours")))
+    except ContentNotFound:
+        pass
+    return out

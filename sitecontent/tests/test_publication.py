@@ -161,9 +161,11 @@ class SupplyPublicationTests(Helpers, ContentTestCase):
         self.assertIn("scheduled", str(caught.exception))
 
     def test_unpublished_category_is_refused(self):
-        ProductCategory.objects.filter(pk=self.cat.pk).update(live=False)
+        # Unpublished in the admin after the proposal was made: the engine refuses it. (Reading or
+        # proposing for a category that is not live is refused earlier; see the next test.)
         batch = self.batch()
         self.propose(batch, self.sid(self.supply), values={"source": "TEST p.2"})
+        ProductCategory.objects.filter(pk=self.cat.pk).update(live=False)
         with self.assertRaises(ContentError) as caught:
             self.prepare(batch)
         self.assertIn("not live", str(caught.exception))
@@ -678,3 +680,235 @@ class IntegrityGuardTests(Helpers, ContentTestCase):
         for entry in result["results"]:
             self.assertEqual(entry["status"], "rejected")
             self.assertIn("protected", entry["error"])
+
+
+class ReviewFindingTests(Helpers, ContentTestCase):
+    """Regression tests for the independent review passes."""
+
+    def test_a_change_withdrawn_after_preparation_is_not_published(self):
+        batch = self.batch()
+        changes = self.propose(batch, "brand:testbrand0", values={"line_en": "Withdrawn"})
+        summary = self.prepare(batch)
+        proposals.review_batch(self.publisher, batch_id=batch,
+                               withdraw_change_ids=[changes[0]["change_id"]])
+        with self.assertRaises(ContentError) as caught:
+            self.execute(summary)
+        self.assertIn("withdrawn", str(caught.exception))
+        from catalog.models import Brand
+        self.assertEqual(Brand.objects.get(slug="testbrand0").line_en, "Line 0")
+        self.assertEqual(ContentChange.objects.get(uuid=changes[0]["change_id"]).status,
+                         ContentChange.WITHDRAWN)
+
+    def test_editors_see_only_their_own_batches_and_operations(self):
+        from django.contrib.auth.models import User
+        from sitecontent.tests.base import perm
+        other_editor = User.objects.create_user("editor2", password="x")
+        for p in ("sitecontent.view_content", "sitecontent.propose_content"):
+            other_editor.user_permissions.add(perm(p))
+        other_editor = User.objects.get(pk=other_editor.pk)
+        theirs = self.batch(user=self.editor)
+        with self.assertRaises(ContentError):
+            proposals.get_batch(other_editor, theirs)
+        with self.assertRaises(ContentError):
+            operations.history(other_editor, batch_id=theirs)
+        batch = self.batch()
+        self.propose(batch, "brand:testbrand0", values={"line_en": "X"})
+        summary = self.prepare(batch)
+        self.execute(summary)
+        with self.assertRaises(ContentError):
+            operations.history(self.viewer, operation_id=summary["operation_id"])
+        listing = operations.history(self.viewer)
+        self.assertEqual(listing["operations"], [])
+        self.assertEqual(listing["recent_batches"], [])
+        by_resource = operations.history(self.viewer, resource_id="brand:testbrand0")
+        self.assertIsNone(by_resource["items"][0]["by"])
+        # Publishers review everyone's work.
+        self.assertEqual(operations.history(self.other_publisher, operation_id=summary[
+            "operation_id"])["operation"]["by"], "publisher")
+        from sitecontent import audit
+        with self.assertRaises(ContentError):
+            audit.audit(self.viewer, operation_id=summary["operation_id"])
+
+    def test_sources_hide_who_recorded_them_from_non_publishers(self):
+        self.source(self.sid(self.supply))
+        listed = sources.list_sources(self.viewer, resource_id=self.sid(self.supply))
+        self.assertIsNone(listed["sources"][0]["recorded_by"])
+        self.assertEqual(listed["total"], 1)
+        listed = sources.list_sources(self.other_publisher, resource_id=self.sid(self.supply))
+        self.assertEqual(listed["sources"][0]["recorded_by"], "publisher")
+
+    def test_unpublished_and_restricted_pages_are_not_readable(self):
+        from wagtail.models import PageViewRestriction
+        from sitecontent import resources
+        self.service.unpublish()
+        with self.assertRaises(ContentError):
+            resources.resolve(f"page:{self.service.pk}")
+        self.service.save_revision().publish()
+        PageViewRestriction.objects.create(page=self.faq_page, restriction_type="password",
+                                           password="x")
+        with self.assertRaises(ContentError):
+            resources.resolve(f"page:{self.faq_page.pk}")
+        ids = [i["object_id"] for i in resources.list_resources("page_content")["items"]]
+        self.assertNotIn(self.faq_page.pk, ids)
+
+    def test_unpublished_category_is_not_readable(self):
+        from sitecontent import resources
+        ProductCategory.objects.filter(pk=self.cat.pk).update(live=False)
+        with self.assertRaises(ContentError):
+            resources.resolve(self.sid(self.supply))
+        listed = resources.list_resources("supply", page_size=100)
+        self.assertFalse(any(i["resource_id"].startswith(f"supply:{self.cat.slug}/")
+                             for i in listed["items"]))
+
+    def test_a_legal_page_renamed_stays_out_of_reach(self):
+        from core.models import ContentPage
+        from sitecontent import resources
+        terms = ContentPage(title="Terms", slug="our-small-print", kind="text",
+                            title_en="Terms and conditions")
+        self.home.add_child(instance=terms)
+        terms.save_revision().publish()
+        with self.assertRaises(ContentError):
+            resources.resolve(f"page:{terms.pk}")
+
+    def test_a_page_that_becomes_legal_after_the_proposal_is_refused_at_preparation(self):
+        batch = self.batch()
+        self.propose(batch, f"page:{self.faq_page.pk}", values={"lead_en": "New lead"})
+        from core.models import ContentPage
+        ContentPage.objects.filter(pk=self.faq_page.pk).update(title_en="Privacy notice")
+        with self.assertRaises(ContentError) as caught:
+            self.prepare(batch)
+        self.assertIn("Legal", str(caught.exception))
+
+    @override_settings(OPAL_CONTENT_FORBIDDEN_TERMS=["Forbiddenname"])
+    def test_forbidden_terms_are_refused_and_audited(self):
+        batch = self.batch()
+        result = proposals.propose(self.publisher, batch_id=batch, changes=[
+            {"resource_id": f"faq:{self.faqs[0].pk}",
+             "values": {"answer_en": "Founded by FORBIDDENNAME in 2000."}}],
+            oauth_client=self.oauth_client)
+        self.assertEqual(result["results"][0]["status"], "rejected")
+        self.assertNotIn("FORBIDDENNAME", result["results"][0]["error"])
+        with self.assertRaises(ContentError):
+            proposals.add_faq(self.publisher, batch_id=batch, question_en="Who is Forbiddenname?",
+                              answer_en="x", oauth_client=self.oauth_client)
+        FaqItem.objects.filter(pk=self.faqs[1].pk).update(answer_en="forbiddenname said so")
+        from sitecontent import audit
+        found = audit.audit(self.viewer, scope="all")["findings"]
+        self.assertIn((f"faq:{self.faqs[1].pk}", "forbidden_term"),
+                      {(f["resource_id"], f["code"]) for f in found})
+
+    def test_the_summary_carries_labels_warnings_and_positions(self):
+        batch = self.batch(user=self.editor)
+        proposals.propose(self.editor, batch_id=batch, changes=[
+            {"resource_id": "working_hours", "values": {"working_hours_note_ar": "Closed"}}],
+            oauth_client=self.oauth_client)
+        proposals.reorder_faq(self.editor, batch_id=batch,
+                              faq_ids=[f"faq:{f.pk}" for f in reversed(self.faqs)],
+                              oauth_client=self.oauth_client)
+        summary = self.prepare(batch)  # a publisher prepares the editor's batch
+        note = [i for i in summary["included"] if i["field"] == "working_hours_note_ar"][0]
+        self.assertEqual(note["label"], "Working hours")
+        self.assertTrue(any("Arabic" in w for w in note["warnings"]))
+        self.assertTrue(any("expires" in w for w in note["warnings"]))
+        moves = [i for i in summary["included"] if i["field"] == "sort_order"]
+        first = [m for m in moves if m["resource_id"] == f"faq:{self.faqs[0].pk}"][0]
+        self.assertEqual((first["position_before"], first["position_after"]), (1, 3))
+        self.assertEqual(first["label"], self.faqs[0].question_en)
+
+    def test_one_sided_and_clearing_edits_are_warned(self):
+        batch = self.batch()
+        result = proposals.propose(self.publisher, batch_id=batch, changes=[
+            {"resource_id": f"faq:{self.faqs[0].pk}", "values": {"answer_en": "New answer."}},
+            {"resource_id": f"faq:{self.faqs[1].pk}", "values": {"answer_ar": ""}}],
+            oauth_client=self.oauth_client)
+        warnings = [r["warnings"] for r in result["results"]]
+        self.assertTrue(any("answer_ar" in w for w in warnings[0]), warnings)
+        self.assertTrue(any("emptied" in w for w in warnings[1]), warnings)
+
+    def test_audit_orders_by_severity_and_filters(self):
+        from sitecontent import audit
+        Supply.objects.filter(pk=self.supply.pk).update(models_text="ZX1·ZX2")
+        Supply.objects.filter(category=self.cat).exclude(pk=self.supply.pk).update(pending=True)
+        result = audit.audit(self.viewer, scope="all")
+        severities = [f["severity"] for f in result["findings"]]
+        self.assertEqual(severities, sorted(severities, key=audit.SEVERITY_ORDER.get))
+        errors = audit.audit(self.viewer, scope="all", min_severity="error")
+        self.assertTrue(errors["findings"])
+        self.assertTrue(all(f["severity"] == "error" for f in errors["findings"]))
+
+
+class DataIntegrityFindingTests(Helpers, ContentTestCase):
+    def test_the_first_faq_can_be_added_to_an_empty_collection(self):
+        home = HomePage.objects.get(pk=self.home.pk)
+        home.faqs = []
+        home.save_revision().publish()
+        self.assertEqual(FaqItem.objects.count(), 0)
+        batch = self.batch()
+        proposals.add_faq(self.publisher, batch_id=batch, question_en="First TEST question?",
+                          answer_en="Yes.", question_ar="سؤال؟", answer_ar="نعم.",
+                          oauth_client=self.oauth_client)
+        result = self.execute(self.prepare(batch))
+        self.assertEqual(result["applied_count"], 1)
+        self.assertEqual(FaqItem.objects.get().question_en, "First TEST question?")
+
+    def test_a_created_faq_keeps_its_live_position_in_the_preserved_draft(self):
+        home = HomePage.objects.get(pk=self.home.pk)
+        draft = home.serializable_data()
+        draft["faqs"] = [r for r in draft["faqs"] if r["pk"] != self.faqs[1].pk]  # draft drops one
+        draft["faqs"].append({"pk": None, "question_en": "Draft-only question", "sort_order": 9,
+                              "question_ar": "", "answer_en": "x", "answer_ar": "",
+                              "featured": False})
+        home.with_content_json(draft).save_revision(user=self.other_publisher)
+        batch = self.batch()
+        proposals.add_faq(self.publisher, batch_id=batch, question_en="Added TEST question?",
+                          answer_en="Yes.", question_ar="سؤال؟", answer_ar="نعم.",
+                          oauth_client=self.oauth_client)
+        try:
+            self.execute(self.prepare(batch))
+        except ContentError as problem:
+            # A draft that removes an FAQ does not block adding one; anything else is a bug.
+            self.fail(str(problem))
+        live = FaqItem.objects.get(question_en="Added TEST question?")
+        rows = HomePage.objects.get(pk=self.home.pk).latest_revision.content["faqs"]
+        in_draft = [r for r in rows if r.get("pk") == live.pk]
+        self.assertEqual(len(in_draft), 1)
+        self.assertEqual(in_draft[0]["sort_order"], live.sort_order)
+
+    def test_a_reorder_is_published_whole_or_not_at_all(self):
+        batch = self.batch()
+        proposals.reorder_faq(self.publisher, batch_id=batch,
+                              faq_ids=[f"faq:{f.pk}" for f in reversed(self.faqs)],
+                              oauth_client=self.oauth_client)
+        moves = ContentChange.objects.filter(field="sort_order", status=ContentChange.PROPOSED)
+        self.assertGreater(moves.count(), 1)
+        one = moves.first()
+        summary_error = None
+        try:
+            summary = self.prepare(batch, exclude_change_ids=[str(one.uuid)])
+        except ContentError as problem:
+            summary_error = str(problem)
+            summary = None
+        if summary is not None:
+            self.assertFalse([i for i in summary["included"] if i["field"] == "sort_order"])
+        else:
+            self.assertIn("reorder", summary_error)
+        before = list(FaqItem.objects.order_by("pk").values_list("sort_order", flat=True))
+        self.assertEqual(before, [0, 1, 2])
+
+    def test_a_field_missing_from_an_old_draft_is_not_a_conflict(self):
+        cat = ProductCategory.objects.get(pk=self.cat.pk)
+        draft = cat.serializable_data()
+        for row in draft["supplies"]:
+            if row["pk"] == self.supply.pk:
+                del row["source"]  # as if the field had been added after the draft was saved
+        cat.with_content_json(draft).save_revision(user=self.other_publisher)
+        revision = ProductCategory.objects.get(pk=self.cat.pk).latest_revision
+        content = revision.content
+        for row in content["supplies"]:
+            row.pop("source", None) if row["pk"] == self.supply.pk else None
+        revision.content = content
+        revision.save(update_fields=["content"])
+        batch = self.batch()
+        self.propose(batch, self.sid(self.supply), values={"source": "TEST p.77"})
+        summary = self.prepare(batch)
+        self.assertEqual(summary["included_count"], 1)

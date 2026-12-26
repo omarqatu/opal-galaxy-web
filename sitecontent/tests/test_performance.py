@@ -93,3 +93,37 @@ class QueryCountTests(TestCase):
         large = run(1, 12)  # same single boundary, six times the changes
         self.assertLessEqual(large[0], small[0] + 2, (small, large))
         self.assertLessEqual(large[1], small[1] + 2, (small, large))
+
+    def test_proposing_reviewing_and_auditing_are_bounded_per_resource(self):
+        """These paths are linear in the number of resources (each is validated and resolved);
+        the bound below says how linear, so a new per-field or per-row query is noticed."""
+        from sitecontent import audit as audit_module
+        self.grow()
+
+        def run(n):
+            batch = proposals.create_batch(self.publisher, title="TEST",
+                                           oauth_client=self.oauth_client)["batch_id"]
+            changes = [{"resource_id": f"supply:tst-cat0/testbrand{b}",
+                        "values": {"source": f"TEST {n}.{b}", "source_type": "official_site"}}
+                       for b in range(n)]
+            proposed = count(lambda: proposals.propose(self.publisher, batch_id=batch,
+                                                       changes=changes,
+                                                       oauth_client=self.oauth_client))
+            reviewed = count(lambda: proposals.review_batch(self.publisher, batch_id=batch))
+            summary = operations.prepare_publication(self.publisher, batch_id=batch,
+                                                     oauth_client=self.oauth_client)
+            operations.execute(self.publisher, operation_id=summary["operation_id"],
+                               confirmation_reference_given=summary["confirmation_reference"],
+                               kind="publish", oauth_client=self.oauth_client)
+            audited = count(lambda: audit_module.audit(self.publisher,
+                                                       operation_id=summary["operation_id"]))
+            compared = count(lambda: audit_module.compare(self.publisher,
+                                                          operation_id=summary["operation_id"]))
+            return proposed, reviewed, audited, compared
+
+        small, large = run(2), run(12)
+        per_resource = [(l - s) / 10 for s, l in zip(small, large)]
+        names = ("propose", "review_batch", "post_publication_audit", "compare")
+        bounds = (16, 3, 12, 6)  # queries per additional resource (two fields each)
+        for name, value, bound in zip(names, per_resource, bounds):
+            self.assertLessEqual(value, bound, (name, small, large))

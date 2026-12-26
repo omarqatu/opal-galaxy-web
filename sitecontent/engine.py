@@ -118,6 +118,11 @@ def _child_rows(obj, relation, content=None):
     return cache[relation]
 
 
+#: A field missing from a draft's stored JSON (the field was added to the model after the draft
+#: was saved). The draft does not change it, so it is no conflict.
+ABSENT = object()
+
+
 def current_value(boundary, patch, *, content=None):
     """The value of the patched field in the live object (or in ``content`` if given).
 
@@ -128,6 +133,8 @@ def current_value(boundary, patch, *, content=None):
     if patch["kind"] == "create":
         return True, None
     if not relation:
+        if content is not None and patch["field"] not in content:
+            return True, ABSENT
         raw = content.get(patch["field"]) if content is not None else getattr(boundary,
                                                                                patch["field"])
         return True, _canonical_from(f, raw)
@@ -135,6 +142,8 @@ def current_value(boundary, patch, *, content=None):
     row = rows.get(patch["object_pk"])
     if row is None:
         return False, None
+    if content is not None and patch["field"] not in row:
+        return True, ABSENT
     raw = row.get(patch["field"]) if content is not None else getattr(row, patch["field"])
     return True, _canonical_from(f, raw)
 
@@ -176,6 +185,10 @@ def boundary_blockers(user, obj) -> list[tuple[str, str]]:
                                          "rejected there, not through Content MCP."))
         if obj.alias_of_id:
             problems.append(("alias", "The page is an alias; edit the original page."))
+        if registry.is_legal_page(obj):
+            problems.append(("legal_page", "Legal notices are never changed through Content MCP."))
+        if obj.get_view_restrictions().exists():
+            problems.append(("restricted", "The page is behind a view restriction."))
     if user is not None and not native_publish_allowed(user, obj):
         problems.append(("native_permission", "This account does not hold the Wagtail permission "
                                               "needed to publish this item."))
@@ -224,7 +237,8 @@ def check_patches(user, patches, *, lock=False) -> tuple[dict, list[PatchProblem
                         patch, "draft_removed_item",
                         f"An unpublished draft of {key} removes {patch['resource_id']}. Publish or "
                         "discard that draft in the Wagtail admin first."))
-                elif draft_value not in (patch["expected"], patch["new"]):
+                elif draft_value is not ABSENT and draft_value not in (patch["expected"],
+                                                                       patch["new"]):
                     problems.append(PatchProblem(
                         patch, "draft_conflict",
                         f"An unpublished draft of {key} also changes {patch['resource_id']} "
@@ -276,6 +290,20 @@ def _apply_to_content(content, patches, *, created_pks=None):
                 break
 
 
+def _with_created_positions(fresh, patches, created_map):
+    """Created rows carry the position they were given live, so the rebased draft does not
+    compute a different one from its own rows."""
+    out = []
+    for patch in patches:
+        if patch["kind"] == "create" and created_map.get(patch["create_key"]):
+            pk = created_map[patch["create_key"]]
+            for row in getattr(fresh, patch["relation"]).all():
+                if row.pk == pk and hasattr(row, "sort_order"):
+                    patch = {**patch, "new": {**patch["new"], "sort_order": row.sort_order}}
+        out.append(patch)
+    return out
+
+
 def _digest(content, patches) -> str:
     """A digest of everything in ``content`` that the patches do not name."""
     touched = _touched(patches)
@@ -287,7 +315,10 @@ def _digest(content, patches) -> str:
     for key, value in content.items():
         if key in VOLATILE:
             continue
-        if isinstance(value, list) and value and isinstance(value[0], dict) and "pk" in value[0]:
+        # An empty list is an empty child relation (modelcluster writes [] for one), and must
+        # compare equal to a relation whose only rows are the ones this publication created.
+        if isinstance(value, list) and (not value or (isinstance(value[0], dict)
+                                                      and "pk" in value[0])):
             rows = {}
             for row in value:
                 if row.get("pk") is None or _is_created(row, patches):
@@ -413,7 +444,8 @@ def _apply_revisioned(user, obj, patches):
     draft_revision_after = None
     if draft_content is not None:
         rebased = json.loads(json.dumps(draft_content, default=str))
-        _apply_to_content(rebased, patches, created_pks=created_map)
+        _apply_to_content(rebased, _with_created_positions(fresh, patches, created_map),
+                          created_pks=created_map)
         draft_obj = fresh.with_content_json(rebased)
         # The draft is kept exactly as the editor left it plus the published change. clean=False
         # because a draft is allowed to be incomplete, and it is not ours to validate. Logged as

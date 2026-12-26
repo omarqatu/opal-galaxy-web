@@ -180,6 +180,19 @@ AI-editor account (Content editors) can never publish or restore, whatever its t
 | `OPAL_MCP_CONTENT_ENABLED` | `0` | Off: tools hidden from `tools/list`, every call refused (including execution of something prepared earlier), consent page offers nothing, instructions omit content. |
 | `OPAL_CONTENT_PUBLISHING_POLICY` | `bulk_publishing` | Only Policy 2 is operational. `manual_review` (Policy 1), `autonomous_publishing` (Policy 3) and any unknown value **fail closed**: nothing can be prepared or published. |
 | `OPAL_MCP_PUBLICATION_REQUEST_MINUTES` | existing | Lifetime of a prepared operation (reused from the gallery). |
+| `OPAL_CONTENT_FORBIDDEN_TERMS` | empty | Comma-separated terms that must never be published (e.g. the founder's name). A proposal containing one is refused without echoing the term, and the audit reports `forbidden_term`. Set it in the environment so the name is never committed. |
+
+### What each role can read
+
+* Only **public** content: live pages without a view restriction, and live categories with
+  their rows. Unpublished pages, restricted pages and legal notices are neither readable nor
+  editable. Legal notices are recognised by slug (`privacy`, `terms`, `cookies`, …) **or** by
+  title (privacy / terms / cookie / legal, in English or Arabic), and the check runs again when
+  publishing, so renaming a slug does not open one up.
+* **Viewers and editors** see only their own batches and operations. In shared views (a
+  resource's history, sources), the names of other people and connections are withheld.
+* **Publishers and restorers** review everyone's work. They see and may prepare any author's
+  batch (this is how an AI editor's proposals reach a person), with the names behind it.
 
 ---
 
@@ -272,6 +285,10 @@ linked to the one it reverses, and is idempotent.
 | Two operations race on the same field | one wins, the other is cancelled (row locks) |
 | Scheduled, locked, in workflow, alias, not live, no native permission | excluded |
 | Restoration of a field edited since | excluded as a conflict |
+| A selected change withdrawn or replaced after preparation | operation cancelled, nothing changed |
+| Part of an FAQ reorder cannot be included | the whole reorder is excluded (`partial_reorder`) |
+| A field missing from an old draft's stored JSON | not a conflict (the draft does not change it) |
+| The page became a legal notice or restricted after the proposal | excluded at preparation and at execution |
 
 ## 11. Migrations
 
@@ -349,6 +366,37 @@ Both are tested forwards and backwards on PostgreSQL 17 with data present.
   number of selected changes.
 * Not tested in a real Claude or ChatGPT session; the acceptance scenarios run through `/mcp`
   with real local OAuth tokens in the test suite.
+* **Locks serialise Content MCP writers with each other, not with the Wagtail admin.** If an
+  admin "Save draft" is in flight while an execution holds the lock, the editor's revision can
+  become the latest one with the old value (Wagtail inserts the revision before it updates the
+  row). Likewise, a Brand or Contact settings form opened before an execution and saved after it
+  writes its stale values back. Both are ordinary admin last-write-wins behaviour. The
+  post-publication audit (`changed_since`, `preserved_draft_still_latest`) shows when it happened.
+* `round_trip_mismatch` is a warning, not a refusal: the public renderer would merge or split the
+  items differently from the structured input. It is shown at proposal and in the summary,
+  because some merges are intended.
+* Audits return at most 500 findings, most severe first. `truncated` says when the cap was hit;
+  narrow the scope or use `min_severity`. Source lists return at most 200, and `total` is the
+  true count.
+* Times are minutes (`HH:MM`); a stored value with seconds reads as its minute.
+
+## 15a. Measured query counts (PostgreSQL 17, test suite)
+
+The small site has 2 categories × 2 brands; the grown site has 6 × 12 = 72 catalogue rows.
+
+| Path | Small | Grown | Note |
+|---|---|---|---|
+| list supply (100/page), missing sources, catalogue by category or brand | 2 | 2 | constant |
+| get one resource / list FAQ | 3 / 3 | 3 / 3 | constant |
+| audit all | 18 | 16 | constant |
+| prepare publication, 2 vs 12 changes on one category | 15 | 15 | constant per boundary |
+| execute publication, 2 vs 12 changes on one category | 109 | 109 | constant in the number of changes; grows with the category's rows (Wagtail revision publish) |
+| propose, 2 vs 12 resources (2 fields each) | 21 | 115 | ≈ 9 per resource (validation and resolution) |
+| review batch | 7 | 17 | 1 per resource |
+| post-publication audit (renders EN + AR once per row) | 11 | 49 | ≈ 4 per resource |
+| compare (no rendering) | 7 | 25 | ≈ 2 per resource |
+
+These bounds are enforced in `sitecontent/tests/test_performance.py`.
 
 ## 16. Deferred
 

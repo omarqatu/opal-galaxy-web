@@ -86,6 +86,16 @@ def may_restore(user) -> bool:
     return _has(user, RESTORE)
 
 
+def may_see_others(user) -> bool:
+    """Publishers review everyone's work, so they see every batch and operation with the names
+    of the people and connections behind them. Viewers and editors see only their own."""
+    return may_publish(user) or may_restore(user)
+
+
+def visible_to(user, owner_id) -> bool:
+    return may_see_others(user) or (user is not None and owner_id == user.pk)
+
+
 def require(user, check, message):
     require_enabled()
     if not check(user):

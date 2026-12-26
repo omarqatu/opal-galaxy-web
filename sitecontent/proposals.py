@@ -15,6 +15,7 @@ from django.db import transaction
 from . import formatting, registry
 from .models import ContentBatch, ContentChange, TechnicalSource
 from .permissions import (ContentError, ContentNotFound, ContentPermissionRefused, may_publish,
+                          visible_to,
                           require_propose, require_view)
 from .registry import RESOURCES, to_canonical
 from .resources import contact_settings, describe, faq_locations, resolve, resolve_object
@@ -55,7 +56,7 @@ def get_batch(user, batch_id, *, for_write=False) -> ContentBatch:
     (require_propose if for_write else require_view)(user)
     batch = ContentBatch.objects.filter(uuid=_uuid(batch_id)).first() or \
         ContentBatch.objects.filter(reference=str(batch_id).strip()).first()
-    if batch is None:
+    if batch is None or not visible_to(user, batch.created_by_id):
         raise ContentNotFound(f"No content batch {batch_id}.")
     if for_write:
         if batch.status != ContentBatch.OPEN:
@@ -144,12 +145,41 @@ def _parse_value(resource_type, name, value):
         raise ContentError(f"{name} must be one of: {', '.join(c[0] for c in f.choices)}.")
     if "<" in text and re.search(r"<\s*/?\s*[A-Za-z][^>]*>", text):
         raise ContentError(f"{name}: HTML is not allowed; these fields are plain text.")
+    term = forbidden_term(text)
+    if term:
+        raise ContentPermissionRefused(
+            f"{name} contains a term that must never appear on this website (configured in "
+            "OPAL_CONTENT_FORBIDDEN_TERMS). Remove it.")
     return text
 
 
-def _language_warnings(values):
+def forbidden_term(text) -> str | None:
+    """The first configured forbidden term in ``text``, or None. Never echoed back in messages."""
+    from django.conf import settings
+    lowered = str(text or "").casefold()
+    for term in getattr(settings, "OPAL_CONTENT_FORBIDDEN_TERMS", []) or []:
+        if term and term.casefold() in lowered:
+            return term
+    return None
+
+
+def _language_warnings(values, live=None):
+    """Warnings about language and bilingual pairs. ``live`` is the resource's current values,
+    when known, so a cleared or one-sided edit can be noticed."""
     warnings = []
+    live = live or {}
     for name, value in values.items():
+        base, _, lang = name.rpartition("_")
+        if lang in ("en", "ar") and isinstance(value, str):
+            other = f"{base}_{'ar' if lang == 'en' else 'en'}"
+            if other in live and other not in values:
+                if not value and (live.get(other) or "").strip():
+                    warnings.append(f"{name} would be emptied while {other} keeps its text; the "
+                                    f"{'Arabic' if lang == 'ar' else 'English'} page would then "
+                                    "show a fallback.")
+                elif value and (live.get(other) or "").strip():
+                    warnings.append(f"Only {name} changes; check that {other} still says the same "
+                                    "thing and propose it too if not.")
         if not isinstance(value, str) or not value:
             continue
         if name.endswith("_ar") and not _ARABIC.search(value):
@@ -200,7 +230,9 @@ def validate_resource_values(resolved, values, *, intended_groups=None):
             raise ContentError(f"{name} is not an editable field of {spec.name}. Editable: "
                                f"{', '.join(spec.fields)}.")
         canonical[name] = _parse_value(spec.name, name, value)
-    warnings = _language_warnings(canonical)
+    live_text = {n: getattr(resolved.obj, n, None) for n in spec.fields
+                 if n.endswith(("_en", "_ar"))}
+    warnings = _language_warnings(canonical, live_text)
     analysis = {}
     if spec.name == "supply":
         live = {n: to_canonical(registry.model_field("supply", n), getattr(resolved.obj, n))
@@ -450,12 +482,19 @@ def review_batch(user, *, batch_id, withdraw_change_ids=None, link_source_ids=No
         batch.save(update_fields=["status", "updated"])
     summary = batch_summary(batch)
     # Live values now, so a reader can see which proposals went stale.
+    # One query for the changes and one resolution per object, however many fields it has.
+    by_id = {str(c.uuid): c for c in batch.changes.filter(status=ContentChange.PROPOSED,
+                                                          kind=ContentChange.SET)}
+    resolved_cache = {}
     for entry in summary["changes"]:
         if entry["kind"] != "set" or entry["status"] != ContentChange.PROPOSED:
             continue
         try:
-            change = batch.changes.get(uuid=entry["change_id"])
-            resolved = resolve_object(change.resource_type, change.object_pk)
+            change = by_id[entry["change_id"]]
+            key = (change.resource_type, change.object_pk)
+            if key not in resolved_cache:
+                resolved_cache[key] = resolve_object(*key)
+            resolved = resolved_cache[key]
             now = to_canonical(registry.model_field(resolved.resource_type, entry["field"]),
                                getattr(resolved.obj, entry["field"]))
             entry["live_value_now"] = now

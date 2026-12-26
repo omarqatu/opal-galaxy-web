@@ -123,11 +123,12 @@ def validate(user, *, resource_id="", values=None, model_groups=None, specificat
 
 
 def audit_content(user, *, scope="all", brand="", category="", resource_id="", operation_id="",
-                  days=7, compare_only=False, **_):
+                  days=7, compare_only=False, min_severity="info", **_):
     if compare_only:
         return _run(audit.compare, user, operation_id=operation_id)
     return _run(audit.audit, user, scope=scope, brand=brand, category=category,
-                resource_id=resource_id, operation_id=operation_id, days=days)
+                resource_id=resource_id, operation_id=operation_id, days=days,
+                min_severity=min_severity)
 
 
 # ---------------------------------------------------------------- editorial changes
@@ -302,7 +303,9 @@ CONTENT_TOOLS = [
                                                 "recent", "operation"]},
            "brand": _S, "category": _S, "resource_id": _S, "operation_id": _S,
            "days": {"type": "integer", "minimum": 1, "maximum": 90},
-           "compare_only": {"type": "boolean"}}, [], audit_content, read_only=True),
+           "compare_only": {"type": "boolean"},
+           "min_severity": {"type": "string", "enum": ["error", "warning", "info"]}}, [],
+          audit_content, read_only=True),
     _tool("opal_content_create_batch", CONTENT_WRITE_SCOPE,
           "Start a content batch (a named set of proposals). Returns batch_id and a reference. "
           "Nothing public changes.",

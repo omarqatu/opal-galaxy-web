@@ -226,6 +226,11 @@ OPAL_MCP_ALBUMS_ENABLED = env_bool("OPAL_MCP_ALBUMS_ENABLED", False)
 # Turning it on grants nothing by itself: content scopes are consent-only and every action also
 # needs the account's own Django and Wagtail permissions.
 OPAL_MCP_CONTENT_ENABLED = env_bool("OPAL_MCP_CONTENT_ENABLED", False)
+# Words that must never be published through Content MCP (for example the founder's name, which
+# never appears on the site). Comma separated, matched case-insensitively. Set in the
+# environment, not in the repository, so the name itself is never committed.
+OPAL_CONTENT_FORBIDDEN_TERMS = [t.strip() for t in os.environ.get(
+    "OPAL_CONTENT_FORBIDDEN_TERMS", "").split(",") if t.strip()]
 # The publishing policy. Only "bulk_publishing" (Policy 2) is operational; anything else -- the
 # reserved "manual_review" and "autonomous_publishing", or a typo -- refuses every publication.
 OPAL_CONTENT_PUBLISHING_POLICY = os.environ.get("OPAL_CONTENT_PUBLISHING_POLICY",

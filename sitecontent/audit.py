@@ -23,7 +23,7 @@ from django.utils.html import strip_tags
 
 from . import formatting, registry
 from .models import ContentOperation, ContentOperationItem, TechnicalSource
-from .permissions import ContentError, ContentNotFound, require_view
+from .permissions import ContentError, ContentNotFound, may_see_others, require_view, visible_to
 from .registry import to_canonical
 from .resources import (boundary_state, faq_locations, resolve, resolve_object,
                         supplies_for_audit)
@@ -156,8 +156,11 @@ def completeness(supplies) -> dict:
                            "says anything about accuracy.")}
 
 
+SEVERITY_ORDER = {"error": 0, "warning": 1, "info": 2}
+
+
 def audit(user, *, scope="all", brand="", category="", resource_id="", operation_id="",
-          days=7) -> dict:
+          days=7, min_severity="info") -> dict:
     require_view(user)
     if scope == "operation" or operation_id:
         return audit_publication(user, operation_id=operation_id)
@@ -175,7 +178,11 @@ def audit(user, *, scope="all", brand="", category="", resource_id="", operation
                 operation__state=ContentOperation.EXECUTED, operation__executed_at__gte=since)
             supply_ids = list(items.filter(resource_type="supply").values_list("object_pk",
                                                                                  flat=True))
+            seen = set()
             for item in items.exclude(resource_type="supply").order_by("pk"):
+                if (item.resource_type, item.object_pk) in seen:
+                    continue
+                seen.add((item.resource_type, item.object_pk))
                 try:
                     findings += _audit_resolved(resolve_object(item.resource_type, item.object_pk))
                 except ContentError:
@@ -196,14 +203,43 @@ def audit(user, *, scope="all", brand="", category="", resource_id="", operation
             findings += _audit_categories(category)
     else:
         raise ContentError("scope must be all, brand, category, resource, recent or operation.")
+    findings += _forbidden_findings(scope, supplies, resource_id)
     by_severity = defaultdict(int)
     for f in findings:
         by_severity[f["severity"]] += 1
+    if min_severity not in SEVERITY_ORDER:
+        raise ContentError("min_severity must be error, warning or info.")
+    findings = [f for f in findings
+                if SEVERITY_ORDER[f["severity"]] <= SEVERITY_ORDER[min_severity]]
+    # Most severe first, so truncation drops information, never errors.
+    findings.sort(key=lambda f: SEVERITY_ORDER[f["severity"]])
     truncated = len(findings) > MAX_FINDINGS
     return {"scope": scope, "findings": findings[:MAX_FINDINGS], "truncated": truncated,
+            "truncation_note": (f"Only the first {MAX_FINDINGS} findings (most severe first) "
+                                "are returned; narrow the scope or raise min_severity."
+                                if truncated else None),
             "counts": dict(by_severity), "total_findings": len(findings),
             "completeness": completeness(supplies) if supplies else None,
             "read_only": True, "limitation": LIMITATION}
+
+
+def _forbidden_findings(scope, supplies, resource_id) -> list[dict]:
+    """Configured forbidden terms (e.g. the founder's name) anywhere in editable text."""
+    from django.conf import settings
+
+    from .proposals import forbidden_term
+    from .resources import list_text_objects
+    if not getattr(settings, "OPAL_CONTENT_FORBIDDEN_TERMS", None):
+        return []
+    out = []
+    for rid, obj, fields in list_text_objects(scope, supplies, resource_id):
+        for name in fields:
+            if forbidden_term(getattr(obj, name, "")):
+                out.append(_finding("error", rid, name, "forbidden_term", "invalid",
+                                    "This field contains a term configured as never to appear "
+                                    "on the website (OPAL_CONTENT_FORBIDDEN_TERMS).",
+                                    "Propose the text without it."))
+    return out
 
 
 def _audit_resolved(resolved) -> list[dict]:
@@ -220,7 +256,7 @@ def _audit_resolved(resolved) -> list[dict]:
 def _audit_categories(slug=""):
     from catalog.models import KnowItem, ProductCategory
     out = []
-    cats = ProductCategory.objects.all()
+    cats = ProductCategory.objects.filter(live=True)
     if slug:
         cats = cats.filter(slug=slug)
     for c in cats:
@@ -273,17 +309,17 @@ def _audit_everything_else():
     out = _audit_categories()
     for b in Brand.objects.all():
         out += _bilingual(f"brand:{b.slug}", b, registry.RESOURCES["brand"].fields)
-    home = HomePage.objects.first()
+    home = HomePage.objects.live().public().first()
     if home is not None:
         out += _bilingual(f"page:{home.pk}", home, registry.RESOURCES["page_home"].fields)
         out += _audit_seo(home)
         for f in FaqItem.objects.filter(page=home):
             out += _bilingual(f"faq:{f.pk}", f, registry.RESOURCES["faq"].fields)
-    for p in ServicePage.objects.all():
+    for p in ServicePage.objects.live().public():
         out += _bilingual(f"page:{p.pk}", p, registry.RESOURCES["page_service"].fields)
-    for i in ServiceItem.objects.select_related("page"):
+    for i in ServiceItem.objects.filter(page__live=True).select_related("page"):
         out += _bilingual(f"service_item:{i.pk}", i, registry.RESOURCES["service_item"].fields)
-    for p in ContentPage.objects.exclude(slug__in=registry.LEGAL_PAGE_SLUGS):
+    for p in [p for p in ContentPage.objects.live().public() if not registry.is_legal_page(p)]:
         out += _bilingual(f"page:{p.pk}", p, registry.RESOURCES["page_content"].fields)
     try:
         out += _audit_hours(resolve("working_hours").obj)
@@ -331,12 +367,14 @@ def verify_supply_rendering(supply) -> dict:
 
 
 # ---------------------------------------------------------------- post-publication
-def audit_publication(user, *, operation_id="") -> dict:
+def audit_publication(user, *, operation_id="", render=True) -> dict:
     """Verify an executed operation against the application state, read-only."""
     require_view(user)
     if not operation_id:
-        operation = ContentOperation.objects.filter(state=ContentOperation.EXECUTED).order_by(
-            "-executed_at").first()
+        latest = ContentOperation.objects.filter(state=ContentOperation.EXECUTED)
+        if not may_see_others(user):
+            latest = latest.filter(user=user)
+        operation = latest.order_by("-executed_at").first()
         if operation is None:
             raise ContentNotFound("No content operation has been executed yet.")
     else:
@@ -345,13 +383,14 @@ def audit_publication(user, *, operation_id="") -> dict:
             operation = ContentOperation.objects.filter(uuid=uuid.UUID(str(operation_id))).first()
         except ValueError:
             operation = ContentOperation.objects.filter(reference=str(operation_id).strip()).first()
-        if operation is None:
+        if operation is None or not visible_to(user, operation.user_id):
             raise ContentNotFound(f"No operation {operation_id}.")
     if operation.state != ContentOperation.EXECUTED:
         return {"operation": operation.reference, "state": operation.state,
                 "failure": operation.failure, "applied": False,
                 "note": "This operation was not executed, so nothing it describes is public."}
     results, ok = [], True
+    rendered = {}  # one render per catalogue row, however many of its fields changed
     for item in operation.items.all():
         entry = {"resource_id": item.resource_id, "field": item.field, "kind": item.kind,
                  "before": item.before_value, "intended_after": item.after_value,
@@ -387,7 +426,13 @@ def audit_publication(user, *, operation_id="") -> dict:
                 entry["preserved_draft_still_latest"] = (state["latest_revision_id"] ==
                                                          item.draft_revision_after)
         if item.resource_type == "supply":
-            entry["rendering"] = verify_supply_rendering(resolved.obj)
+            if not render:
+                entry["rendering"] = None
+            else:
+                if item.object_pk not in rendered:
+                    rendered[item.object_pk] = verify_supply_rendering(resolved.obj)
+                entry["rendering"] = rendered[item.object_pk]
+        if item.resource_type == "supply" and entry.get("rendering") is not None:
             if not all(v["models_block_ltr_english"] and not v["items_missing_from_html"]
                        for v in entry["rendering"].values()):
                 ok = False
@@ -402,7 +447,9 @@ def audit_publication(user, *, operation_id="") -> dict:
         results.append(entry)
     return {"operation": operation.reference, "operation_id": str(operation.uuid),
             "type": operation.operation, "executed_at": operation.executed_at.isoformat(),
-            "executed_by": operation.username, "oauth_client": operation.oauth_client_name,
+            "executed_by": operation.username if visible_to(user, operation.user_id) else None,
+            "oauth_client": (operation.oauth_client_name if visible_to(user, operation.user_id)
+                             else None),
             "approval_mechanism": operation.approval_mechanism,
             "restores": operation.restores.reference if operation.restores_id else None,
             "restored_by": [r.reference for r in operation.restorations.filter(
@@ -418,7 +465,7 @@ def audit_publication(user, *, operation_id="") -> dict:
 
 def compare(user, *, operation_id) -> dict:
     """Before/after of an executed operation, field by field (a lighter post-publication view)."""
-    data = audit_publication(user, operation_id=operation_id)
+    data = audit_publication(user, operation_id=operation_id, render=False)
     return {"operation": data["operation"], "items": [
         {"resource_id": i["resource_id"], "field": i["field"], "before": i["before"],
          "after": i["intended_after"], "now": i.get("current_value"), "status": i["status"]}

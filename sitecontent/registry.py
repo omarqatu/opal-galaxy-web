@@ -17,13 +17,26 @@ What is deliberately absent, so the absence reads as a decision:
 from __future__ import annotations
 
 from dataclasses import dataclass, field
+import re
 from decimal import Decimal, InvalidOperation
 
 from django.apps import apps
 from django.db import models
 
 #: ContentPage slugs that are legal notices and are never editable through Content MCP.
-LEGAL_PAGE_SLUGS = ("privacy",)
+LEGAL_PAGE_SLUGS = ("privacy", "privacy-policy", "terms", "terms-and-conditions", "cookies",
+                    "cookie-policy", "legal", "imprint")
+_LEGAL_TITLE = re.compile(r"privacy|terms|cookie|legal|imprint|الخصوصية|الشروط|الأحكام",
+                          re.IGNORECASE)
+
+
+def is_legal_page(page) -> bool:
+    """A legal notice, by slug or by title, whatever its slug is renamed to later. Never editable
+    or readable through Content MCP."""
+    if getattr(page, "slug", "") in LEGAL_PAGE_SLUGS:
+        return True
+    titles = " ".join(str(getattr(page, n, "") or "") for n in ("title", "title_en", "title_ar"))
+    return bool(_LEGAL_TITLE.search(titles))
 
 #: Fields whose new or materially changed values are technical claims needing evidence.
 TECHNICAL_FIELDS = ("models_text", "specs", "nominal_tons_min", "nominal_tons_max", "pending")

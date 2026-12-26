@@ -38,7 +38,8 @@ from django.utils import timezone
 from . import engine, formatting, registry
 from .models import ContentBatch, ContentChange, ContentOperation, ContentOperationItem
 from .permissions import (ContentConflict, ContentDisabled, ContentError, ContentNotFound,
-                          require_publish, require_restore, require_view)
+                          may_see_others, require_publish, require_restore, require_view,
+                          visible_to)
 from .proposals import get_batch
 from .registry import RESOURCES
 from .resources import faq_locations, public_locations, resolve_object
@@ -69,8 +70,9 @@ def active_policy() -> str:
     policy = POLICIES.get(name)
     if policy is None or not policy["operational"]:
         raise ContentDisabled(
-            f"The content publishing policy {name!r} is not operational on this site; nothing can "
-            "be published through Content MCP. Only 'bulk_publishing' is implemented.")
+            "The configured content publishing policy is not operational on this site; nothing "
+            "can be published through Content MCP. Only 'bulk_publishing' (Policy 2) is "
+            "implemented.")
     return name
 
 
@@ -244,13 +246,43 @@ def _summarise(operation, included, excluded, state, policy):
 
 
 def _describe_patch(patch, sources=()):
-    return {"change_id": patch.get("change_id"), "resource_id": patch["resource_id"],
-            "resource_type": patch["resource_type"], "boundary": patch["boundary"],
-            "field": patch["field"],
-            "kind": patch["kind"], "before": patch["expected"], "after": patch["new"],
-            "public_locations": _location_for(patch),
-            "source_references": list(sources),
-            "rendering": _rendering(patch)}
+    out = {"change_id": patch.get("change_id"), "resource_id": patch["resource_id"],
+           "resource_type": patch["resource_type"], "boundary": patch["boundary"],
+           "label": _label(patch), "field": patch["field"],
+           "kind": patch["kind"], "before": patch["expected"], "after": patch["new"],
+           "public_locations": _location_for(patch),
+           "source_references": list(sources),
+           "rendering": _rendering(patch),
+           "warnings": _patch_warnings(patch)}
+    if patch["field"] == "sort_order" and patch["kind"] == "set":
+        # Stored 0-based; people count from 1.
+        out["position_before"] = (patch["expected"] + 1) if patch["expected"] is not None else None
+        out["position_after"] = patch["new"] + 1
+    return out
+
+
+def _label(patch):
+    """A human name for the item, so the person approving does not read bare ids."""
+    from .resources import label_for
+    if patch["kind"] == "create":
+        return f"New FAQ: {patch['new'].get('question_en', '')}"
+    try:
+        return label_for(_resolved(patch["resource_type"], patch["object_pk"]))
+    except ContentError:
+        return patch["resource_id"]
+
+
+def _patch_warnings(patch):
+    """Warnings raised at proposal time, recomputed so the approver sees them too."""
+    from .proposals import _language_warnings
+    values = patch["new"] if patch["kind"] == "create" else {patch["field"]: patch["new"]}
+    warnings = _language_warnings(values) if isinstance(values, dict) else []
+    if patch["field"].startswith("working_hours_note_") and patch["new"]:
+        warnings.append("This note never expires automatically; it stays until removed.")
+    rendering = _rendering(patch) or {}
+    warnings += [i["message"] for i in rendering.get("issues", []) if i.get("severity") ==
+                 "warning"]
+    return warnings
 
 
 # ---------------------------------------------------------------- publication
@@ -310,6 +342,8 @@ def _prepare_publication(user, *, batch_id, include_change_ids=None, exclude_cha
                            "publish in parts.")
     patches = [_patch_from_change(c) for c in kept]
     patches = _drop_problems(user, patches, excluded)
+    patches = _keep_faq_order_whole(patches, excluded, batch.changes.filter(
+        status=ContentChange.PROPOSED, resource_type="faq", field="sort_order").count())
     if not patches:
         raise ContentError("Nothing can be published from this selection: "
                            + " ".join(f"[{e['resource_id']} {e['field']}: {e['reason']}]"
@@ -317,6 +351,21 @@ def _prepare_publication(user, *, batch_id, include_change_ids=None, exclude_cha
     return _create_operation(user, ContentOperation.PUBLISH, policy, patches, excluded,
                              oauth_client=oauth_client, channel=channel, batch=batch,
                              selection=[p["change_id"] for p in patches])
+
+
+def _keep_faq_order_whole(patches, excluded, expected):
+    """An FAQ order is one decision: publish (or restore) every position of it or none. Half an
+    order leaves duplicate or unintended positions on the page."""
+    order = [p for p in patches if p["resource_type"] == "faq" and p["field"] == "sort_order"
+             and p["kind"] == "set"]
+    if not order or len(order) == expected:
+        return patches
+    for p in order:
+        excluded.append({"change_id": p.get("change_id"), "resource_id": p["resource_id"],
+                         "label": _label(p), "field": p["field"], "code": "partial_reorder",
+                         "reason": "Part of an FAQ reorder could not be included, so none of the "
+                                   "reorder is; an order is published whole or not at all."})
+    return [p for p in patches if p not in order]
 
 
 def _catalogue_slugs(change):
@@ -346,6 +395,7 @@ def _drop_problems(user, patches, excluded):
             kept.append(patch)
         else:
             excluded.append({"change_id": patch.get("change_id"), "resource_id": patch["resource_id"],
+                             "label": _label(patch),
                              "field": patch["field"], "code": problem.code,
                              "reason": problem.message,
                              **({"restores_item": patch["restores_item"]}
@@ -414,6 +464,13 @@ def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_cli
             operation.save(update_fields=["state"])
             refusal = (f"Operation {operation.reference} expired at "
                        f"{operation.expires.isoformat()}. Prepare it again.")
+        elif _no_longer_proposed(operation.patches):
+            operation.state = ContentOperation.CANCELLED
+            operation.failure = ("A selected change was withdrawn or replaced after preparation: "
+                                 + ", ".join(_no_longer_proposed(operation.patches)) + ".")
+            operation.save(update_fields=["state", "failure"])
+            refusal = (f"Nothing was changed. {operation.failure} Prepare the publication again "
+                       "and confirm the new summary.")
         else:
             patches = operation.patches
             state, problems = engine.check_patches(user, patches, lock=True)
@@ -439,12 +496,23 @@ def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_cli
                         logger.exception("Content operation %s failed", operation.reference)
                     operation.state = ContentOperation.FAILED
                     operation.failure = (str(problem) if isinstance(problem, ContentError)
-                                         else f"Unexpected error: {type(problem).__name__}")
+                                         else "An unexpected error occurred; it was logged "
+                                              f"under {operation.reference}.")
                     operation.save(update_fields=["state", "failure"])
                     refusal = f"Nothing was changed: {operation.failure}"
                 else:
                     return result
     raise ContentError(refusal)
+
+
+def _no_longer_proposed(patches) -> list[str]:
+    """Selected changes that were withdrawn or superseded since preparation (restorations carry
+    no change ids and are not affected)."""
+    ids = [p["change_id"] for p in patches if p.get("change_id")]
+    if not ids:
+        return []
+    return sorted(str(c) for c in ContentChange.objects.filter(uuid__in=ids).exclude(
+        status=ContentChange.PROPOSED).values_list("uuid", flat=True))
 
 
 def _record(user, operation, records):
@@ -537,6 +605,8 @@ def prepare_restoration(user, *, operation_id, resource_ids=None, fields=None,
                         "expected": item.after_value, "new": item.before_value,
                         "create_key": None})
     patches = _drop_problems(user, patches, excluded)
+    patches = _keep_faq_order_whole(patches, excluded, source_op.items.filter(
+        resource_type="faq", field="sort_order").count())
     for entry in excluded:
         if entry.get("code") == "live_changed":
             entry["reason"] = ("This field changed after the selected operation; restoring would "
@@ -560,9 +630,9 @@ def history(user, *, operation_id="", batch_id="", resource_id="", page=1, page_
             op = ContentOperation.objects.filter(uuid=_uuid.UUID(str(operation_id))).first()
         except ValueError:
             op = ContentOperation.objects.filter(reference=str(operation_id).strip()).first()
-        if op is None:
+        if op is None or not visible_to(user, op.user_id):
             raise ContentNotFound(f"No operation {operation_id}.")
-        return {"operation": operation_detail(op)}
+        return {"operation": operation_detail(op, user)}
     if batch_id:
         from .proposals import batch_summary
         return {"batch": batch_summary(get_batch(user, batch_id))}
@@ -577,28 +647,34 @@ def history(user, *, operation_id="", batch_id="", resource_id="", page=1, page_
                 "items": [{"operation": i.operation.reference, "operation_id": str(i.operation.uuid),
                            "type": i.operation.operation,
                            "executed_at": i.operation.executed_at.isoformat(),
-                           "by": i.operation.username, "field": i.field,
+                           "by": (i.operation.username if may_see_others(user) else None),
+                           "field": i.field,
                            "before": i.before_value, "after": i.after_value}
                           for i in items[offset:offset + size]]}
-    ops = ContentOperation.objects.order_by("-created")
+    ops = ContentOperation.objects.select_related("restores").order_by("-created")
+    batches = ContentBatch.objects.order_by("-created")
+    if not may_see_others(user):
+        ops, batches = ops.filter(user=user), batches.filter(created_by=user)
     total = ops.count()
-    batches = ContentBatch.objects.order_by("-created")[:10]
-    return {"operations": [_op_line(o) for o in ops[offset:offset + size]], "total": total,
+    batches = batches[:10]
+    return {"operations": [_op_line(o, user) for o in ops[offset:offset + size]], "total": total,
             "page": page, "has_more": offset + size < total,
             "recent_batches": [{"batch_id": str(b.uuid), "reference": b.reference,
                                 "title": b.title, "status": b.status} for b in batches]}
 
 
-def _op_line(op):
+def _op_line(op, viewer=None):
+    people = viewer is None or visible_to(viewer, op.user_id)
     return {"operation_id": str(op.uuid), "reference": op.reference, "type": op.operation,
-            "state": op.state, "by": op.username, "client": op.oauth_client_name,
+            "state": op.state, "by": op.username if people else None,
+            "client": op.oauth_client_name if people else None,
             "created": op.created.isoformat(),
             "executed_at": op.executed_at.isoformat() if op.executed_at else None,
             "restores": op.restores.reference if op.restores_id else None}
 
 
-def operation_detail(op) -> dict:
-    return {**_op_line(op), "policy": op.policy, "approval_mechanism": op.approval_mechanism,
+def operation_detail(op, viewer=None) -> dict:
+    return {**_op_line(op, viewer), "policy": op.policy, "approval_mechanism": op.approval_mechanism,
             "batch": op.batch.reference if op.batch_id else None, "failure": op.failure,
             "items": [{"item_id": i.pk, "resource_id": i.resource_id, "field": i.field,
                        "kind": i.kind, "before": i.before_value, "after": i.after_value,

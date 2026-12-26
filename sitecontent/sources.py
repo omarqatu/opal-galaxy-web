@@ -15,7 +15,10 @@ from django.db import transaction
 from catalog.models import SOURCE_TYPES
 
 from .models import ContentChange, TechnicalSource
-from .permissions import ContentError, ContentNotFound, require_propose, require_view
+from .permissions import (ContentError, ContentNotFound, may_see_others, require_propose,
+                          require_view)
+
+MAX_SOURCES = 200
 from .resources import resolve
 
 LIMITS = {"manufacturer": 120, "title": 300, "url": 500, "market": 120, "edition": 120,
@@ -28,7 +31,7 @@ HONESTY = ("Statuses are recorded as asserted by the account and client that rec
            "external document.")
 
 
-def summary(source: TechnicalSource) -> dict:
+def summary(source: TechnicalSource, *, show_people: bool = True) -> dict:
     return {
         "source_id": source.reference, "status": source.status,
         "verification_basis": source.verification_basis,
@@ -41,7 +44,8 @@ def summary(source: TechnicalSource) -> dict:
         "applies_to_field": source.applies_to_field, "claim": source.claim,
         "verified_on": source.verified_on.isoformat() if source.verified_on else None,
         "supersedes": source.supersedes.reference if source.supersedes_id else None,
-        "recorded_by": source.recorded_by_username, "oauth_client": source.oauth_client_name,
+        "recorded_by": source.recorded_by_username if show_people else None,
+        "oauth_client": source.oauth_client_name if show_people else None,
         "recorded_at": source.created.isoformat(), "notes": source.notes,
     }
 
@@ -156,6 +160,10 @@ def list_sources(user, *, resource_id="", change_id="", include_superseded=True)
         raise ContentError("Give resource_id or change_id.")
     if not include_superseded:
         qs = qs.exclude(status=TechnicalSource.SUPERSEDED)
-    rows = list(qs[:200])
-    return {"sources": [summary(s) for s in rows], "total": len(rows),
+    total = qs.count()
+    rows = list(qs[:MAX_SOURCES])
+    people = may_see_others(user)
+    return {"sources": [summary(s, show_people=people or s.recorded_by_id == user.pk)
+                        for s in rows],
+            "total": total, "truncated": total > MAX_SOURCES,
             "legacy_short_source": legacy, "note": HONESTY}
