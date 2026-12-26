@@ -623,3 +623,58 @@ class SummaryContentTests(Helpers, ContentTestCase):
                     "baseline", "expected_impact", "boundaries"):
             self.assertIn(key, summary)
         json.dumps(summary)  # serialisable
+
+
+class IntegrityGuardTests(Helpers, ContentTestCase):
+    """The after-write checks are defence in depth: they fire only if the engine itself writes
+    more than it was asked to. These tests inject exactly that bug and expect the guard to stop
+    the publication with nothing changed."""
+
+    def test_a_write_to_an_unselected_catalogue_row_is_caught(self):
+        batch = self.batch()
+        self.propose(batch, self.sid(self.supply), values={"source": "TEST p.42"})
+        summary = self.prepare(batch)
+        real = engine._apply_to_content
+        sibling_pk = self.sibling.pk
+
+        def leaky(content, patches, **kwargs):
+            real(content, patches, **kwargs)
+            for row in content.get("supplies", []):
+                if row["pk"] == sibling_pk:
+                    row["source"] = "Leaked into a sibling"
+
+        with mock.patch.object(engine, "_apply_to_content", side_effect=leaky):
+            with self.assertRaises(ContentError) as caught:
+                self.execute(summary)
+        self.assertIn("not selected", str(caught.exception))
+        self.assertEqual(Supply.objects.get(pk=sibling_pk).source, "TEST catalogue p.1")
+        self.assertEqual(Supply.objects.get(pk=self.supply.pk).source, "TEST catalogue p.1")
+
+    def test_a_write_to_an_unselected_settings_field_is_caught(self):
+        from core.models import ContactNumbers
+        batch = self.batch()
+        self.propose(batch, "working_hours", values={"working_hours_note_en": "TEST note"})
+        summary = self.prepare(batch)
+        real_clean = ContactNumbers.clean
+
+        def leaky_clean(obj):
+            real_clean(obj)
+            obj.hours_short_en = "Leaked"
+
+        with mock.patch.object(ContactNumbers, "clean", leaky_clean):
+            with self.assertRaises(ContentError) as caught:
+                self.execute(summary)
+        self.assertIn("not selected", str(caught.exception))
+        contact = ContactNumbers.objects.get(pk=self.contact.pk)
+        self.assertEqual(contact.hours_short_en, "Sat – Thu 8:00 – 18:00")
+        self.assertEqual(contact.working_hours_note_en, "")
+
+    def test_protected_fields_are_named_as_protected(self):
+        batch = self.batch()
+        result = proposals.propose(self.publisher, batch_id=batch, changes=[
+            {"resource_id": "working_hours", "values": {"call_number": "971599999999"}},
+            {"resource_id": self.sid(self.supply), "values": {"brand": 3}}],
+            oauth_client=self.oauth_client)
+        for entry in result["results"]:
+            self.assertEqual(entry["status"], "rejected")
+            self.assertIn("protected", entry["error"])

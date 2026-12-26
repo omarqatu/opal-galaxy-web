@@ -112,13 +112,14 @@ class Fixture:
             return User.objects.get(pk=u.pk)
 
         target.nobody = user("nobody")
-        target.viewer = user("viewer", ["sitecontent.view_content"])
+        target.viewer = user("viewer", ["sitecontent.view_content", "wagtailadmin.access_admin"])
         target.editor = user("aieditor", ["sitecontent.view_content",
-                                          "sitecontent.propose_content"])
+                                          "sitecontent.propose_content",
+                                          "wagtailadmin.access_admin"])
         publisher_perms = ["sitecontent.view_content", "sitecontent.propose_content",
                            "sitecontent.publish_content", "catalog.change_productcategory",
                            "catalog.publish_productcategory", "catalog.change_brand",
-                           "core.change_contactnumbers"]
+                           "core.change_contactnumbers", "wagtailadmin.access_admin"]
         target.publisher = user("publisher", publisher_perms, page_publish=True)
         target.restorer = user("restorer", publisher_perms + ["sitecontent.restore_content"],
                                page_publish=True)

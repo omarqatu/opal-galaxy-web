@@ -77,7 +77,12 @@ def contact_settings():
     site = Site.objects.filter(is_default_site=True).first() or Site.objects.first()
     if site is None:
         raise ContentNotFound("There is no Wagtail site, so there are no working hours.")
-    return ContactNumbers.for_site(site)
+    # Not for_site(): that creates the settings row when it is missing, and reads never write.
+    contact = ContactNumbers.objects.filter(site=site).first()
+    if contact is None:
+        raise ContentNotFound("Working hours have not been set up for this site yet; set them "
+                              "up once in the Wagtail admin (Settings).")
+    return contact
 
 
 def page_resource_type(page) -> str | None:

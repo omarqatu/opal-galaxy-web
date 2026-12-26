@@ -145,9 +145,12 @@ class Role:
 
 
 ROLES = (
-    Role(VIEWERS, (("sitecontent", "view_content"),), (),
+    # wagtailadmin.access_admin: the OAuth consent page lives under /admin/, so an account that
+    # cannot sign in there cannot connect a client at all. It opens no editing form by itself.
+    Role(VIEWERS, (("sitecontent", "view_content"), ("wagtailadmin", "access_admin")), (),
          "Reads and audits content through Content MCP."),
-    Role(EDITORS, (("sitecontent", "view_content"), ("sitecontent", "propose_content")), (),
+    Role(EDITORS, (("sitecontent", "view_content"), ("sitecontent", "propose_content"),
+                   ("wagtailadmin", "access_admin")), (),
          "Reads, audits, prepares proposals and records sources. Cannot publish or restore."),
     Role(PUBLISHERS, (("sitecontent", "view_content"), ("sitecontent", "propose_content"),
                       ("sitecontent", "publish_content"),

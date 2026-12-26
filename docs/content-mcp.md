@@ -1,0 +1,358 @@
+# Content MCP
+
+Content MCP extends the existing Site MCP server (`/mcp`) so that an authorised person, working
+through an AI client such as Claude or ChatGPT, can inspect, audit, propose, publish (under
+Policy 2) and restore **existing** website content. It adds no new transport, no new OAuth
+server and no new confirmation mechanism: it reuses the JSON-RPC endpoint, the OAuth 2.1
+authorization server, the tool registry and the client-mediated confirmation pattern already
+used for the gallery.
+
+**Off by default.** `OPAL_MCP_CONTENT_ENABLED=0` hides every tool and refuses every call.
+Merging this changes nothing on any running site.
+
+The operating guide for an AI agent is [`docs/opal-content-agent.md`](opal-content-agent.md).
+
+---
+
+## 1. Architecture
+
+```
+MCP client ──JSON-RPC──▶ sitemcp/server.py ──▶ sitemcp/content_tools.py  (thin adapters)
+                         (OAuth, scopes,                │
+                          argument checks)              ▼
+                                               sitecontent/  (transport-independent services)
+                                               ├── permissions.py  flag, roles, native permission
+                                               ├── registry.py     allowlisted resources/fields
+                                               ├── resources.py    resolve, read, list, catalogue
+                                               ├── formatting.py   catalogue contract (production renderer)
+                                               ├── validation.py   validate without saving
+                                               ├── proposals.py    batches, changes, FAQ add/reorder
+                                               ├── sources.py      technical source registry
+                                               ├── operations.py   prepare / execute / restore / history
+                                               ├── engine.py       field-level publication engine
+                                               ├── audit.py        audits, post-publication audit
+                                               └── wagtail_hooks.py read-only admin views
+```
+
+Every rule (flag, permission, policy, evidence, validation, locking, binding) lives in
+`sitecontent`. The adapters only unpack arguments, turn `ContentError` into a tool error, and
+carry the descriptions. A future mobile API can call the same service functions and get the same
+answers.
+
+### Data model (`sitecontent` 0001, additive)
+
+| Model | Purpose |
+|---|---|
+| `ContentBatch` | A named set of proposals (`CB-YYYYMMDD-XXXX`), author, OAuth client, channel. |
+| `ContentChange` | One proposed field value: resource, field, server-recorded baseline (live value and live revision), proposed value, rationale, linked sources, status (proposed / published / superseded / withdrawn). |
+| `TechnicalSource` | Evidence for a catalogue entry (`SRC-...`): document, manufacturer, market, year, edition, pages, models covered, claim, status (client-asserted), supersession chain. Never deleted. |
+| `ContentOperation` | A prepared or executed publication (`PUB-...`) or restoration (`RST-...`): user, OAuth client, policy, selection, patches, impact hash, summary, expiry, state, result. Carries the four Django permissions `view_content`, `propose_content`, `publish_content`, `restore_content`. |
+| `ContentOperationItem` | Field-level before/after record of an executed operation, with live and draft revision ids before and after, and the source references in force. |
+
+### Publication boundaries
+
+A change is published by publishing its **boundary** through Wagtail's own machinery:
+
+| Resource | Boundary | How |
+|---|---|---|
+| `category`, `supply`, `know_item` | `ProductCategory` snippet (DraftStateMixin + RevisionMixin) | revision publish |
+| `page_home`, `faq`, `page_service`, `service_item`, `page_content`, `content_section` | the Wagtail page | revision publish |
+| `brand` | `Brand` row (not revisioned) | in-place save of the touched fields |
+| `working_hours`, `working_day` | `ContactNumbers` site setting (not revisioned) | in-place save, full validation |
+
+### Field-level isolation (the critical guarantee)
+
+Publishing a field must never publish anything else, and must never discard another editor's
+unpublished draft. For a revisioned boundary, `engine._apply_revisioned`:
+
+1. builds new content from the **live** object (`serializable_data()`), not from the draft;
+2. applies only the selected patches (by child primary key, so siblings are untouched);
+3. saves it as a revision (`clean=False`, not logged) and publishes it (`log_action=True`),
+   which writes the live row and children through modelcluster, keeping child ids;
+4. re-reads the boundary inside the same transaction and verifies that every selected value took
+   the approved value **and** that a digest of everything that was not selected is unchanged;
+5. if there was a pre-existing draft, saves it again as the latest revision with the same
+   patches carried into it (logged as an edit by the publisher), so the editor's work remains
+   unpublished and is not lost.
+
+Preparation refuses (excludes) a change when the draft changed the same field differently or
+removed the item (`draft_conflict`, `draft_removed_item`), when the live value differs from the
+baseline (`live_changed`), when the item was deleted, or when the boundary is not live,
+scheduled, locked by someone else, in a workflow, an alias, or the user lacks the native publish
+permission. Nothing is ever overwritten silently.
+
+For non-revisioned boundaries (`Brand`, `ContactNumbers`) the touched fields are saved and a
+snapshot of every other field and every other working-day row is compared before and after.
+
+---
+
+## 2. Capability matrix
+
+| Resource type | Resource id | Editable fields | Add | Delete | Public locations |
+|---|---|---|---|---|---|
+| `category` | `category:<slug>` | name_en/ar, capacity_range, lead_en/ar | no | no | /products/<slug>/, home cards, menus |
+| `supply` | `supply:<category>/<brand>` | models_text, specs, pending, nominal_tons_min/max, source, source_type | no | no | category page, brand page (EN/AR) |
+| `know_item` | `know_item:<id>` | title_en/ar, text_en/ar | no | no | category page |
+| `brand` | `brand:<slug>` | line_en/ar, about_en/ar | no | no | /brands/<slug>/ |
+| `page_home` | `page:<id>` | SEO title/description and section titles/leads (EN/AR) | no | no | home page |
+| `page_service` | `page:<id>` | title, lead, list title (EN/AR) | no | no | the service page |
+| `service_item` | `service_item:<id>` | title, text (EN/AR) | no | no | the service page |
+| `page_content` | `page:<id>` (privacy excluded) | title, lead (EN/AR) | no | no | the page |
+| `content_section` | `content_section:<id>` | heading, body (EN/AR) | no | no | the page |
+| `faq` | `faq:<id>` | question/answer (EN/AR), featured, order | **yes** (`opal_content_add_faq`) | **no** | FAQ page; home page when featured |
+| `working_hours` | `working_hours` | hours_short_en/ar, working_hours_note_en/ar | no | no | footer, contact page |
+| `working_day` | `working_day:<saturday…friday>` | is_closed, opens_at, closes_at, opens_at_2, closes_at_2 | no | no | contact schedule, open-now, structured data |
+
+**Never editable:** telephone, WhatsApp, email, address, map link, slugs and URLs, navigation,
+images, logos, icons, brand names, brand/category creation or deletion, the product–brand
+relationship, the privacy policy, users, leads, settings other than the hours above. A
+proposal touching any of them is refused per resource.
+
+---
+
+## 3. Tool reference
+
+All tools are named `opal_content_*`, hidden unless the flag is on, and need a `content:*`
+scope. Read tools are annotated `readOnlyHint: true`; `publish` and `restore` are
+`destructiveHint: true`. `additionalProperties` is false everywhere: unknown arguments are
+refused, and no tool accepts a "skip confirmation", "force" or "policy" argument.
+
+| Tool | Scope | Role | What it does |
+|---|---|---|---|
+| `opal_content_capabilities` | content:read | viewer | Resource types, fields, formatting contract, evidence rule, policies, your permissions. |
+| `opal_content_list` | content:read | viewer | Paginated list (≤100) with brand/category/search and `missing=specs|sources|pending|tonnage`. |
+| `opal_content_get` | content:read | viewer | One resource: live values, draft state, public locations, pending proposals. |
+| `opal_content_get_catalogue` | content:read | viewer | A category's brand rows, or a brand's categories. |
+| `opal_content_get_sources` | content:read | viewer | Technical sources (with superseded history). |
+| `opal_content_get_history` | content:read | viewer | Operation detail, batch detail, a resource's executed changes, or recent activity. |
+| `opal_content_validate` | content:read | viewer | Compile and check values without saving; expected EN/AR rendering. |
+| `opal_content_audit` | content:read | viewer | Deterministic read-only audit; post-publication audit with `operation_id`; `compare_only`. |
+| `opal_content_create_batch` | content:write | editor | Start a batch. |
+| `opal_content_propose_changes` | content:write | editor | Propose values for up to 100 resources; per-resource results. |
+| `opal_content_add_faq` | content:write | editor | Propose a new FAQ (added last, not featured by default). |
+| `opal_content_reorder_faq` | content:write | editor | Propose a complete new FAQ order. |
+| `opal_content_review_batch` | content:write | editor | Review, withdraw, link sources, close. |
+| `opal_content_record_source` | content:write | editor | Record evidence; supersede an older source. |
+| `opal_content_prepare_publication` | content:publish | publisher | Prepare (Policy 2): included/excluded with reasons, confirmation reference. |
+| `opal_content_publish` | content:publish | publisher | Execute a prepared publication after a clear yes. |
+| `opal_content_prepare_restoration` | content:restore | restorer | Prepare restoring an executed operation (full, by resource, by field). |
+| `opal_content_restore` | content:restore | restorer | Execute a prepared restoration after a clear yes. |
+
+---
+
+## 4. Scopes, roles and the flag
+
+### Scopes (connection limits)
+
+`content:read`, `content:write`, `content:publish`, `content:restore` — all **consent-only**:
+never in `DEFAULT_SCOPES`, stripped from what a client asks for, and added only when the person
+ticks the matching box on the consent page **and** holds the matching role. Tokens issued before
+Content MCP carry none of them and never gain them (no scope is added to an existing token or on
+refresh). The scope columns were widened from 200 to 500 characters (`sitemcp` 0010) because the
+full scope string now exceeds 200.
+
+### Roles (account permissions)
+
+Created by `python manage.py content_permissions` (dry run; `--apply` to write). The command
+creates or narrows only these three groups, never adds or removes a user, and never grants
+`restore_content`.
+
+| Group | Permissions |
+|---|---|
+| Content viewers | `sitecontent.view_content`, `wagtailadmin.access_admin` |
+| Content editors | + `sitecontent.propose_content` |
+| Content publishers | + `sitecontent.publish_content`, `catalog.change_productcategory`, `catalog.publish_productcategory` |
+
+`wagtailadmin.access_admin` is included because the OAuth consent page is under `/admin/`.
+Publishing a page, a brand or working hours additionally needs the native permission the admin
+already requires (page publish permission, `catalog.change_brand`, `core.change_contactnumbers`);
+the role does not grant those. `restore_content` is granted to named people individually.
+
+**Three independent layers:** scope (what the connection may do) ∧ content permission (which
+part of the workflow the account takes part in) ∧ native Wagtail/Django permission (whether the
+account may change that resource at all). OAuth consent never grants a Django permission. An
+AI-editor account (Content editors) can never publish or restore, whatever its token says.
+
+### Feature flag and policy
+
+| Setting | Default | Effect |
+|---|---|---|
+| `OPAL_MCP_CONTENT_ENABLED` | `0` | Off: tools hidden from `tools/list`, every call refused (including execution of something prepared earlier), consent page offers nothing, instructions omit content. |
+| `OPAL_CONTENT_PUBLISHING_POLICY` | `bulk_publishing` | Only Policy 2 is operational. `manual_review` (Policy 1), `autonomous_publishing` (Policy 3) and any unknown value **fail closed**: nothing can be prepared or published. |
+| `OPAL_MCP_PUBLICATION_REQUEST_MINUTES` | existing | Lifetime of a prepared operation (reused from the gallery). |
+
+---
+
+## 5. Catalogue formatting contract
+
+The contract is checked with the **production renderer itself** (`core/templatetags/opal.py`:
+`model_groups`, `spec_rows`, `spec_parts`, `_MODEL_ID`, `_GROUP_LABEL`) and the public template
+`catalog/includes/tech_panel.html`. There is no second parser.
+
+* **models_text** — one line; items separated by ` · ` (space, U+00B7, space); group headings
+  `Heading: ` (capital A–Z first, 2–41 characters, then colon and space). The first group may be
+  unlabelled; later groups need a heading. Use structured `model_groups`
+  (`[{heading, items}]`) and the server compiles the text, parses it back with the renderer, and
+  reports `round_trip_mismatch` if the public page would show different groups or items.
+* **Numeric continuation** — the renderer joins `50ZPM 36 · 48 · 60` into one item. This is
+  reported as a warning, never rewritten.
+* **Refrigerants** (`R32`, `R410A`, `R22`) are not model identifiers and are not highlighted.
+* **specs** — one row per line, no blank rows, no bullets/HTML/Markdown; rows containing BTU are
+  highlighted as capacity (`capacity_not_first` warns when the BTU row is not first).
+* **pending=true** hides the specifications and shows "confirmed on the quote".
+* **nominal tonnage** — only manufacturer-printed TR values, ≤2 decimals, min ≤ max; never
+  derived from BTU.
+* models_text and specs are English and render **left-to-right** (`dir="ltr" lang="en"`) on both
+  the English and Arabic pages; validation and the post-publication audit render both.
+
+`formatting_valid` never means technically correct.
+
+---
+
+## 6. Evidence
+
+A **new or materially changed technical claim** on a catalogue entry — models_text or specs
+whose alphanumeric tokens change, nominal tonnage, or `pending=false` — can only be published
+with a linked source whose status is `verified` or `partially_verified`. A `conflicting` linked
+source blocks publication. Layout-only edits (separators, spacing), clearing a value,
+`pending=true`, and untouched legacy content need no evidence.
+
+Source statuses are **client assertions** (`verification_basis = "client_assertion"`): the
+server records what the agent says it read and verifies nothing. The server never fetches URLs.
+Superseding a source marks the old one `superseded`; nothing is deleted.
+
+---
+
+## 7. Policy 2 — bulk publishing
+
+1. `opal_content_prepare_publication(batch_id, include/exclude…)` re-reads every boundary,
+   applies the evidence rule and the conflict checks, and returns: `operation_id`,
+   `confirmation_reference`, expiry, every included change (before, after, public locations,
+   sources, rendering), every excluded change with its reason, draft-preservation notes and the
+   expected impact. Nothing changes.
+2. The agent reads the summary back and asks plainly. Praise, thanks or silence is not a yes.
+3. `opal_content_publish(operation_id, confirmation_reference)` — nothing else. Execution
+   rechecks the flag, the role, the policy, the expiry, the user and OAuth client that prepared
+   it, then locks the operation row and every boundary (in a fixed order), re-reads them and
+   recomputes the **impact hash** (patches, live and latest revision ids, draft state, current
+   values, evidence). Any difference cancels the operation: nothing is published and a fresh
+   preparation is required. Otherwise all boundaries are applied inside one savepoint; any
+   failure rolls everything back and records the operation as `failed`.
+4. Repeating the call returns the stored result (`idempotent_replay: true`).
+
+`approval_mechanism = "mcp_client_mediated_confirmation"`: the server cannot see the person; it
+binds the approval to the exact prepared selection, user, client and expiry, as the gallery does.
+
+## 8. Post-publication audit
+
+`opal_content_audit(operation_id=…)` re-reads every item: persisted value, whether the live
+revision is still the one published, whether a preserved draft is still the latest, the EN/AR
+technical-panel rendering for catalogue rows (LTR blocks, every item present), FAQ public
+locations, and whether anything changed since. It is read-only and application-level: **it does
+not verify the externally served website, caches or a CDN.** `compare_only=true` gives
+before / after / now.
+
+## 9. Restoration
+
+`opal_content_prepare_restoration(operation_id, resource_ids?, fields?)` builds patches that
+set each field back to its recorded `before` value, with the **after** value as the expected
+current value. A field edited since (by anyone) is excluded as a conflict, never overwritten; a
+deleted item is excluded; a created FAQ is not restorable (no deletion through MCP). Execution
+uses the same engine, binding and locking as publication, is recorded as a new `RST-` operation
+linked to the one it reverses, and is idempotent.
+
+## 10. Conflicts — summary
+
+| Situation | Result |
+|---|---|
+| Live value differs from the proposal's baseline | excluded at preparation (`live_changed`) |
+| Draft changed the same field differently / removed the item | excluded (`draft_conflict` / `draft_removed_item`) |
+| Draft changed other fields | published from live; draft preserved with the change carried in |
+| Anything material changes between preparation and execution | operation cancelled, nothing changed |
+| Two operations race on the same field | one wins, the other is cancelled (row locks) |
+| Scheduled, locked, in workflow, alias, not live, no native permission | excluded |
+| Restoration of a field edited since | excluded as a conflict |
+
+## 11. Migrations
+
+* `sitecontent 0001_initial` — five new tables. Additive; touches no existing table. Reversing
+  drops the tables and therefore **all Content MCP records** (batches, proposals, sources,
+  operation history); the website content itself is unaffected.
+* `sitemcp 0010_widen_scope_columns` — `varchar(200)` → `varchar(500)` on three scope columns.
+  Metadata-only on PostgreSQL. Reversible only while no stored scope exceeds 200 characters
+  (a token with all content scopes would; revoke such tokens before reversing).
+
+Both are tested forwards and backwards on PostgreSQL 17 with data present.
+
+## 12. Deployment and rollback
+
+1. Merge and deploy as usual (Actions → Run workflow). The flag is off; nothing is visible.
+2. On staging only, when Omar decides: run `python manage.py content_permissions` (read the dry
+   run), then `--apply`; add named test accounts to the groups by hand.
+3. Set `OPAL_MCP_CONTENT_ENABLED=1` on staging; reconnect the client and tick the content boxes.
+4. Rollback: set the flag to `0` (immediate, no deploy of code needed beyond the env change).
+   Published content stays as published; restore individual operations first if needed.
+
+## 13. Staging acceptance checklist (NOT yet performed)
+
+- [ ] Flag off: no `opal_content_*` tools listed in Claude and ChatGPT.
+- [ ] Flag on, old connector: still no content tools until reconnected with the box ticked.
+- [ ] Viewer account: capabilities and audit work; create batch refused.
+- [ ] AI-editor account: proposes and records sources; cannot prepare or publish.
+- [ ] Publisher: one supply row change with evidence, prepared, read back, published; public
+      category and brand pages show it in EN and AR, LTR; sibling rows unchanged.
+- [ ] An admin draft on that category survives (still unpublished, still contains the editor's
+      edit and the published change).
+- [ ] Change a value in the admin after preparation: publish refused, nothing changed.
+- [ ] FAQ: add one (not featured), feature another, reorder; check home and FAQ pages.
+- [ ] Working hours: add a holiday note in both languages, publish, then remove it.
+- [ ] Restore the first operation; the audit shows the restoration linked.
+- [ ] Set the policy to `manual_review`: preparation refused.
+
+### ChatGPT / Claude specifics
+
+- [ ] Both clients show the consent page with the content boxes only for role holders.
+- [ ] Both clients render the prepared summary and wait for an explicit yes.
+- [ ] Both clients pass only `operation_id` and `confirmation_reference` to publish.
+
+## 14. Example conversations (Arabic)
+
+**تصحيح تنسيق صف في الكتالوج**
+
+> **المستخدم:** راجع صفوف Testbrand في فئة الكاسيت.
+> **المساعد:** (`opal_content_audit` نطاق الماركة) وجدتُ في الصف `supply:tst-cat0/testbrand0` فاصلاً غير صحيح بين الطرازين. أقترح كتابته بالفاصل المعتمد دون تغيير أي طراز. هل أحضّر الاقتراح؟
+> **المستخدم:** نعم.
+> **المساعد:** (`create_batch` ثم `propose_changes` بـ`model_groups`، ثم `prepare_publication`) سيتغيّر حقل الطرازات من «ZX1·ZX2» إلى «ZX1 · ZX2» على صفحتي الفئة والماركة بالعربية والإنجليزية، ويظهر فوراً بعد النشر. لا توجد تغييرات مستبعدة. هل أنشر هذا التغيير بالضبط؟
+> **المستخدم:** نعم، انشر.
+> **المساعد:** (`publish`) نُشر. (`audit` بمعرّف العملية) القيمة محفوظة والعرض سليم في اللغتين؛ لم يُتحقَّق من الموقع الخارجي أو التخزين المؤقت.
+
+**إشعار عطلة**
+
+> **المستخدم:** أضف ملاحظة أننا مغلقون يوم 1 يناير.
+> **المساعد:** سأقترح الملاحظة بالإنجليزية والعربية الفصحى. تنبيه: الملاحظة لا تنتهي تلقائياً، وتبقى حتى تُزال. هل أحضّر النشر؟
+
+**عبارة غامضة**
+
+> **المستخدم:** ممتاز، شكراً.
+> **المساعد:** هل تريد أن أنشر التغييرات الثلاثة المحضّرة الآن؟ أحتاج موافقة صريحة.
+
+## 15. Limitations
+
+* Approval is client-mediated: the server cannot prove a human said yes; it binds the approval
+  to the exact prepared operation, user, client and expiry.
+* Source statuses are the agent's assertions; the server verifies no document.
+* Post-publication verification is application-level only (no external fetch, no CDN check).
+* No deletion of anything; FAQ creation is the only "add". Created FAQs are not restorable.
+* Edits made directly in the Wagtail admin are recorded by Wagtail's history, not here.
+* Publishing a catalogue category saves every row of that category (Wagtail/modelcluster
+  behaviour); query count per publication grows with the size of the category, not with the
+  number of selected changes.
+* Not tested in a real Claude or ChatGPT session; the acceptance scenarios run through `/mcp`
+  with real local OAuth tokens in the test suite.
+
+## 16. Deferred
+
+* **Policy 1 — manual review** (each change approved separately) and **Policy 3 — autonomous
+  publishing** within a governance policy are named, visible in `opal_content_capabilities`,
+  and fail closed. Implementing either needs its own decision and PR.
+* Images, navigation, new pages, brand/category creation, deletion, privacy-policy edits.

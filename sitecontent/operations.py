@@ -25,6 +25,8 @@ or skips confirmation.
 """
 from __future__ import annotations
 
+import contextvars
+
 import hashlib
 import json
 import logging
@@ -40,6 +42,8 @@ from .permissions import (ContentConflict, ContentDisabled, ContentError, Conten
 from .proposals import get_batch
 from .registry import RESOURCES
 from .resources import faq_locations, public_locations, resolve_object
+
+_RESOLVED = contextvars.ContextVar("content_resolution_cache", default=None)
 
 logger = logging.getLogger(__name__)
 
@@ -142,6 +146,45 @@ def _evidence_facts(change_ids):
             for c in changes}
 
 
+def _resolved(resource_type, object_pk):
+    """resolve_object, memoised for the duration of one preparation (see _resolution_cache)."""
+    cache = _RESOLVED.get()
+    if cache is None:
+        return resolve_object(resource_type, object_pk)
+    key = (resource_type, object_pk)
+    if key not in cache:
+        try:
+            cache[key] = resolve_object(resource_type, object_pk)
+        except ContentError as problem:
+            cache[key] = problem
+    if isinstance(cache[key], ContentError):
+        raise cache[key]
+    return cache[key]
+
+
+def _warm_supplies(pks):
+    """Resolve every catalogue row of a preparation in one query instead of one each."""
+    from catalog.models import Supply
+
+    from .resources import Resolved, boundary_key
+    cache = _RESOLVED.get()
+    if cache is None or not pks:
+        return
+    for obj in Supply.objects.select_related("category", "brand").filter(pk__in=set(pks)):
+        cache[("supply", obj.pk)] = Resolved("supply", obj, obj.category,
+                                             boundary_key(obj.category), "supplies")
+
+
+class _resolution_cache:
+    """One preparation resolves each object once, however many of its fields change."""
+
+    def __enter__(self):
+        self.token = _RESOLVED.set({})
+
+    def __exit__(self, *exc):
+        _RESOLVED.reset(self.token)
+
+
 def _location_for(patch):
     if patch["resource_type"] == "faq":
         featured = patch["new"].get("featured") if patch["kind"] == "create" else None
@@ -149,12 +192,12 @@ def _location_for(patch):
             featured = patch["new"]
         if featured is None:
             try:
-                featured = resolve_object("faq", patch["object_pk"]).obj.featured
+                featured = _resolved("faq", patch["object_pk"]).obj.featured
             except ContentError:
                 featured = False
         return faq_locations(bool(featured))
     try:
-        return public_locations(resolve_object(patch["resource_type"], patch["object_pk"]))
+        return public_locations(_resolved(patch["resource_type"], patch["object_pk"]))
     except ContentError:
         return []
 
@@ -211,7 +254,12 @@ def _describe_patch(patch, sources=()):
 
 
 # ---------------------------------------------------------------- publication
-def prepare_publication(user, *, batch_id, include_change_ids=None, exclude_change_ids=None,
+def prepare_publication(user, **kwargs) -> dict:
+    with _resolution_cache():
+        return _prepare_publication(user, **kwargs)
+
+
+def _prepare_publication(user, *, batch_id, include_change_ids=None, exclude_change_ids=None,
                         exclude_categories=None, exclude_brands=None,
                         exclude_resource_types=None, oauth_client=None, channel="mcp") -> dict:
     require_publish(user)
@@ -228,6 +276,7 @@ def prepare_publication(user, *, batch_id, include_change_ids=None, exclude_chan
             raise ContentError(f"Not proposed changes of batch {batch.reference}: "
                                f"{', '.join(sorted(unknown))}.")
         changes = [c for c in changes if str(c.uuid) in wanted]
+    _warm_supplies([c.object_pk for c in changes if c.resource_type == "supply"])
     excluded = []
 
     def exclude(change, reason, code):
@@ -274,7 +323,7 @@ def _catalogue_slugs(change):
     if change.resource_type not in ("supply", "category", "know_item"):
         return None, None
     try:
-        resolved = resolve_object(change.resource_type, change.object_pk)
+        resolved = _resolved(change.resource_type, change.object_pk)
     except ContentError:
         return None, None
     obj = resolved.obj

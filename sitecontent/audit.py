@@ -297,7 +297,8 @@ def render_supply(supply, lang: str) -> str:
     """The technical panel HTML exactly as the public category page includes it."""
     from core.i18n import tr
     from core.models import SiteCopy
-    copy = SiteCopy.load()
+    # Not SiteCopy.load(): that creates the row when it is missing, and audits never write.
+    copy = SiteCopy.objects.first() or SiteCopy()
     with translation.override(lang):
         return render_to_string("catalog/includes/tech_panel.html", {
             "row": supply, "anchor": f"brand-{supply.brand.slug}", "head": supply.brand.name,

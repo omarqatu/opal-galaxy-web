@@ -219,6 +219,14 @@ _ROWS = {"type": "array", "items": _S,
 _RESOURCE_TYPES = list(registry.RESOURCES)
 
 
+def _guarded(handler):
+    """Every refusal a service raises (flag, role, validation, conflict) is a tool result."""
+    def call(user, **arguments):
+        return _run(handler, user, **arguments)
+    call.__name__ = handler.__name__
+    return call
+
+
 def _tool(name, scope, description, properties, required, handler, *, read_only=False,
           destructive=False):
     return {
@@ -227,7 +235,7 @@ def _tool(name, scope, description, properties, required, handler, *, read_only=
                         "additionalProperties": False},
         "annotations": {"readOnlyHint": read_only, "destructiveHint": destructive,
                         "openWorldHint": False},
-        "handler": handler,
+        "handler": _guarded(handler),
         "hidden_unless": permissions.content_enabled,
     }
 

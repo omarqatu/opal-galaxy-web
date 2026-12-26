@@ -110,7 +110,12 @@ def _canonical_from(f, raw):
 def _child_rows(obj, relation, content=None):
     if content is not None:
         return {row.get("pk"): row for row in content.get(relation, [])}
-    return {row.pk: row for row in getattr(obj, relation).all()}
+    # Cached on the loaded instance: one query per relation per boundary, not per patch. Every
+    # read after a write uses a freshly loaded instance, so the cache never outlives the state.
+    cache = obj.__dict__.setdefault("_content_child_rows", {})
+    if relation not in cache:
+        cache[relation] = {row.pk: row for row in getattr(obj, relation).all()}
+    return cache[relation]
 
 
 def current_value(boundary, patch, *, content=None):
@@ -309,14 +314,28 @@ def _is_created(row, patches):
 
 
 def _validate_children(obj, patches):
+    """full_clean each touched child row once. Relations the patches never change (the parental
+    key, the brand of a catalogue row) are excluded: they are not ours to validate, and checking
+    them costs a query per row."""
+    from django.db.models import ForeignKey
+    touched = {}
     for patch in patches:
         relation = patch.get("relation") or ""
-        if not relation:
-            continue
+        if relation:
+            touched.setdefault(relation, {}).setdefault(
+                None if patch["kind"] == "create" else patch.get("object_pk"), set()).add(
+                patch["field"])
+    for relation, by_pk in touched.items():
         for child in getattr(obj, relation).all():
-            if patch["kind"] == "create" and child.pk is None or child.pk == patch.get("object_pk"):
-                parental = child._meta.get_field(_parental_name(child)).name
-                child.full_clean(exclude=[parental, "id"])
+            key = None if child.pk is None else child.pk
+            if key not in by_pk:
+                continue
+            fields = by_pk[key]
+            exclude = ["id", child._meta.get_field(_parental_name(child)).name]
+            exclude += [f.name for f in child._meta.concrete_fields
+                        if isinstance(f, ForeignKey) and f.name not in fields
+                        and f.attname not in fields]
+            child.full_clean(exclude=exclude)
 
 
 def _parental_name(child):
