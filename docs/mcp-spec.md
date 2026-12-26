@@ -61,6 +61,10 @@ behind it already had.
 | `gallery:write` | by default | Create batches, edit text and publication settings |
 | `gallery:publish` | **only by ticking a box on the consent page** | Prepare and execute a publication |
 | `gallery:unpublish` | **only by ticking a second box on the consent page** | Prepare and execute an unpublication |
+| `albums:read` + `albums:write` | **only by ticking the Albums box** (P3) | Read, search and edit album drafts; upload into an album |
+| `albums:publish` | **only by ticking Publishing albums**, with the Albums box | Prepare and execute an album publication |
+| `albums:unpublish` | **only by ticking Unpublishing albums**, with the Albums box | Prepare and execute an album unpublication |
+| `gallery:feed` | **only by ticking Gallery feed** (P3), offered to accounts with *approve field photos* | Prepare and execute showing or hiding a photograph's own feed card |
 | `offline_access` | on request | Refresh tokens |
 
 `offline_access` is understood but deliberately not listed in the resource's `scopes_supported`,
@@ -108,7 +112,12 @@ remove the connector in Claude, add it again, and tick the box.
 
 ## The tools
 
-Sixteen. Seven from phase 1, four from phase 2, four from phase 3, and one experimental.
+Sixteen photograph tools -- seven from phase 1, four from phase 2, four from phase 3, and one
+experimental -- and, since the album phase (P3), fifteen album tools and two feed-visibility
+tools behind `OPAL_MCP_ALBUMS_ENABLED`. Those seventeen are specified in
+[mcp-albums.md](mcp-albums.md); the table below is the photograph tools. Since P3,
+`opal_gallery_prepare_publication` / `opal_gallery_publish` refuse items of a batch started for
+an album: those reach the site only through their album.
 
 | Tool | Scope | Read-only | Flag |
 |---|---|---|---|
@@ -143,7 +152,8 @@ protocol's sense asks whether the effect subtracts, and this one does.
 
 `tools/list` shows a token only the tools its scopes could call, so a connector authorised before
 phase 2 sees the nine it has always seen, and one authorised before phase 3 sees everything except
-the two unpublication tools.
+the two unpublication tools. No connector authorised before P3 sees an album tool: those need
+the `albums:*` scopes, which are consent-only.
 
 ### Phase 3: the published gallery
 
@@ -389,6 +399,8 @@ OPAL_MCP_IMAGE_PREVIEW_ENABLED=0            # let MCP clients see private photog
 OPAL_MCP_PUBLICATION_ENABLED=0              # let MCP clients publish
 OPAL_MCP_PUBLICATION_REQUEST_MINUTES=10     # how long a prepared publication OR unpublication lasts
 OPAL_MCP_UNPUBLICATION_ENABLED=0            # let MCP clients take photographs off the gallery
+
+OPAL_MCP_ALBUMS_ENABLED=0                   # P3: album management over MCP (docs/mcp-albums.md)
 
 OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED=0        # experimental: accept a chat attachment (ChatGPT)
 OPAL_MCP_ATTACHMENT_HOSTS=                  # exact hosts a download URL may be on; empty = none

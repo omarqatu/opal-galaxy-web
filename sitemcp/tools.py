@@ -1,6 +1,8 @@
 """The MCP tools.
 
-Fifteen tools. Seven came from phase 1; four are phase 2, which added two capabilities the earlier
+Thirty-three tools: the sixteen photograph tools below, and seventeen appended from
+:mod:`sitemcp.album_tools` (P3, docs/mcp-albums.md) -- fifteen for albums and two for a
+photograph's own card in the gallery feed. Of the sixteen: Seven came from phase 1; four are phase 2, which added two capabilities the earlier
 design deliberately withheld: letting a client *look at* a private photograph, and letting it
 *publish* one. The last four are phase 3, the reverse journey: browsing what is already published,
 looking at it, and taking it back off the gallery. Those four are adapters over
@@ -110,8 +112,11 @@ def _item_summary(item: PhotoBatchItem, albums_by_photo=None) -> dict:
         "suggested": item.metadata(),
         "category": item.category.slug if item.category else "",
         "publication_settings": item.publication_settings(),
-        # Historical: a photograph was created from this item. Never retracted.
-        "published": bool(item.published_photo_id),
+        # Historical: this item was published as a photograph. Never retracted. An item placed
+        # in the media library for an album has a photograph too, but an unapproved one, and
+        # reporting that as "published" would tell a model the person's photograph is live.
+        "published": bool(item.published_photo_id) and item.status != PhotoBatchItem.PLACED,
+        "in_media_library": bool(item.published_photo_id),
         "publication_blockers": item.publication_blockers(),
         # Present tense, and only once there is a photograph to ask about.
         **now,
@@ -137,15 +142,44 @@ def _batch_summary(batch: PhotoBatch) -> dict:
 
 
 # ---------------------------------------------------------------- tools
-def create_batch(user, *, title: str = "", **_) -> dict:
+def create_batch(user, *, title: str = "", album_id=None, **extra) -> dict:
     _require(can_upload(user),
              "This account cannot upload gallery photographs. It needs the 'add field photo' "
              "permission and permission to add images in Wagtail.")
+    album = None
+    if album_id not in (None, ""):
+        # Uploading straight into an album is album management, so it needs what album
+        # management needs: the flag, the albums:write scope on this token, and the right to
+        # edit that album. A token granted before albums existed gets the batch it always got.
+        from . import albums
+        oauth_token = extra.get("_token")
+        _require(oauth_token is None or oauth_token.has_scope(oauth.ALBUMS_WRITE_SCOPE),
+                 "Uploading into an album needs the albums:write permission, which this "
+                 "connection was not granted. Reconnect and tick the album box on the consent "
+                 "page, or create the batch without album_id.")
+        try:
+            album = albums.resolve_destination(user, album_id)
+        except albums.AlbumError as problem:
+            raise ToolError(str(problem)) from None
     batch, token = PhotoBatch.start(user, title or "")
+    if album is not None:
+        batch.album = album
+        batch.album_destination = True
+        batch.save(update_fields=["album", "album_destination"])
     url = _absolute(reverse("sitemcp_upload", args=[batch.uuid])) + f"?t={token}"
     text = privacy.as_dict()
+    destination = {}
+    if album is not None:
+        destination = {"album_id": album.pk, "album_title_en": album.title_en or "",
+                       "album_title_ar": album.title_ar or "",
+                       "album_note": (
+                           "Photographs uploaded here are for this album. Once each is described "
+                           "in English and Arabic, place them with "
+                           "opal_gallery_add_album_photos (batch_id). They arrive unapproved and "
+                           "without a gallery card of their own; nothing is published.")}
     return {
         **_batch_summary(batch),
+        **destination,
         "upload_url": url,
         "max_photographs": MAX_ITEMS_PER_BATCH,
         "privacy_notice": text,
@@ -251,6 +285,10 @@ def _editable_item(batch: PhotoBatch, item_id: str) -> PhotoBatchItem:
     _require(item is not None, f"No photograph {item_id} in this batch.")
     _require(item.status != PhotoBatchItem.APPROVED,
              "This photograph has been published; edit it in the Field gallery admin instead.")
+    _require(item.status != PhotoBatchItem.PLACED,
+             "This photograph is already in the photograph library (photo_id "
+             f"{item.published_photo_id}); editing the upload would change nothing. Edit the "
+             "photograph's text in the Field gallery admin.")
     return item
 
 
@@ -362,7 +400,7 @@ def attachment_upload_enabled() -> bool:
     return bool(getattr(settings, "OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED", False))
 
 
-def upload_attachment(user, *, batch_id: str, file=None, **_) -> dict:
+def upload_attachment(user, *, batch_id: str, file=None, position=None, **_) -> dict:
     """Receive one photograph the person attached to the conversation.
 
     The client does the part a server cannot: it takes the file the person attached and gives us
@@ -424,11 +462,31 @@ def upload_attachment(user, *, batch_id: str, file=None, **_) -> dict:
     except ValidationError as problem:
         raise ToolError("; ".join(problem.messages)) from None
 
+    if position is not None:
+        try:
+            position = int(position)
+        except (TypeError, ValueError):
+            raise ToolError("position must be a whole number: the photograph's place, from 1, "
+                            "in the order the person chose.") from None
+        _require(1 <= position <= MAX_ITEMS_PER_BATCH,
+                 f"position must be between 1 and {MAX_ITEMS_PER_BATCH}.")
     try:
         item = batch.accept_item(user, prepared,
-                                 original_name=storage.safe_name(declared_name))
+                                 original_name=storage.safe_name(declared_name),
+                                 position=position - 1 if position is not None else None)
     except IntegrityError:
         storage.discard(batch.uuid, prepared["stored_name"])
+        existing = batch.items.filter(sha256=prepared.get("sha256")).first()
+        if (batch.album_destination and existing is not None
+                and existing.status != existing.REJECTED):
+            # (A rejected copy is not "already uploaded": it will never be used.)
+            # An album upload is retried when an answer is lost, and the retry must not read
+            # as a failure: the photograph the person attached is in the batch, once.
+            batch.refresh_status()
+            return {"batch_id": str(batch.uuid), "item": _item_summary(existing),
+                    "counts": batch.counts(), "already_uploaded": True,
+                    "note": "This photograph was already in the batch, so it was not added "
+                            "again. This is the copy that is there."}
         raise ToolError("This photograph is already in the batch.") from None
     except (BatchFull, PermissionError) as refusal:
         storage.discard(batch.uuid, prepared["stored_name"])
@@ -650,12 +708,14 @@ def cancel_batch(user, *, batch_id: str, **_) -> dict:
     batch = _batch_for(user, batch_id)
     _require(batch.is_open, batch.closed_reason)
     published = batch.items.filter(status=PhotoBatchItem.APPROVED).count()
+    placed = batch.items.filter(status=PhotoBatchItem.PLACED).count()
     batch.status = PhotoBatch.CANCELLED
     batch.completed_at = timezone.now()
     batch.save(update_fields=["status", "completed_at", "updated"])
     return {
         "batch_id": str(batch.uuid), "status": batch.status,
         "already_published": published,
+        "already_in_media_library": placed,
         "note": ("Cancelled. Photographs that were already published stay in the gallery; "
                  "withdraw them in the Field gallery admin if that is not wanted. The uploaded "
                  "originals are removed by the scheduled cleanup."),
@@ -720,7 +780,10 @@ TOOLS = [
             f"information. Up to {MAX_ITEMS_PER_BATCH} photographs per batch."),
         "inputSchema": {"type": "object", "properties": {
             "title": {"type": "string",
-                      "description": "Optional label, e.g. 'Jebel Ali rooftop, December'"}}},
+                      "description": "Optional label, e.g. 'Jebel Ali rooftop, December'"},
+            "album_id": {"type": "integer", "minimum": 1,
+                         "description": ("Optional, where album management is switched on: "
+                                         "the album these photographs are for.")}}},
         "annotations": {"title": "Start an upload batch", "readOnlyHint": False,
                         "destructiveHint": False, "idempotentHint": False},
         "handler": create_batch,
@@ -836,6 +899,11 @@ TOOLS = [
                              "description": "From opal_gallery_create_batch."},
                 "file": {"$ref": "#/$defs/OpenAIFile",
                          "description": "The photograph the person attached. One per call."},
+                "position": {"type": "integer", "minimum": 1,
+                             "maximum": MAX_ITEMS_PER_BATCH,
+                             "description": ("Optional: this photograph's place, from 1, in "
+                                             "the order the person attached them. Keeps the "
+                                             "order when one is retried.")},
             },
             "required": ["batch_id", "file"]},
         # openWorldHint: it reaches a host outside this server to read the file. destructiveHint
@@ -1101,6 +1169,12 @@ TOOLS = [
         "scope": "gallery:read",
     },
 ]
+
+# The album tools live in their own module; they are appended here so that one registry, one
+# listing and one dispatcher serve every tool.
+from .album_tools import ALBUM_TOOLS  # noqa: E402
+
+TOOLS.extend(ALBUM_TOOLS)
 
 BY_NAME = {tool["name"]: tool for tool in TOOLS}
 

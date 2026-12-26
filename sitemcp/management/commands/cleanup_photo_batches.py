@@ -32,7 +32,10 @@ class Command(BaseCommand):
         now = timezone.now()
         freed = batches_removed = 0
 
+        # A placed item's original is kept as long as a published one's: in both cases the
+        # library photograph is its own copy, and the upload is only the record of its source.
         for status, age in ((PhotoBatchItem.APPROVED, RETENTION["approved_original"]),
+                            (PhotoBatchItem.PLACED, RETENTION["approved_original"]),
                             (PhotoBatchItem.REJECTED, RETENTION["rejected"])):
             stale = PhotoBatchItem.objects.filter(status=status, reviewed_at__lt=now - age
                                                   ).exclude(stored_name="")

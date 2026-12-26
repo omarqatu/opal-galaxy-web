@@ -40,7 +40,15 @@ class ContactSettingsMigrationTests(TransactionTestCase):
     def setUp(self):
         self.archive = TemporaryDirectory()
         self.addCleanup(self.archive.cleanup)
+        # Registered first, so it runs last: every app back at its newest migration. Migrating
+        # core backwards also unapplies other apps' migrations that depend on later core ones.
+        self.addCleanup(self.migrate_everything_to_top)
         self.addCleanup(self.migrate, LATEST)        # whatever happens, leave the database at the top
+
+    def migrate_everything_to_top(self):
+        executor = MigrationExecutor(connection)
+        executor.loader.build_graph()
+        executor.migrate(executor.loader.graph.leaf_nodes())
 
     def migrate(self, target):
         """Run the real migrations to `target` and return the model registry of that state."""

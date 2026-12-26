@@ -8,7 +8,7 @@
   {% include "sitemcp/includes/batch_status.html" with status=batch.status %}</p>
 
 <p class="help-block help-info" dir="auto">
-  {% blocktranslate with total=counts.total ready=counts.ready pending=counts.pending failed=counts.failed approved=counts.approved rejected=counts.rejected %}{{ total }} photograph(s): {{ ready }} ready, {{ pending }} being described, {{ failed }} needing text, {{ approved }} published, {{ rejected }} rejected.{% endblocktranslate %}
+  {% blocktranslate with total=counts.total ready=counts.ready pending=counts.pending failed=counts.failed approved=counts.approved rejected=counts.rejected %}{{ total }} photograph(s): {{ ready }} ready, {{ pending }} being described, {{ failed }} needing text, {{ approved }} published, {{ rejected }} rejected.{% endblocktranslate %}{% if counts.placed %} {% blocktranslate with placed=counts.placed %}Placed in an album, not yet approved: {{ placed }}.{% endblocktranslate %}{% endif %}
   {% if batch.privacy_confirmed_at %}
     {% blocktranslate with who=batch.privacy_confirmed_by when=batch.privacy_confirmed_at|date:"j M Y, H:i" %}Privacy confirmed by {{ who }} on {{ when }}.{% endblocktranslate %}
   {% endif %}
@@ -67,12 +67,14 @@
         {% endif %}
       </p>
 
-      {% if item.status != "approved" and batch.is_open %}
+      {% if item.status != "approved" and item.status != "placed" and batch.is_open %}
         <label style="display:flex;gap:.5rem;align-items:center">
           <input type="checkbox" name="selected" value="{{ item.uuid }}">
           {% translate "Select" %}</label>
       {% elif item.status == "approved" %}
         <p class="help-block">{% translate "Published to the gallery." %}</p>
+      {% elif item.status == "placed" %}
+        <p class="help-block">{% translate "Already in the photograph library and placed in an album; it is published with its album." %}</p>
       {% endif %}
 
       {% if item.error %}<p class="help-block help-critical" dir="auto">{{ item.error }}</p>{% endif %}
@@ -88,7 +90,7 @@
     </div>
 
     <div style="flex:2 1 20rem;min-width:16rem">
-      {% if item.status == "approved" %}
+      {% if item.status == "approved" or item.status == "placed" %}
         <p dir="auto"><strong>{{ item.title_en }}</strong> &middot;
            <span dir="rtl">{{ item.title_ar }}</span></p>
         <p class="help-block" dir="auto">{{ item.caption_en }}</p>
@@ -132,7 +134,7 @@
   <p style="display:flex;gap:.5rem;flex-wrap:wrap">
     <button type="submit" name="action" value="save" class="button">
       {% translate "Save changes" %}</button>
-    {% if can_approve %}
+    {% if can_approve and not batch.album_destination %}
       <button type="submit" name="action" value="approve" class="button button-primary">
         {% translate "Publish selected" %}</button>
       <button type="submit" name="action" value="approve_all" class="button button-primary">
@@ -149,6 +151,9 @@
   </p>
   {% endif %}
 
+  {% if batch.album_destination %}
+    <p class="help-block">{% translate "These photographs were uploaded for an album. They are placed in the album and published with it, never on their own in the gallery feed." %}</p>
+  {% endif %}
   {% if not can_approve %}
     <p class="help-block">{% translate "You can edit and reject. Publishing needs the \"approve field photos\" permission." %}</p>
   {% endif %}

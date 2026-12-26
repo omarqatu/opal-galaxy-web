@@ -6,6 +6,12 @@
 
 <p class="help-block" dir="auto">{{ batch }}</p>
 
+{% if album %}
+  <div class="help-block help-info">
+    <p dir="auto">{% blocktranslate with title=album.title_en|default:album.title_ar %}These photographs are for the album "{{ title }}". They are added to it as a draft, unapproved: nothing is published until a gallery publisher publishes the album.{% endblocktranslate %}</p>
+  </div>
+{% endif %}
+
 {% if expired %}
   <div class="help-block help-critical">
     <p>{% translate "This upload link has expired. Start a new batch." %}</p>
@@ -92,6 +98,9 @@
     const csrf = "{{ csrf_token }}";
     const max = {{ max_items }};
     let done = {{ items|length }};
+    // Each file's place in the person's selection, counted on from what is already in the batch,
+    // so that a file retried after a failure keeps its place.
+    let nextPosition = {{ items|length }};
 
     function updateTally() {
       tally.textContent = text.tally.replace("%(done)s", done).replace("%(max)s", max);
@@ -117,9 +126,27 @@
 
     // One request per file: a failure belongs to that file alone, and retrying it costs nothing
     // for the others. They go one at a time so a phone on site is not asked to push 50 at once.
-    function send(file) {
+    function retryButton(ui, file, position) {
+      const again = document.createElement("button");
+      again.type = "button";
+      again.className = "button button-small button-secondary";
+      again.textContent = text.retry;
+      again.addEventListener("click", function () {
+        again.remove();
+        send(file, position, ui);
+      });
+      ui.state.after(again);
+    }
+
+    function send(file, position, existing) {
       return new Promise(function (resolve) {
-        const ui = row(file.name);
+        const ui = existing || row(file.name);
+        if (existing) {
+          ui.bar = document.createElement("progress");
+          ui.bar.max = 100; ui.bar.value = 0; ui.bar.style.width = "8rem";
+          ui.state.before(ui.bar);
+          ui.state.textContent = text.waiting;
+        }
         if (done >= max) {
           ui.state.textContent = text.full;
           ui.bar.remove();
@@ -127,6 +154,7 @@
         }
         const body = new FormData();
         body.append("file", file);
+        body.append("position", String(position));
         const request = new XMLHttpRequest();
         request.open("POST", endpoint);
         request.setRequestHeader("X-CSRFToken", csrf);
@@ -137,13 +165,24 @@
           ui.bar.remove();
           let answer = {};
           try { answer = JSON.parse(request.responseText); } catch (error) { /* shown below */ }
-          if (answer.ok) { done += 1; ui.state.textContent = text.uploaded; updateTally(); }
-          else { ui.state.textContent = answer.error || (text.failed + " " + request.status); }
+          // The server's count is the truth: after a lost answer and a retry, counting here
+          // would count the same photograph twice.
+          if (typeof answer.count === "number") { done = answer.count; updateTally(); }
+          if (answer.ok) {
+            ui.state.textContent = answer.duplicate ? text.already : text.uploaded;
+            if (typeof answer.count !== "number") { done += 1; updateTally(); }
+          } else {
+            ui.state.textContent = answer.error || (text.failed + " " + request.status);
+            // A refusal about the file itself (not a photograph, too big, a duplicate, the batch
+            // is full) will not change on a retry; a server error or a dropped connection may.
+            if (request.status >= 500 || request.status === 0) retryButton(ui, file, position);
+          }
           resolve();
         });
         request.addEventListener("error", function () {
           ui.bar.remove();
           ui.state.textContent = text.network;
+          retryButton(ui, file, position);
           resolve();
         });
         request.send(body);
@@ -151,7 +190,9 @@
     }
 
     async function sendAll(files) {
-      for (const file of files) await send(file);
+      // Positions are handed out before anything is sent, in the order the files were chosen.
+      const placed = files.map(function (file) { return [file, nextPosition++]; });
+      for (const [file, position] of placed) await send(file, position);
     }
 
     drop.addEventListener("click", function () { picker.click(); });

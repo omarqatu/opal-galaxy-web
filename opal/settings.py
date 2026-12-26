@@ -208,6 +208,15 @@ OPAL_MCP_ATTACHMENT_HOSTS = os.environ.get("OPAL_MCP_ATTACHMENT_HOSTS", "")
 # answer exactly as they did before albums existed. Drafts can still be built in the admin.
 OPAL_GALLERY_ALBUMS_ENABLED = env_bool("OPAL_GALLERY_ALBUMS_ENABLED", False)
 
+# ---------------------------------------------------------------- MCP album management (P3)
+# Conversational album management over MCP: listing, creating and editing draft albums, placing
+# photographs in them, and -- each behind its own existing flag and its own consent box --
+# publishing and unpublishing them. Off by default. With it off, the album tools are not listed
+# and refuse if called, the consent page offers no album box, and every photograph tool behaves
+# exactly as it did before. Turning it on grants nothing by itself: album scopes are consent-only,
+# so no existing connector gains a capability until a person authorises it again.
+OPAL_MCP_ALBUMS_ENABLED = env_bool("OPAL_MCP_ALBUMS_ENABLED", False)
+
 # The commit this image was built from, set by the Dockerfile at build time. Empty in a checkout
 # that was never built into an image, which is the honest answer there.
 OPAL_BUILD_SHA = os.environ.get("OPAL_BUILD_SHA", "")

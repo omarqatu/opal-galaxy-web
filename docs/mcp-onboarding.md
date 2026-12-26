@@ -129,6 +129,29 @@ If the tick box is not on the consent page, one of two things is true: the flag 
 account does not hold *Can approve field photos*. The page does not offer a capability the account
 could not use.
 
+## Albums: four more boxes (P3)
+
+Managing albums from Claude or ChatGPT is its own consent too, and works the same way. With
+`OPAL_MCP_ALBUMS_ENABLED=1` in Coolify, a person who reconnects sees:
+
+* **Albums** -- for both roles. Lets the assistant list, read and search albums, create them as
+  drafts, and add, remove, reorder and front photographs. Nothing it does reaches the website.
+* **Publishing albums** -- Gallery Publishers only, and only when `OPAL_MCP_PUBLICATION_ENABLED`
+  and `OPAL_GALLERY_ALBUMS_ENABLED` are on. Publishing can approve the photographs the person
+  names; the summary says where each will then appear.
+* **Unpublishing albums** -- Gallery Publishers only, when `OPAL_MCP_UNPUBLICATION_ENABLED` is on.
+* **Gallery feed** -- Gallery Publishers only, when `OPAL_MCP_PUBLICATION_ENABLED` (to show) or
+  `OPAL_MCP_UNPUBLICATION_ENABLED` (to hide) is on. Lets the assistant show or hide an approved
+  photograph's own card in the gallery feed after the person confirms a summary; never approves,
+  unapproves or touches albums. Independent of the other boxes.
+  It deletes nothing.
+
+The two publishing boxes do nothing unless **Albums** is ticked too. A Gallery Editor who ticks
+everything still cannot publish: Wagtail refuses, whatever the connection holds. Existing
+connectors are not affected and do not list the album tools until reconnected.
+
+Full details, including what to check on staging: [mcp-albums.md](mcp-albums.md).
+
 ## Site-wide settings, not per person
 
 | Variable | What it allows |
@@ -137,6 +160,7 @@ could not use.
 | `OPAL_MCP_PUBLICATION_ENABLED` | Publishing over MCP at all, and the publishing consent tick box |
 | `OPAL_MCP_UNPUBLICATION_ENABLED` | Unpublishing over MCP at all, and its own consent tick box |
 | `OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED` + `OPAL_MCP_ATTACHMENT_HOSTS` | Uploading a photograph attached to a conversation |
+| `OPAL_MCP_ALBUMS_ENABLED` | Album management over MCP, and the three album consent tick boxes |
 
 All of them are off by default and apply to everyone at once. Adding a person changes nothing in
 Coolify.

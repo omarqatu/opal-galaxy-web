@@ -46,6 +46,11 @@ SCOPES = {
     "gallery:write": "Create batches and edit photograph descriptions",
     "gallery:publish": "Publish reviewed photographs to the public gallery",
     "gallery:unpublish": "Remove published photographs from the public gallery",
+    "albums:read": "See gallery albums, including drafts you may edit, and the photograph library",
+    "albums:write": "Create and edit draft albums and arrange photographs in them",
+    "albums:publish": "Publish albums, approving the photographs in them that you confirm",
+    "albums:unpublish": "Take published albums off the website",
+    "gallery:feed": "Show or hide approved photographs' own cards in the gallery feed",
     "offline_access": "Stay signed in",
 }
 
@@ -57,7 +62,8 @@ SCOPES = {
 DEFAULT_SCOPES = "gallery:read gallery:write"
 
 #: Every scope a client may request, default or not.
-REQUESTABLE_SCOPES = "gallery:read gallery:write gallery:publish gallery:unpublish"
+REQUESTABLE_SCOPES = ("gallery:read gallery:write gallery:publish gallery:unpublish "
+                      "albums:read albums:write albums:publish albums:unpublish gallery:feed")
 
 #: Named once, because several places have to withhold exactly this one.
 PUBLISH_SCOPE = "gallery:publish"
@@ -71,8 +77,28 @@ PUBLISH_SCOPE = "gallery:publish"
 #: scope is ever added to a token after issue. Granting it means authorising the connector again.
 UNPUBLISH_SCOPE = "gallery:unpublish"
 
+#: Album management (P3). Four scopes, granted by three tick boxes, and none of them by default.
+#:
+#: Reading and editing drafts are one box because neither changes anything a visitor sees, and
+#: a box that let an assistant see albums but not touch them would be a distinction nobody asked
+#: for. They are still two scopes, so a client may ask for -- and a refresh may narrow to --
+#: read alone. Publishing and unpublishing an album are a box each, for the same reason
+#: ``gallery:unpublish`` is not part of ``gallery:publish``: agreeing to things going up is not
+#: agreeing to things coming down. None of the four is ever added to an existing token.
+ALBUMS_READ_SCOPE = "albums:read"
+ALBUMS_WRITE_SCOPE = "albums:write"
+ALBUMS_PUBLISH_SCOPE = "albums:publish"
+ALBUMS_UNPUBLISH_SCOPE = "albums:unpublish"
+ALBUM_SCOPES = (ALBUMS_READ_SCOPE, ALBUMS_WRITE_SCOPE, ALBUMS_PUBLISH_SCOPE,
+                ALBUMS_UNPUBLISH_SCOPE)
+
+#: Showing or hiding a photograph's own card in the gallery feed (``show_in_feed``). Its own
+#: scope and its own tick box: neither publishing nor unpublishing photographs nor managing
+#: albums ever implied it, so no existing token holds it or is given it.
+FEED_SCOPE = "gallery:feed"
+
 #: The scopes the consent page withholds unless the person ticks their box.
-CONSENT_ONLY_SCOPES = (PUBLISH_SCOPE, UNPUBLISH_SCOPE)
+CONSENT_ONLY_SCOPES = (PUBLISH_SCOPE, UNPUBLISH_SCOPE) + ALBUM_SCOPES + (FEED_SCOPE,)
 
 
 def issuer() -> str:
