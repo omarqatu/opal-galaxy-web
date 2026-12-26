@@ -92,6 +92,8 @@ def upload(request, batch_uuid):
         "uploaded": _("uploaded"),
         "failed": _("failed"),
         "network": _("network error - try again"),
+        "retry": _("Retry"),
+        "already": _("already uploaded"),
         "full": _("the batch is full"),
         "tally": _("%(done)s of %(max)s uploaded."),
     }, ensure_ascii=False)
@@ -102,6 +104,7 @@ def upload(request, batch_uuid):
         "batch": batch,
         "notice": privacy.notice(batch.privacy_notice_version),
         "items": list(batch.items.all()),
+        "album": batch.album,
         "max_items": MAX_ITEMS_PER_BATCH,
         "max_mb": storage.MAX_BYTES // (1024 * 1024),
         "expired": batch.upload_expired,
@@ -133,23 +136,42 @@ def upload_file(request, batch_uuid):
     except ValidationError as problem:
         return JsonResponse({"ok": False, "error": "; ".join(problem.messages)}, status=400)
 
+    # The file's place in the person's own selection, sent by the page, so that one retried
+    # after a failure lands where they put it rather than at the end. Anything else is ignored
+    # and the file goes at the end, as it always did.
+    try:
+        position = int(request.POST.get("position", ""))
+    except (TypeError, ValueError):
+        position = None
+
     try:
         item = batch.accept_item(request.user, prepared,
-                                 original_name=storage.safe_name(uploaded.name))
+                                 original_name=storage.safe_name(uploaded.name),
+                                 position=position)
     except IntegrityError:
         # The unique constraint on (batch, sha256) caught an exact duplicate -- including one that
         # arrived at the same moment as its twin. The stored copy is redundant, so remove it
         # rather than leaving an orphan in private storage.
         storage.discard(batch.uuid, prepared["stored_name"])
-        return JsonResponse({"ok": False, "duplicate": True,
+        existing = batch.items.filter(sha256=prepared.get("sha256")).first()
+        if batch.album_id and existing is not None and existing.status != existing.REJECTED:
+            # (A rejected copy is not "already uploaded": it will never be used.)
+            # Uploading into an album, a retry after a lost answer is the usual reason for a
+            # duplicate, and it is a success: the photograph is in the batch, once.
+            return JsonResponse({"ok": True, "duplicate": True, "count": batch.items.count(),
+                                 "item": {"uuid": str(existing.uuid),
+                                          "name": existing.original_name,
+                                          "status": existing.status}})
+        return JsonResponse({"ok": False, "duplicate": True, "count": batch.items.count(),
                              "error": str(_("This photograph is already in the batch."))},
                             status=409)
     except (BatchFull, PermissionError) as refusal:
         storage.discard(batch.uuid, prepared["stored_name"])
         return JsonResponse({"ok": False, "error": str(refusal)}, status=409)
 
-    return JsonResponse({"ok": True, "item": {"uuid": str(item.uuid), "name": item.original_name,
-                                              "status": item.status}})
+    return JsonResponse({"ok": True, "count": batch.items.count(),
+                         "item": {"uuid": str(item.uuid), "name": item.original_name,
+                                  "status": item.status}})
 
 
 # ---------------------------------------------------------------- private file serving
@@ -234,9 +256,11 @@ def review(request, batch_uuid):
         elif action == "remove":
             # A published photograph is not removable from here: the file is already on the site,
             # and deleting the batch row would only destroy the record of how it got there.
-            removable = batch.items.filter(uuid__in=selected).exclude(
-                status=PhotoBatchItem.APPROVED)
-            refused = batch.items.filter(uuid__in=selected, status=PhotoBatchItem.APPROVED).count()
+            # Nor is one already placed in the photograph library: the library photograph is
+            # made from it and the batch row is the record of where it came from.
+            done_with = [PhotoBatchItem.APPROVED, PhotoBatchItem.PLACED]
+            removable = batch.items.filter(uuid__in=selected).exclude(status__in=done_with)
+            refused = batch.items.filter(uuid__in=selected, status__in=done_with).count()
             count = 0
             for item in removable:
                 storage.discard(batch.uuid, item.stored_name)
@@ -296,8 +320,9 @@ def _save_metadata(request, batch) -> list[str]:
         return []
     categories = {str(c.pk): c for c in GalleryCategory.objects.all()}
     stale = []
-    for item in batch.items.exclude(status=PhotoBatchItem.APPROVED).only("pk", "uuid",
-                                                                         "original_name"):
+    for item in batch.items.exclude(
+            status__in=[PhotoBatchItem.APPROVED, PhotoBatchItem.PLACED]).only(
+            "pk", "uuid", "original_name"):
         prefix = f"item-{item.uuid}-"
         if f"{prefix}present" not in request.POST:
             continue

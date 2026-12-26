@@ -716,3 +716,35 @@ msgstr "العودة إلى المعرض"
 msgctxt "gallery filter"
 msgid "All categories"
 msgstr "جميع التصنيفات"
+
+msgid "Retry"
+msgstr "إعادة المحاولة"
+
+msgid "already uploaded"
+msgstr "مرفوعة مسبقًا"
+
+#, python-format
+msgid ""
+"These photographs are for the album \"%(title)s\". They are added to it as a "
+"draft, unapproved: nothing is published until a gallery publisher publishes "
+"the album."
+msgstr ""
+"هذه الصور مخصّصة لألبوم «%(title)s». تُضاف إليه مسودةً غير معتمدة، ولا يُنشر "
+"شيء حتى ينشر أحد ناشري المعرض الألبوم."
+
+msgid ""
+"Already in the photograph library and placed in an album; it is published "
+"with its album."
+msgstr "الصورة موجودة في مكتبة الصور ومُدرجة في ألبوم، وتُنشر مع ألبومها."
+
+msgid ""
+"This photograph is already in the photograph library; remove it from its "
+"album instead."
+msgstr "هذه الصورة موجودة في مكتبة الصور بالفعل؛ أزِلها من ألبومها بدلًا من ذلك."
+
+msgid "In an album, not yet approved"
+msgstr "في ألبوم، ولم تُعتمد بعد"
+
+#, python-format
+msgid "Placed in an album, not yet approved: %(placed)s."
+msgstr "صور وُضعت في ألبوم ولم تُعتمد بعد: %(placed)s."

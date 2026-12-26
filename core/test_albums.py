@@ -750,7 +750,10 @@ class AlbumMigrationTests(TransactionTestCase):
     def migrate_to_top(self):
         executor = MigrationExecutor(connection)
         executor.loader.build_graph()
-        executor.migrate(executor.loader.graph.leaf_nodes("core"))
+        # Every app's leaf, not core's alone: migrating core backwards also unapplies other
+        # apps' migrations that depend on it (sitemcp 0009 depends on core's albums), and
+        # restoring core alone would leave those tables missing for the rest of the run.
+        executor.migrate(executor.loader.graph.leaf_nodes())
 
     def migrate(self, target):
         executor = MigrationExecutor(connection)

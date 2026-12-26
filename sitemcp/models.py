@@ -4,8 +4,11 @@ Three ideas hold this together:
 
 * A batch is **private until a person approves it**. Originals live outside MEDIA_ROOT, no Wagtail
   Image exists for them, and nothing a visitor can reach knows they are there.
-* **Only an explicit human approval publishes.** No tool, no signal and no background job creates a
-  FieldPhoto. The approval path is one method, and it is the only caller.
+* **Only an explicit human approval publishes.** No tool, no signal and no background job creates an
+  *approved* FieldPhoto. The approval path is one method, and it is the only caller. Since P3 one
+  other method, ``PhotoBatchItem.place_in_library``, creates an **unapproved** one -- with no feed
+  card -- so that an upload can be placed in a draft album; it publishes nothing, and that
+  photograph is approved, if ever, by a publisher publishing its album.
 * **The audit record outlives the batch.** PhotoBatch and PhotoBatchItem are temporary by design and
   get cleaned up; PublicationRecord is not, so "who published this photograph, when, and what did
   they confirm" survives long after the batch is gone.
@@ -116,6 +119,14 @@ class PhotoBatch(models.Model):
     updated = models.DateTimeField(auto_now=True)
     completed_at = models.DateTimeField(null=True, blank=True, editable=False)
 
+    #: The album these photographs are for, when the batch was started for one (P3). Nothing
+    #: happens to the album on upload: the photographs wait here, private, until they are
+    #: described and placed. SET_NULL so that deleting an album in the admin leaves the batch
+    #: and its uploads alone; the batch then simply has no destination.
+    album = models.ForeignKey("core.GalleryAlbumPage", null=True, blank=True,
+                              on_delete=models.SET_NULL, related_name="upload_batches",
+                              editable=False)
+
     class Meta:
         ordering = ["-created", "-pk"]
         verbose_name = "Photo batch"
@@ -176,7 +187,8 @@ class PhotoBatch(models.Model):
         return True, ""
 
     @transaction.atomic
-    def accept_item(self, user, prepared: dict, *, original_name: str) -> "PhotoBatchItem":
+    def accept_item(self, user, prepared: dict, *, original_name: str,
+                    position=None) -> "PhotoBatchItem":
         """Add one prepared photograph to this batch, under a lock.
 
         ``upload_allowed`` on its own counts and then inserts, and those are two steps: several
@@ -191,9 +203,15 @@ class PhotoBatch(models.Model):
         allowed, reason = locked.upload_allowed(user)
         if not allowed:
             raise BatchFull(reason) if "at most" in reason else PermissionError(reason)
+        # A position the uploader chose -- the photograph's place in the person's own selection
+        # -- is kept, so that a file which failed and was retried later is still where they put
+        # it rather than at the end. Without one, arrival order, as it always was.
+        if isinstance(position, int) and 0 <= position <= 10000:
+            at = position
+        else:
+            at = locked.items.count()
         item = PhotoBatchItem.objects.create(
-            batch=locked, original_name=original_name,
-            position=locked.items.count(), **prepared)
+            batch=locked, original_name=original_name, position=at, **prepared)
         if locked.status == self.DRAFT:
             locked.status = self.UPLOADING
             locked.save(update_fields=["status", "updated"])
@@ -245,7 +263,10 @@ class PhotoBatchItem(models.Model):
     FAILED = "failed"          # description failed; the photograph is fine, the metadata is not
     APPROVED = "approved"      # published
     REJECTED = "rejected"
-    STATUSES = [(s, s) for s in (PENDING, READY, FAILED, APPROVED, REJECTED)]
+    #: Made into an *unapproved* library photograph and placed in an album (P3). Not published:
+    #: the photograph is approved, if ever, when its album is published, by somebody allowed to.
+    PLACED = "placed"
+    STATUSES = [(s, s) for s in (PENDING, READY, FAILED, APPROVED, REJECTED, PLACED)]
 
     uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
     batch = models.ForeignKey(PhotoBatch, on_delete=models.CASCADE, related_name="items")
@@ -297,6 +318,10 @@ class PhotoBatchItem(models.Model):
 
     published_photo = models.ForeignKey("core.FieldPhoto", null=True, blank=True,
                                         on_delete=models.SET_NULL, related_name="+", editable=False)
+    #: Set in the same transaction as the album revision that first took this upload's photograph
+    #: into the batch's album. Placing the rest of a batch later adds only uploads not yet taken
+    #: in -- so a photograph an editor has since removed from the album does not come back.
+    added_to_album = models.BooleanField(default=False, editable=False)
     reviewed_at = models.DateTimeField(null=True, blank=True, editable=False)
     reviewed_by = models.ForeignKey(settings.AUTH_USER_MODEL, null=True, blank=True,
                                     on_delete=models.SET_NULL, related_name="+", editable=False)
@@ -404,6 +429,9 @@ class PhotoBatchItem(models.Model):
             blockers.append(self.batch.closed_reason)
         if self.status == self.APPROVED:
             blockers.append(_("Already published."))
+        elif self.status == self.PLACED:
+            blockers.append(_("Already in the photograph library and placed in an album; it is "
+                              "published with its album."))
         elif self.status == self.REJECTED:
             blockers.append(_("Rejected."))
         elif self.status == self.PENDING:
@@ -547,6 +575,12 @@ class PhotoBatchItem(models.Model):
         locked = (PhotoBatchItem.objects.select_for_update(of=("self",))
                   .select_related("category").get(pk=self.pk))
         locked.batch = batch
+        if locked.status == self.PLACED:
+            # Its photograph exists but was placed in an album unapproved: publishing this item
+            # did not happen, and must not be reported as if it had. It is approved with its
+            # album, or in the Field gallery admin.
+            raise ValueError(_("Already in the photograph library and placed in an album; it is "
+                               "published with its album."))
         if locked.published_photo_id:
             return locked.published_photo
 
@@ -605,6 +639,60 @@ class PhotoBatchItem(models.Model):
         self.refresh_from_db()
         return photo
 
+    @transaction.atomic
+    def place_in_library(self, user, *, audit=None) -> "core.FieldPhoto":  # noqa: F821
+        """Make this upload an **unapproved** library photograph, for an album. Idempotent.
+
+        The same eligibility as publication -- an open batch, a privacy confirmation, the file
+        still in private storage, complete bilingual text with no placeholder -- because the
+        photograph this makes is the one a publisher will later be asked to approve, and it must
+        not reach them half-described. What it deliberately does not do is approve anything:
+        ``approved_for_publication`` stays false and ``show_in_feed`` is set false, exactly as
+        the admin's upload into an album does, so the photograph has no public appearance at all
+        until its album is published by somebody allowed to approve it.
+
+        A second call returns the photograph the first one made -- which is what makes a retry
+        after a lost response safe -- and the batch, then the item, are locked in the same order
+        :meth:`publish` takes them, so the two can never deadlock or both win.
+        """
+        from core.models import FieldPhoto, field_gallery_collection
+        from .storage import open_item
+
+        batch = PhotoBatch.objects.select_for_update().get(pk=self.batch_id)
+        locked = (PhotoBatchItem.objects.select_for_update(of=("self",))
+                  .select_related("category").get(pk=self.pk))
+        locked.batch = batch
+        if locked.published_photo_id:
+            return locked.published_photo
+        blockers = locked.publication_blockers()
+        if blockers:
+            raise ValueError(" ".join(str(b) for b in blockers))
+
+        image = _wagtail_image_from(locked, open_item, field_gallery_collection, user)
+        photo = FieldPhoto.objects.filter(image=image).first() or FieldPhoto(image=image)
+        for field, value in locked.metadata().items():
+            setattr(photo, field, value)
+        photo.category = locked.category
+        photo.approved_for_publication = False
+        photo.show_in_feed = False
+        photo.featured = False
+        photo.show_on_homepage = False
+        photo.save()
+
+        locked.published_photo = photo
+        locked.status = self.PLACED
+        locked.reviewed_at = timezone.now()
+        locked.reviewed_by = user
+        locked.save(update_fields=["published_photo", "status", "reviewed_at", "reviewed_by",
+                                   "updated"])
+        from wagtail.log_actions import log
+        log(instance=photo, action="opal.photo.placed", user=user,
+            data={**(audit or {}), "batch_id": str(batch.uuid), "item_id": str(locked.uuid),
+                  "sha256": locked.sha256, "approved_for_publication": False,
+                  "show_in_feed": False})
+        self.refresh_from_db()
+        return photo
+
     def reject(self, user) -> None:
         """Mark as not for publication.
 
@@ -612,15 +700,26 @@ class PhotoBatchItem(models.Model):
         so all it would achieve is a record that disagrees with what visitors can see -- and it
         would let a bulk action quietly rewrite the history of something already public.
         """
-        if self.status == self.APPROVED:
-            raise ValueError(_("This photograph has been published; withdraw it in the Field "
-                               "gallery admin instead."))
-        if not self.batch.is_open:
-            raise ValueError(self.batch.closed_reason)
-        self.status = self.REJECTED
-        self.reviewed_at = timezone.now()
-        self.reviewed_by = user
-        self.save(update_fields=["status", "reviewed_at", "reviewed_by", "updated"])
+        with transaction.atomic():
+            # Batch, then item: the order publish() and place_in_library() lock in. Checked on
+            # the locked row, not on the copy the review page loaded, so a placement or a
+            # publication that committed meanwhile is seen.
+            batch = PhotoBatch.objects.select_for_update().get(pk=self.batch_id)
+            locked = PhotoBatchItem.objects.select_for_update(of=("self",)).get(pk=self.pk)
+            if locked.status == self.APPROVED:
+                raise ValueError(_("This photograph has been published; withdraw it in the "
+                                   "Field gallery admin instead."))
+            if locked.status == self.PLACED:
+                raise ValueError(_("This photograph is already in the photograph library; "
+                                   "remove it from its album instead."))
+            if not batch.is_open:
+                raise ValueError(batch.closed_reason)
+            locked.status = self.REJECTED
+            locked.reviewed_at = timezone.now()
+            locked.reviewed_by = user
+            locked.save(update_fields=["status", "reviewed_at", "reviewed_by", "updated"])
+        self.status, self.reviewed_at, self.reviewed_by = (locked.status, locked.reviewed_at,
+                                                            locked.reviewed_by)
 
 
 def _wagtail_image_from(item: PhotoBatchItem, open_item, collection_for, user):
@@ -989,3 +1088,79 @@ class UnpublicationRecord(models.Model):
                 audit.get("independently_verified_approval", False)),
             outcome=outcome,
         )
+
+
+class AlbumPublicationRequest(models.Model):
+    """A prepared, short-lived, single-use intention to publish or unpublish one album.
+
+    One table for the two album operations, with the operation **checked** rather than merely
+    recorded: ``opal_gallery_publish_album`` refuses a request whose operation is not
+    ``publish`` with the same words it uses for an id that does not exist, and the
+    confirmation reference is derived from the operation as well as the id, so neither can be
+    mistyped into the other. Photograph publication and unpublication keep their own tables;
+    an album id is not a photograph id, and none of these rows can be used there either.
+
+    What it binds to is copied in: the revision being published (or the live revision being
+    taken down), the photographs to approve, and an ``impact`` hash over everything the person
+    was told would happen -- the photographs, their state, the cover, which other albums and
+    feed cards approval would expose, and the home page. Execution recomputes it under locks,
+    and any difference refuses the whole request.
+    """
+    PUBLISH = "publish"
+    UNPUBLISH = "unpublish"
+    OPERATIONS = [(PUBLISH, "Publish album"), (UNPUBLISH, "Unpublish album")]
+
+    PENDING = "pending"
+    CONSUMED = "consumed"
+    CANCELLED = "cancelled"
+    STATES = [(s, s) for s in (PENDING, CONSUMED, CANCELLED)]
+
+    uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    operation = models.CharField(max_length=12, choices=OPERATIONS)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="album_publication_requests")
+    oauth_client = models.ForeignKey("sitemcp.OAuthClient", null=True, blank=True,
+                                     on_delete=models.SET_NULL, related_name="+")
+    #: SET_NULL, with the id copied beside it, so the request still names its album afterwards.
+    album = models.ForeignKey("core.GalleryAlbumPage", null=True, blank=True,
+                              on_delete=models.SET_NULL, related_name="+")
+    album_pk = models.PositiveIntegerField(db_index=True)
+
+    state = models.CharField(max_length=12, choices=STATES, default=PENDING)
+    created = models.DateTimeField(default=timezone.now, editable=False)
+    expires = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True, editable=False)
+
+    #: The revision a publication would make live, or the live revision an unpublication
+    #: takes down. Both ids, so that either moving is caught.
+    revision_id = models.PositiveIntegerField(null=True, blank=True)
+    live_revision_id = models.PositiveIntegerField(null=True, blank=True)
+    #: Photographs the person agreed to approve as part of this publication.
+    approve_photo_ids = models.JSONField(default=list, blank=True)
+    #: A hash over every material effect the summary described.
+    impact = models.CharField(max_length=64)
+    #: The summary as it was shown, kept so the audit trail says what was agreed to.
+    summary = models.JSONField(default=dict, blank=True)
+    #: The outcome of the single execution, replayed on a retry.
+    result = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["-created", "-pk"]
+        verbose_name = "Album publication request"
+        verbose_name_plural = "Album publication requests"
+
+    def __str__(self):
+        return f"Album {self.operation} request {self.uuid} ({self.state})"
+
+    @property
+    def expired(self) -> bool:
+        return timezone.now() >= self.expires
+
+    def usable(self) -> tuple[bool, str]:
+        if self.state == self.CONSUMED:
+            return False, _("This request has already been used.")
+        if self.state == self.CANCELLED:
+            return False, _("This request is no longer valid. Prepare a new one.")
+        if self.expired:
+            return False, _("This request has expired. Prepare a new one.")
+        return True, ""

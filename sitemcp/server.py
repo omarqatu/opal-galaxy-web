@@ -96,7 +96,19 @@ INSTRUCTIONS = (
     "what happens to the home page, ask plainly whether to unpublish them, and call "
     "opal_gallery_unpublish only after they clearly say yes. Report what the server actually "
     "returned, not what was asked for. Unpublishing removes photographs from the public gallery; "
-    "it deletes nothing and does not revoke direct media URLs."
+    "it deletes nothing and does not revoke direct media URLs. "
+    "Albums, where this site and this connection allow them: opal_gallery_list_albums finds "
+    "albums (state 'unfinished' picks up earlier work), opal_gallery_get_album shows one with "
+    "its version, and every change names that album_version; a conflict means read it again. "
+    "Changes are drafts and never reach the website. Upload into an album with "
+    "opal_gallery_create_batch and album_id, then place the described uploads with "
+    "opal_gallery_add_album_photos and batch_id. Keep four things apart: removing a photograph "
+    "from one album (opal_gallery_remove_album_photos), unpublishing a photograph everywhere "
+    "(opal_gallery_prepare_unpublication), unpublishing an album "
+    "(opal_gallery_prepare_album_unpublication), and hiding a photograph's own gallery card "
+    "(the Field gallery admin). Publishing an album approves only the photographs named in "
+    "approve_photo_ids, and an approved photograph shows in every published album that holds "
+    "it: read the prepared summary back, ask plainly, and publish only on a clear yes."
 )
 
 def negotiate(asked) -> str:
@@ -312,10 +324,13 @@ def _call_tool(token, parameters, request_id):
     # base64 is kept out of structuredContent so it is carried once rather than twice -- and never
     # written to a log, here or anywhere else.
     image = result.pop("_image", None) if isinstance(result, dict) else None
+    # Several images, in order, for a tool that shows more than one (an album preview). Each
+    # entry in the result says which image_index is which, so the order is the contract.
+    images = result.pop("_images", None) if isinstance(result, dict) else None
     content = []
-    if image:
-        content.append({"type": "image", "data": image["data"],
-                        "mimeType": image["media_type"]})
+    for each in ([image] if image else []) + list(images or []):
+        content.append({"type": "image", "data": each["data"],
+                        "mimeType": each["media_type"]})
     content.append({"type": "text", "text": json.dumps(result, ensure_ascii=False, indent=2,
                                                        default=str)})
     return _rpc_result(request_id, {

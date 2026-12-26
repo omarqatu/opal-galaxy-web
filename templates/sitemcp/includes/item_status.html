@@ -3,6 +3,7 @@
 {% elif status == "ready" %}{% translate "Ready to review" %}
 {% elif status == "failed" %}{% translate "Needs text written by hand" %}
 {% elif status == "approved" %}{% translate "Published" %}
+{% elif status == "placed" %}{% translate "In an album, not yet approved" %}
 {% elif status == "rejected" %}{% translate "Rejected" %}
 {% else %}{{ status }}{% endif %}
 {% endspaceless %}

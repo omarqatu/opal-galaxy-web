@@ -56,6 +56,47 @@
          ticking <em>Approved for publication</em> in the Field gallery admin.</p>
     </div>
     {% endif %}
+    {% if may_offer_albums %}
+    <div class="help-block help-info">
+      <h2>Albums</h2>
+      <p>You may let this application work on gallery albums for you: list and search them,
+         create new albums as drafts, rename them, add, remove and reorder photographs and choose
+         covers. Every change is saved as a draft revision; nothing it does here reaches the
+         website. Leave this unticked and it cannot see or change albums.</p>
+      <p><label>
+        <input type="checkbox" name="grant_albums" value="yes">
+        Allow this application to manage albums as drafts
+        (<code>{{ albums_scopes }}</code>)
+      </label></p>
+    </div>
+    {% if may_offer_album_publish %}
+    <div class="help-block help-warning">
+      <h2>Publishing albums</h2>
+      <p>Separately, you may let it publish an album after you have confirmed that album's
+         summary in its conversation. Publishing an album can also approve the photographs you
+         name in it, and an approved photograph appears in every published album that holds it.
+         This box does nothing unless the album box above is ticked too.</p>
+      <p><label>
+        <input type="checkbox" name="grant_album_publish" value="yes">
+        Allow this application to publish albums I confirm in its conversation
+        (<code>{{ album_publish_scope }}</code>)
+      </label></p>
+    </div>
+    {% endif %}
+    {% if may_offer_album_unpublish %}
+    <div class="help-block help-warning">
+      <h2>Unpublishing albums</h2>
+      <p>Separately again, you may let it take an album off the website after you have confirmed
+         it. That deletes nothing and unapproves no photograph; the album can be published again.
+         This box does nothing unless the album box above is ticked too.</p>
+      <p><label>
+        <input type="checkbox" name="grant_album_unpublish" value="yes">
+        Allow this application to unpublish albums I confirm in its conversation
+        (<code>{{ album_unpublish_scope }}</code>)
+      </label></p>
+    </div>
+    {% endif %}
+    {% endif %}
     <button type="submit" name="decision" value="allow" class="button button-primary">Allow</button>
     <button type="submit" name="decision" value="deny" class="button button-secondary">Decline</button>
   </form>

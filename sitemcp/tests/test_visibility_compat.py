@@ -38,20 +38,43 @@ def account(name, *codenames):
 
 
 class ScopesAreUnchangedTests(TestCase):
+    """What a connector authorised before album management could do, it still can, and nothing
+    more. P3 added four ``albums:*`` scopes and fifteen tools; these tests were widened to name
+    them explicitly rather than loosened, so anything else added or removed still fails here."""
+
+    GALLERY_SCOPES = {"gallery:read", "gallery:write", "gallery:publish", "gallery:unpublish",
+                      "offline_access"}
+    ALBUM_SCOPES = {"albums:read", "albums:write", "albums:publish", "albums:unpublish"}
+
     def test_the_scopes_are_still_exactly_the_scopes(self):
-        # Five, not four: the four gallery capabilities plus offline_access, which is OAuth's
-        # own "may I hold a refresh token" and grants nothing about the gallery.
-        self.assertEqual(set(oauth.SCOPES), {"gallery:read", "gallery:write", "gallery:publish",
-                                             "gallery:unpublish", "offline_access"})
+        # The four gallery capabilities plus offline_access, which is OAuth's own "may I hold a
+        # refresh token" and grants nothing about the gallery -- and, since P3, the four album
+        # scopes, every one of them consent-only.
+        self.assertEqual(set(oauth.SCOPES), self.GALLERY_SCOPES | self.ALBUM_SCOPES)
         self.assertEqual(oauth.DEFAULT_SCOPES, "gallery:read gallery:write")
         self.assertEqual(oauth.REQUESTABLE_SCOPES,
-                         "gallery:read gallery:write gallery:publish gallery:unpublish")
+                         "gallery:read gallery:write gallery:publish gallery:unpublish "
+                         "albums:read albums:write albums:publish albums:unpublish")
         self.assertEqual(set(oauth.CONSENT_ONLY_SCOPES),
-                         {oauth.PUBLISH_SCOPE, oauth.UNPUBLISH_SCOPE})
+                         {oauth.PUBLISH_SCOPE, oauth.UNPUBLISH_SCOPE} | self.ALBUM_SCOPES)
 
     def test_the_tool_list_is_unchanged(self):
         from sitemcp import tools
-        self.assertEqual(len(tools.TOOLS), 16)
+        gallery = [t for t in tools.TOOLS if not t["scope"].startswith("albums:")]
+        albums = [t for t in tools.TOOLS if t["scope"].startswith("albums:")]
+        self.assertEqual(len(gallery), 16)
+        self.assertEqual(len(albums), 15)
+
+    def test_no_pre_existing_tool_needs_an_album_scope(self):
+        """A token granted before P3 can still call every tool it could call before."""
+        from sitemcp import tools
+        before = {t["name"] for t in tools.TOOLS if not t["name"].endswith(
+            ("_album", "_albums", "_album_preview", "_media", "_batches", "_album_photos",
+             "_album_cover", "_album_publication", "_album_unpublication"))}
+        self.assertEqual(len(before), 16)
+        for tool in tools.TOOLS:
+            if tool["name"] in before:
+                self.assertTrue(tool["scope"].startswith("gallery:"), tool["name"])
 
 
 class DescribeTests(TestCase):

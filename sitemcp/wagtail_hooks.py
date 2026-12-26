@@ -50,6 +50,28 @@ def mcp_permissions():
 def mcp_log_actions(actions):
     actions.register_action("sitemcp.revoke_tokens", _("Revoke MCP connections"),
                             _("Revoked MCP connections"))
+    # Album management over MCP. Each entry's data carries the OAuth client and, for
+    # publication, the request it was executed from; see sitemcp.albums.audit_data.
+    for action, label, message in (
+            ("opal.album.create", _("Create album (MCP)"), _("Created the album through MCP")),
+            ("opal.album.update", _("Edit album (MCP)"), _("Edited the album draft through MCP")),
+            ("opal.album.add_photos", _("Add photographs to album (MCP)"),
+             _("Added photographs to the album draft through MCP")),
+            ("opal.album.remove_photos", _("Remove photographs from album (MCP)"),
+             _("Removed photographs from the album draft through MCP")),
+            ("opal.album.reorder", _("Reorder album (MCP)"),
+             _("Reordered the album draft through MCP")),
+            ("opal.album.set_cover", _("Set album cover (MCP)"),
+             _("Chose the album draft's cover through MCP")),
+            ("opal.album.publish", _("Publish album (MCP)"),
+             _("Published the album through MCP")),
+            ("opal.album.unpublish", _("Unpublish album (MCP)"),
+             _("Unpublished the album through MCP")),
+            ("opal.photo.placed", _("Add to media library (MCP)"),
+             _("Added an uploaded photograph to the media library, unapproved")),
+            ("opal.photo.approve_with_album", _("Approve with album (MCP)"),
+             _("Approved the photograph as part of publishing an album through MCP"))):
+        actions.register_action(action, label, message)
 
 
 @hooks.register("register_admin_menu_item")
