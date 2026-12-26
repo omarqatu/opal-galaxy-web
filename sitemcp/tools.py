@@ -1176,6 +1176,12 @@ from .album_tools import ALBUM_TOOLS  # noqa: E402
 
 TOOLS.extend(ALBUM_TOOLS)
 
+# Content MCP (docs/content-mcp.md): appended the same way, hidden unless
+# OPAL_MCP_CONTENT_ENABLED is on, and reachable only with content:* scopes.
+from .content_tools import CONTENT_TOOLS  # noqa: E402
+
+TOOLS.extend(CONTENT_TOOLS)
+
 BY_NAME = {tool["name"]: tool for tool in TOOLS}
 
 

@@ -66,6 +66,7 @@ INSTALLED_APPS = [
     "core",
     "catalog",
     "sitemcp",
+    "sitecontent",
     "wagtail.contrib.forms",
     "wagtail.contrib.redirects",
     "wagtail.contrib.settings",
@@ -216,6 +217,19 @@ OPAL_GALLERY_ALBUMS_ENABLED = env_bool("OPAL_GALLERY_ALBUMS_ENABLED", False)
 # exactly as it did before. Turning it on grants nothing by itself: album scopes are consent-only,
 # so no existing connector gains a capability until a person authorises it again.
 OPAL_MCP_ALBUMS_ENABLED = env_bool("OPAL_MCP_ALBUMS_ENABLED", False)
+
+# ---------------------------------------------------------------- Content MCP
+# AI-assisted management of existing website content over the same MCP server: catalogue rows,
+# page texts, FAQs, working hours, sources, audits, bulk publication and restoration
+# (docs/content-mcp.md). Off by default. With it off, no content tool is listed or callable, the
+# consent page offers no content box, and every gallery and album tool behaves exactly as before.
+# Turning it on grants nothing by itself: content scopes are consent-only and every action also
+# needs the account's own Django and Wagtail permissions.
+OPAL_MCP_CONTENT_ENABLED = env_bool("OPAL_MCP_CONTENT_ENABLED", False)
+# The publishing policy. Only "bulk_publishing" (Policy 2) is operational; anything else -- the
+# reserved "manual_review" and "autonomous_publishing", or a typo -- refuses every publication.
+OPAL_CONTENT_PUBLISHING_POLICY = os.environ.get("OPAL_CONTENT_PUBLISHING_POLICY",
+                                                "bulk_publishing")
 
 # The commit this image was built from, set by the Dockerfile at build time. Empty in a checkout
 # that was never built into an image, which is the honest answer there.

@@ -1,0 +1,470 @@
+"""Editorial proposals: batches and field-level changes. Nothing here touches public content.
+
+A proposal records the server's own reading of the live value (the baseline) beside the proposed
+value. The client never supplies a "before" value, and nothing it says about revisions is
+trusted. Validation here is the model's own (types, lengths, choices, required) plus the
+catalogue formatting contract; evidence is checked when a publication is prepared.
+"""
+from __future__ import annotations
+
+import re
+
+from django.core.exceptions import ValidationError
+from django.db import transaction
+
+from . import formatting, registry
+from .models import ContentBatch, ContentChange, TechnicalSource
+from .permissions import (ContentError, ContentNotFound, ContentPermissionRefused, may_publish,
+                          require_propose, require_view)
+from .registry import RESOURCES, to_canonical
+from .resources import contact_settings, describe, faq_locations, resolve, resolve_object
+
+#: Fields that look like content but are contact destinations or structure, and are refused by
+#: name with an explanation rather than a bare "unknown field".
+PROTECTED = {
+    "call_number": "telephone number", "whatsapp_number": "WhatsApp number",
+    "whatsapp_enabled": "WhatsApp button", "email": "email address",
+    "address_en": "address", "address_ar": "address", "google_maps_url": "map link",
+    "slug": "URL", "sort_order": "ordering", "url_path": "URL", "logo": "logo",
+    "image": "image", "hero_image": "image", "icon": "icon", "name": "brand name",
+    "title": "page title (admin)", "kind": "page kind", "brand": "product-brand relationship",
+    "category": "product-brand relationship",
+}
+MAX_CHANGES_PER_CALL = 100
+_ARABIC = re.compile(r"[\u0600-\u06FF]")
+
+
+def _client_fields(oauth_client):
+    return {"oauth_client_id": getattr(oauth_client, "client_id", "") or "",
+            "oauth_client_name": getattr(oauth_client, "name", "") or ""}
+
+
+# ---------------------------------------------------------------- batches
+def create_batch(user, *, title="", notes="", oauth_client=None, channel="mcp") -> dict:
+    require_propose(user)
+    if not isinstance(title, str) or len(title) > 200:
+        raise ContentError("title must be text of at most 200 characters.")
+    batch = ContentBatch.objects.create(
+        title=title.strip(), notes=str(notes or "")[:5000], created_by=user,
+        created_by_username=user.get_username(), channel=channel,
+        **_client_fields(oauth_client))
+    return batch_summary(batch)
+
+
+def get_batch(user, batch_id, *, for_write=False) -> ContentBatch:
+    (require_propose if for_write else require_view)(user)
+    batch = ContentBatch.objects.filter(uuid=_uuid(batch_id)).first() or \
+        ContentBatch.objects.filter(reference=str(batch_id).strip()).first()
+    if batch is None:
+        raise ContentNotFound(f"No content batch {batch_id}.")
+    if for_write:
+        if batch.status != ContentBatch.OPEN:
+            raise ContentError(f"Batch {batch.reference} is closed.")
+        if batch.created_by_id != user.pk and not may_publish(user):
+            raise ContentPermissionRefused(
+                f"Batch {batch.reference} belongs to another account; only its author or a "
+                "content publisher may change it.")
+    return batch
+
+
+def _uuid(value):
+    import uuid
+    try:
+        return uuid.UUID(str(value).strip())
+    except (ValueError, TypeError, AttributeError):
+        return None
+
+
+def change_summary(change: ContentChange, *, live=None) -> dict:
+    out = {"change_id": str(change.uuid), "kind": change.kind,
+           "resource_id": change.resource_id, "resource_type": change.resource_type,
+           "field": change.field, "baseline_value": change.baseline_value,
+           "proposed_value": change.proposed_value, "status": change.status,
+           "rationale": change.rationale,
+           "source_references": [s.reference for s in change.sources.all()]}
+    if live is not None:
+        out["live_value_now"] = live
+        out["stale"] = change.kind == ContentChange.SET and live != change.baseline_value
+    return out
+
+
+def batch_summary(batch: ContentBatch, *, status="") -> dict:
+    changes = batch.changes.prefetch_related("sources").order_by("created", "pk")
+    if status:
+        changes = changes.filter(status=status)
+    changes = list(changes)
+    counts = {}
+    for c in batch.changes.values_list("status", flat=True):
+        counts[c] = counts.get(c, 0) + 1
+    return {"batch_id": str(batch.uuid), "reference": batch.reference, "title": batch.title,
+            "status": batch.status, "created_by": batch.created_by_username,
+            "created": batch.created.isoformat(), "counts": counts,
+            "changes": [change_summary(c) for c in changes]}
+
+
+# ---------------------------------------------------------------- validation
+def _parse_value(resource_type, name, value):
+    """Validate one client value for an allowlisted field; returns the canonical value."""
+    f = registry.model_field(resource_type, name)
+    kind = registry.field_kind(f)
+    if value is None:
+        if not f.null and kind != "boolean" and not f.blank:
+            raise ContentError(f"{name} is required.")
+        return to_canonical(f, None if f.null else "")
+    if kind == "boolean":
+        if not isinstance(value, bool):
+            raise ContentError(f"{name} must be true or false.")
+        return value
+    if kind == "integer":
+        if isinstance(value, bool) or not isinstance(value, int):
+            raise ContentError(f"{name} must be a whole number.")
+        return value
+    if kind in ("decimal", "time"):
+        if isinstance(value, bool) or not isinstance(value, (str, int, float)):
+            raise ContentError(f"{name} must be {'a number' if kind == 'decimal' else 'HH:MM'} "
+                               "or null.")
+        if kind == "time" and not re.fullmatch(r"\d{1,2}:\d{2}", str(value).strip()):
+            raise ContentError(f"{name} must be written HH:MM (24-hour).")
+        try:
+            python = f.to_python(str(value).strip())
+            f.run_validators(python)
+        except ValidationError as problem:
+            raise ContentError(f"{name}: {' '.join(problem.messages)}") from None
+        return to_canonical(f, python)
+    if not isinstance(value, str):
+        raise ContentError(f"{name} must be text.")
+    text = value.replace("\r\n", "\n")
+    if name not in ("specs", "models_text"):
+        text = text.strip()
+    if not text and not f.blank:
+        raise ContentError(f"{name} is required and cannot be empty.")
+    if f.max_length and len(text) > f.max_length:
+        raise ContentError(f"{name} is {len(text)} characters; the limit is {f.max_length}.")
+    if f.choices and text not in [c[0] for c in f.choices]:
+        raise ContentError(f"{name} must be one of: {', '.join(c[0] for c in f.choices)}.")
+    if "<" in text and re.search(r"<\s*/?\s*[A-Za-z][^>]*>", text):
+        raise ContentError(f"{name}: HTML is not allowed; these fields are plain text.")
+    return text
+
+
+def _language_warnings(values):
+    warnings = []
+    for name, value in values.items():
+        if not isinstance(value, str) or not value:
+            continue
+        if name.endswith("_ar") and not _ARABIC.search(value):
+            warnings.append(f"{name} contains no Arabic script; Arabic fields must be formal "
+                            "Modern Standard Arabic, not English pasted across.")
+        if name.endswith("_en") and _ARABIC.search(value):
+            warnings.append(f"{name} contains Arabic script; English fields should be English.")
+    return warnings
+
+
+def compile_structured(resource_type, values, model_groups=None, specification_rows=None):
+    """Turn structured catalogue input into stored text; returns (values, analysis, errors)."""
+    values = dict(values or {})
+    errors, intended = [], None
+    if model_groups is not None:
+        if resource_type != "supply":
+            raise ContentError("model_groups is only for supply resources.")
+        if "models_text" in values:
+            raise ContentError("Give models_text or model_groups, not both.")
+        text, problems = formatting.compile_model_groups(model_groups)
+        errors += problems
+        values["models_text"] = text
+        intended = model_groups
+    if specification_rows is not None:
+        if resource_type != "supply":
+            raise ContentError("specification_rows is only for supply resources.")
+        if "specs" in values:
+            raise ContentError("Give specs or specification_rows, not both.")
+        text, problems = formatting.compile_spec_rows(specification_rows)
+        errors += problems
+        values["specs"] = text
+    return values, intended, errors
+
+
+def validate_resource_values(resolved, values, *, intended_groups=None):
+    """Validate a set of field values for one resource. Returns (canonical, analysis, warnings).
+
+    Raises ContentError on the first invalid field, naming it.
+    """
+    spec = resolved.spec
+    canonical = {}
+    for name, value in values.items():
+        if name not in spec.fields:
+            if name in PROTECTED:
+                raise ContentPermissionRefused(
+                    f"{name} ({PROTECTED[name]}) is protected and cannot be changed through Content "
+                    "MCP. It is changed by an administrator in the Wagtail admin.")
+            raise ContentError(f"{name} is not an editable field of {spec.name}. Editable: "
+                               f"{', '.join(spec.fields)}.")
+        canonical[name] = _parse_value(spec.name, name, value)
+    warnings = _language_warnings(canonical)
+    analysis = {}
+    if spec.name == "supply":
+        live = {n: to_canonical(registry.model_field("supply", n), getattr(resolved.obj, n))
+                for n in spec.fields}
+        merged = {**live, **canonical}
+        check = {k: merged[k] for k in canonical if k in ("models_text", "specs")}
+        if "pending" in canonical and "specs" not in check:
+            check["specs"] = merged["specs"]
+        check["pending"] = merged["pending"]
+        if intended_groups is not None:
+            check["_model_groups"] = intended_groups
+        if "nominal_tons_min" in canonical or "nominal_tons_max" in canonical:
+            check["nominal_tons_min"] = merged["nominal_tons_min"]
+            check["nominal_tons_max"] = merged["nominal_tons_max"]
+        analysis = formatting.validate_supply_values(check)
+    if spec.name == "working_day":
+        _check_day(resolved.obj, canonical)
+    if spec.name == "working_hours":
+        for lang in ("en", "ar"):
+            if canonical.get(f"working_hours_note_{lang}"):
+                warnings.append("Notes have no automatic expiry: a holiday notice stays on the "
+                                "website until somebody removes it. Remember to propose its "
+                                "removal when it no longer applies.")
+                break
+    return canonical, analysis, warnings
+
+
+def _check_day(row, canonical):
+    from core.models import WorkingHours
+    f = {n: registry.model_field("working_day", n) for n in RESOURCES["working_day"].fields}
+    probe = WorkingHours(settings_id=row.settings_id, weekday=row.weekday,
+                         **{n: getattr(row, n) for n in f})
+    for name, value in canonical.items():
+        setattr(probe, name, registry.from_canonical(f[name], value))
+    try:
+        probe.clean()
+    except ValidationError as problem:
+        raise ContentError("The day would be invalid: " + "; ".join(
+            " ".join(map(str, v)) for v in problem.message_dict.values())) from None
+
+
+# ---------------------------------------------------------------- proposing
+def propose(user, *, batch_id, changes, oauth_client=None) -> dict:
+    """Store proposed values for existing resources. Per-resource results; nothing is public."""
+    batch = get_batch(user, batch_id, for_write=True)
+    if not isinstance(changes, list) or not changes:
+        raise ContentError("changes must be a non-empty list of {resource_id, values}.")
+    if len(changes) > MAX_CHANGES_PER_CALL:
+        raise ContentError(f"At most {MAX_CHANGES_PER_CALL} resources per call.")
+    results = []
+    for index, entry in enumerate(changes):
+        try:
+            results.append(_propose_one(user, batch, entry, oauth_client))
+        except ContentError as problem:
+            results.append({"index": index, "resource_id": (entry or {}).get("resource_id")
+                            if isinstance(entry, dict) else None,
+                            "status": "rejected", "error": str(problem)})
+    return {"batch": batch.reference, "batch_id": str(batch.uuid),
+            "accepted": sum(1 for r in results if r["status"] == "proposed"),
+            "rejected": sum(1 for r in results if r["status"] == "rejected"),
+            "unchanged": sum(1 for r in results if r["status"] == "unchanged"),
+            "results": results,
+            "note": "Proposals are drafts of intent only: nothing on the website or in the "
+                    "Wagtail admin has changed."}
+
+
+def _propose_one(user, batch, entry, oauth_client):
+    if not isinstance(entry, dict):
+        raise ContentError("Each change must be an object.")
+    unknown = set(entry) - {"resource_id", "values", "model_groups", "specification_rows",
+                            "source_ids", "rationale"}
+    if unknown:
+        raise ContentError(f"Unexpected key(s): {', '.join(sorted(unknown))}.")
+    resolved = resolve(entry.get("resource_id"))
+    if "propose" not in resolved.spec.operations:
+        raise ContentError(f"{resolved.resource_type} cannot be changed.")
+    values = entry.get("values") or {}
+    if not isinstance(values, dict):
+        raise ContentError("values must be an object of field: value.")
+    values, intended, errors = compile_structured(resolved.resource_type, values,
+                                                  entry.get("model_groups"),
+                                                  entry.get("specification_rows"))
+    if errors:
+        raise ContentError("; ".join(e["message"] for e in errors))
+    if not values:
+        raise ContentError("No field values given.")
+    canonical, analysis, warnings = validate_resource_values(resolved, values,
+                                                             intended_groups=intended)
+    if formatting.has_errors(analysis):
+        problems = [i["message"] for part in analysis.values() for i in part["issues"]
+                    if i["severity"] == "error"]
+        raise ContentError("Formatting errors: " + " ".join(problems))
+    sources = _sources(entry.get("source_ids"), resolved)
+    live = describe(resolved, include_pending=False)
+    created, unchanged = [], []
+    with transaction.atomic():
+        for name, value in canonical.items():
+            baseline = live["live_values"][name]
+            if value == baseline:
+                unchanged.append(name)
+                continue
+            batch.changes.filter(status=ContentChange.PROPOSED, resource_type=resolved.resource_type,
+                                 object_pk=resolved.obj.pk, field=name).update(
+                status=ContentChange.SUPERSEDED)
+            change = ContentChange.objects.create(
+                batch=batch, resource_type=resolved.resource_type, object_pk=resolved.obj.pk,
+                resource_id=resolved.resource_id, boundary=resolved.boundary_key, field=name,
+                baseline_value=baseline, proposed_value=value,
+                baseline_live_revision_id=live["publication"].get("live_revision_id"),
+                rationale=str(entry.get("rationale") or "")[:2000], created_by=user,
+                created_by_username=user.get_username(),
+                oauth_client_id=getattr(oauth_client, "client_id", "") or "")
+            if sources:
+                change.sources.set(sources)
+            created.append(change)
+    if resolved.resource_type == "working_day" and created:
+        warnings.append("The footer summary (working_hours hours_short_en/ar) is written by hand "
+                        "and is NOT updated from the weekly schedule. Check it and propose a new "
+                        "summary if it no longer matches.")
+    return {"resource_id": resolved.resource_id, "status": "proposed" if created else "unchanged",
+            "changes": [change_summary(c) for c in created], "unchanged_fields": unchanged,
+            "formatting": analysis, "warnings": warnings,
+            "public_locations": live["public_locations"],
+            "publication": live["publication"]}
+
+
+def _sources(source_ids, resolved=None):
+    if not source_ids:
+        return []
+    if not isinstance(source_ids, list):
+        raise ContentError("source_ids must be a list of source references.")
+    found = list(TechnicalSource.objects.filter(reference__in=[str(s) for s in source_ids]))
+    missing = set(map(str, source_ids)) - {s.reference for s in found}
+    if missing:
+        raise ContentError(f"Unknown source reference(s): {', '.join(sorted(missing))}.")
+    if resolved is not None and resolved.resource_type == "supply":
+        wrong = [s.reference for s in found if s.supply_id not in (None, resolved.obj.pk)]
+        if wrong:
+            raise ContentError(f"Source(s) {', '.join(wrong)} belong to another catalogue entry.")
+    return found
+
+
+# ---------------------------------------------------------------- FAQ
+def add_faq(user, *, batch_id, question_en, answer_en, question_ar="", answer_ar="",
+            featured=False, rationale="", oauth_client=None) -> dict:
+    """Propose a new FAQ in the existing collection, placed last. Not featured unless asked."""
+    from core.models import FaqItem, HomePage
+    batch = get_batch(user, batch_id, for_write=True)
+    home = HomePage.objects.first()
+    if home is None:
+        raise ContentNotFound("There is no home page, so there is no FAQ collection.")
+    values = {"question_en": question_en, "question_ar": question_ar, "answer_en": answer_en,
+              "answer_ar": answer_ar, "featured": featured}
+    canonical = {}
+    for name, value in values.items():
+        canonical[name] = _parse_value("faq", name, value)
+    probe = FaqItem(page=home, **{k: v for k, v in canonical.items()})
+    try:
+        probe.full_clean(exclude=["page", "sort_order"])
+    except ValidationError as problem:
+        raise ContentError("The question would be invalid: " + "; ".join(
+            f"{k}: {' '.join(map(str, v))}" for k, v in problem.message_dict.items())) from None
+    change = ContentChange.objects.create(
+        batch=batch, kind=ContentChange.CREATE, resource_type="faq", object_pk=None,
+        resource_id="faq:new", boundary=f"page:{home.pk}", field="__create__",
+        baseline_value=None, proposed_value=canonical,
+        baseline_live_revision_id=home.live_revision_id, rationale=str(rationale or "")[:2000],
+        created_by=user, created_by_username=user.get_username(),
+        oauth_client_id=getattr(oauth_client, "client_id", "") or "")
+    warnings = _language_warnings(canonical)
+    if not canonical["question_ar"] or not canonical["answer_ar"]:
+        warnings.append("The Arabic question or answer is empty; the Arabic FAQ page would show "
+                        "the English text.")
+    return {"batch": batch.reference, "change": change_summary(change),
+            "public_locations_after_publication": faq_locations(canonical["featured"]),
+            "warnings": warnings,
+            "note": "The question is added at the end of the list when published. Nothing is "
+                    "public yet."}
+
+
+def reorder_faq(user, *, batch_id, faq_ids, rationale="", oauth_client=None) -> dict:
+    """Propose a new order for every existing FAQ. Positions are never used as ids."""
+    from core.models import FaqItem, HomePage
+    batch = get_batch(user, batch_id, for_write=True)
+    home = HomePage.objects.first()
+    current = list(FaqItem.objects.filter(page=home).order_by("sort_order", "pk"))
+    if not isinstance(faq_ids, list) or not faq_ids:
+        raise ContentError("faq_ids must list every FAQ id (faq:<id> or the number) in the new "
+                           "order.")
+    wanted = []
+    for value in faq_ids:
+        text = str(value).strip()
+        text = text.split(":", 1)[1] if text.startswith("faq:") else text
+        if not text.isdigit():
+            raise ContentError(f"{value!r} is not an FAQ id. Use the faq:<id> values from "
+                               "opal_content_list; a position is never an id.")
+        wanted.append(int(text))
+    if sorted(wanted) != sorted(f.pk for f in current) or len(set(wanted)) != len(wanted):
+        raise ContentError("faq_ids must contain every existing FAQ exactly once (currently "
+                           f"{len(current)}: {', '.join(f'faq:{f.pk}' for f in current)}).")
+    by_pk = {f.pk: f for f in current}
+    created = []
+    with transaction.atomic():
+        for position, pk in enumerate(wanted):
+            faq = by_pk[pk]
+            if faq.sort_order == position:
+                continue
+            batch.changes.filter(status=ContentChange.PROPOSED, resource_type="faq",
+                                 object_pk=pk, field="sort_order").update(
+                status=ContentChange.SUPERSEDED)
+            created.append(ContentChange.objects.create(
+                batch=batch, resource_type="faq", object_pk=pk, resource_id=f"faq:{pk}",
+                boundary=f"page:{home.pk}", field="sort_order", baseline_value=faq.sort_order,
+                proposed_value=position, baseline_live_revision_id=home.live_revision_id,
+                rationale=str(rationale or "")[:2000], created_by=user,
+                created_by_username=user.get_username(),
+                oauth_client_id=getattr(oauth_client, "client_id", "") or ""))
+    return {"batch": batch.reference, "new_order": [
+        {"position": n + 1, "resource_id": f"faq:{pk}", "question_en": by_pk[pk].question_en,
+         "featured": by_pk[pk].featured} for n, pk in enumerate(wanted)],
+        "changes": [change_summary(c) for c in created],
+        "note": "The order applies to the FAQ page and, for featured questions, the home page."}
+
+
+# ---------------------------------------------------------------- reviewing
+def review_batch(user, *, batch_id, withdraw_change_ids=None, link_source_ids=None,
+                 link_to_change_ids=None, close=False) -> dict:
+    """Show a batch with live values; optionally withdraw changes, link sources, or close it."""
+    writing = bool(withdraw_change_ids or link_source_ids or close)
+    batch = get_batch(user, batch_id, for_write=writing)
+    if withdraw_change_ids:
+        ids = [_uuid(c) for c in withdraw_change_ids]
+        batch.changes.filter(uuid__in=[i for i in ids if i], status=ContentChange.PROPOSED
+                             ).update(status=ContentChange.WITHDRAWN)
+    if link_source_ids:
+        targets = batch.changes.filter(uuid__in=[_uuid(c) for c in (link_to_change_ids or [])
+                                                 if _uuid(c)], status=ContentChange.PROPOSED)
+        targets = list(targets)
+        if not targets:
+            raise ContentError("link_to_change_ids must name proposed changes in this batch.")
+        for change in targets:
+            resolved = (resolve_object(change.resource_type, change.object_pk)
+                        if change.object_pk else None)
+            change.sources.add(*_sources(link_source_ids, resolved))
+    if close:
+        batch.status = ContentBatch.CLOSED
+        batch.save(update_fields=["status", "updated"])
+    summary = batch_summary(batch)
+    # Live values now, so a reader can see which proposals went stale.
+    for entry in summary["changes"]:
+        if entry["kind"] != "set" or entry["status"] != ContentChange.PROPOSED:
+            continue
+        try:
+            change = batch.changes.get(uuid=entry["change_id"])
+            resolved = resolve_object(change.resource_type, change.object_pk)
+            now = to_canonical(registry.model_field(resolved.resource_type, entry["field"]),
+                               getattr(resolved.obj, entry["field"]))
+            entry["live_value_now"] = now
+            entry["stale"] = now != entry["baseline_value"]
+        except (ContentError, KeyError):
+            entry["live_value_now"] = None
+            entry["stale"] = True
+    return summary
+
+
+__all__ = ["create_batch", "propose", "add_faq", "reorder_faq", "review_batch", "get_batch",
+           "contact_settings"]
