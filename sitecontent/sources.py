@@ -115,6 +115,11 @@ def record_source(user, *, resource_id, title, status, document_type="unknown", 
         if len(changes) != len(change_ids):
             raise ContentError("change_ids must name proposed changes of this same catalogue "
                                "entry.")
+        other = [str(c.uuid) for c in changes
+                 if values["applies_to_field"] and c.field != values["applies_to_field"]]
+        if other:
+            raise ContentError(f"This source applies only to {values['applies_to_field']}; it "
+                               f"cannot be evidence for changes of other fields ({', '.join(other)}).")
     with transaction.atomic():
         source = TechnicalSource.objects.create(
             supply=resolved.obj, category_slug=resolved.obj.category.slug,

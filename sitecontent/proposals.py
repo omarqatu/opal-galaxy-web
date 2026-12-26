@@ -294,6 +294,7 @@ def propose(user, *, batch_id, changes, oauth_client=None) -> dict:
             "accepted": sum(1 for r in results if r["status"] == "proposed"),
             "rejected": sum(1 for r in results if r["status"] == "rejected"),
             "unchanged": sum(1 for r in results if r["status"] == "unchanged"),
+            "withdrawn": sum(1 for r in results if r["status"] == "withdrawn"),
             "results": results,
             "note": "Proposals are drafts of intent only: nothing on the website or in the "
                     "Wagtail admin has changed."}
@@ -327,16 +328,27 @@ def _propose_one(user, batch, entry, oauth_client):
         raise ContentError("Formatting errors: " + " ".join(problems))
     sources = _sources(entry.get("source_ids"), resolved)
     live = describe(resolved, include_pending=False)
-    created, unchanged = [], []
+    created, unchanged, withdrawn = [], [], []
     with transaction.atomic():
+        # Serialise writers of one batch: two concurrent proposals for the same field must not
+        # both supersede the old one and both stay proposed.
+        ContentBatch.objects.select_for_update().filter(pk=batch.pk).first()
         for name, value in canonical.items():
             baseline = live["live_values"][name]
+            pending = batch.changes.filter(status=ContentChange.PROPOSED,
+                                           resource_type=resolved.resource_type,
+                                           object_pk=resolved.obj.pk, field=name)
             if value == baseline:
-                unchanged.append(name)
+                # The live value again: this withdraws a pending proposal for the field in this
+                # batch (kept on record as withdrawn), or is simply no change.
+                ids = [str(u) for u in pending.values_list("uuid", flat=True)]
+                if ids:
+                    pending.update(status=ContentChange.WITHDRAWN)
+                    withdrawn.append({"field": name, "withdrawn_change_ids": ids})
+                else:
+                    unchanged.append(name)
                 continue
-            batch.changes.filter(status=ContentChange.PROPOSED, resource_type=resolved.resource_type,
-                                 object_pk=resolved.obj.pk, field=name).update(
-                status=ContentChange.SUPERSEDED)
+            pending.update(status=ContentChange.SUPERSEDED)
             change = ContentChange.objects.create(
                 batch=batch, resource_type=resolved.resource_type, object_pk=resolved.obj.pk,
                 resource_id=resolved.resource_id, boundary=resolved.boundary_key, field=name,
@@ -345,15 +357,24 @@ def _propose_one(user, batch, entry, oauth_client):
                 rationale=str(entry.get("rationale") or "")[:2000], created_by=user,
                 created_by_username=user.get_username(),
                 oauth_client_id=getattr(oauth_client, "client_id", "") or "")
-            if sources:
-                change.sources.set(sources)
+            applicable = [src for src in sources
+                          if not src.applies_to_field or src.applies_to_field == name]
+            if applicable:
+                change.sources.set(applicable)
             created.append(change)
+    if sources and resolved.resource_type == "supply":
+        for src in sources:
+            if src.applies_to_field and src.applies_to_field not in [c.field for c in created]:
+                warnings.append(f"Source {src.reference} applies only to {src.applies_to_field}, "
+                                "which this proposal does not change; it was not linked.")
     if resolved.resource_type == "working_day" and created:
         warnings.append("The footer summary (working_hours hours_short_en/ar) is written by hand "
                         "and is NOT updated from the weekly schedule. Check it and propose a new "
                         "summary if it no longer matches.")
-    return {"resource_id": resolved.resource_id, "status": "proposed" if created else "unchanged",
+    status = "proposed" if created else ("withdrawn" if withdrawn else "unchanged")
+    return {"resource_id": resolved.resource_id, "status": status,
             "changes": [change_summary(c) for c in created], "unchanged_fields": unchanged,
+            "withdrawn": withdrawn,
             "formatting": analysis, "warnings": warnings,
             "public_locations": live["public_locations"],
             "publication": live["publication"]}
@@ -436,13 +457,17 @@ def reorder_faq(user, *, batch_id, faq_ids, rationale="", oauth_client=None) -> 
     by_pk = {f.pk: f for f in current}
     created = []
     with transaction.atomic():
+        ContentBatch.objects.select_for_update().filter(pk=batch.pk).first()
         for position, pk in enumerate(wanted):
             faq = by_pk[pk]
+            pending = batch.changes.filter(status=ContentChange.PROPOSED, resource_type="faq",
+                                           object_pk=pk, field="sort_order")
             if faq.sort_order == position:
+                # Back at its live place: an earlier reorder's move for it is withdrawn, or the
+                # new order would publish half of each.
+                pending.update(status=ContentChange.WITHDRAWN)
                 continue
-            batch.changes.filter(status=ContentChange.PROPOSED, resource_type="faq",
-                                 object_pk=pk, field="sort_order").update(
-                status=ContentChange.SUPERSEDED)
+            pending.update(status=ContentChange.SUPERSEDED)
             created.append(ContentChange.objects.create(
                 batch=batch, resource_type="faq", object_pk=pk, resource_id=f"faq:{pk}",
                 boundary=f"page:{home.pk}", field="sort_order", baseline_value=faq.sort_order,
@@ -473,10 +498,20 @@ def review_batch(user, *, batch_id, withdraw_change_ids=None, link_source_ids=No
         targets = list(targets)
         if not targets:
             raise ContentError("link_to_change_ids must name proposed changes in this batch.")
-        for change in targets:
+        links = []
+        for change in targets:  # every link is checked before any is written
             resolved = (resolve_object(change.resource_type, change.object_pk)
                         if change.object_pk else None)
-            change.sources.add(*_sources(link_source_ids, resolved))
+            found = _sources(link_source_ids, resolved)
+            wrong = [src.reference for src in found
+                     if src.applies_to_field and src.applies_to_field != change.field]
+            if wrong:
+                raise ContentError(f"Source(s) {', '.join(wrong)} apply to another field than "
+                                   f"{change.field}; they cannot be linked to change "
+                                   f"{change.uuid}. Nothing was linked.")
+            links.append((change, found))
+        for change, found in links:
+            change.sources.add(*found)
     if close:
         batch.status = ContentBatch.CLOSED
         batch.save(update_fields=["status", "updated"])

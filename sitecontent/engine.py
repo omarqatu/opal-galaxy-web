@@ -244,6 +244,9 @@ def check_patches(user, patches, *, lock=False) -> tuple[dict, list[PatchProblem
                         f"An unpublished draft of {key} also changes {patch['resource_id']} "
                         f"{patch['field']} (draft value {draft_value!r}). Resolve the draft in the "
                         "Wagtail admin first; nothing was changed."))
+        if not blockers:
+            ok = [p for p in group if not any(pr.patch is p for pr in problems)]
+            problems += candidate_problems(obj, ok)
         state[key] = {
             "live_revision_id": getattr(obj, "live_revision_id", None),
             "latest_revision_id": getattr(obj, "latest_revision_id", None),
@@ -251,6 +254,85 @@ def check_patches(user, patches, *, lock=False) -> tuple[dict, list[PatchProblem
             "values": values,
         }
     return state, problems
+
+
+# ---------------------------------------------------------------- the final candidate
+#: Supply fields whose combination the formatting contract checks.
+_SUPPLY_CHECKED = ("models_text", "specs", "pending", "nominal_tons_min", "nominal_tons_max")
+
+
+def candidate_problems(obj, patches) -> list[PatchProblem]:
+    """Validate what the live record would become with exactly these patches applied.
+
+    Proposals are validated when written, but selection, exclusion and conflicts can leave only
+    part of a related set (one end of a tonnage range, one time of a shift). This checks the
+    **final effective candidate** of every touched row, at preparation and again under the
+    execution locks. Only errors the patches introduce block: an error that the live row already
+    has (legacy content) is not this publication's doing and does not block it.
+    """
+    rows = OrderedDict()
+    for patch in patches:
+        if patch["kind"] == "set":
+            rows.setdefault((patch["resource_type"], patch.get("relation") or "",
+                             patch.get("object_pk")), []).append(patch)
+    problems = []
+    for (rtype, relation, pk), group in rows.items():
+        if rtype == "supply":
+            message = _supply_candidate(obj, relation, pk, group)
+        elif rtype == "working_day":
+            message = _day_candidate(obj, relation, pk, group)
+        else:
+            message = None
+        if message:
+            problems += [PatchProblem(p, "invalid_result", message) for p in group]
+    order = [p for p in patches if p["resource_type"] == "faq" and p["field"] == "sort_order"
+             and p["kind"] == "set"]
+    if order:
+        live = {pk: r.sort_order for pk, r in _child_rows(obj, order[0]["relation"]).items()}
+        after = {**live, **{p["object_pk"]: p["new"] for p in order}}
+        if len(set(after.values())) < len(after) and len(set(live.values())) == len(live):
+            problems += [PatchProblem(p, "invalid_result", "The selected positions would give "
+                                      "two questions the same place in the FAQ order; a "
+                                      "reorder is published whole or not at all.")
+                         for p in order]
+    return problems
+
+
+def _supply_candidate(obj, relation, pk, group):
+    from . import formatting
+    row = _child_rows(obj, relation).get(pk)
+    if row is None:
+        return None
+    live = {n: to_canonical(registry.model_field("supply", n), getattr(row, n))
+            for n in _SUPPLY_CHECKED}
+    after = {**live, **{p["field"]: p["new"] for p in group}}
+
+    def errors(values):
+        analysis = formatting.validate_supply_values(dict(values))
+        return {(part, i["code"]): i["message"] for part, a in analysis.items()
+                for i in a["issues"] if i["severity"] == "error"}
+
+    new = {k: m for k, m in errors(after).items() if k not in errors(live)}
+    if not new:
+        return None
+    return ("With only the selected changes applied, the catalogue entry would be invalid: "
+            + " ".join(sorted(set(new.values())))
+            + " Publish the related changes together, or none of them.")
+
+
+def _day_candidate(obj, relation, pk, group):
+    row = _child_rows(obj, relation).get(pk)
+    if row is None:
+        return None
+    probe = type(row)(**{f.attname: getattr(row, f.attname) for f in row._meta.concrete_fields})
+    for patch in group:
+        setattr(probe, patch["field"], from_canonical(_field(patch), patch["new"]))
+    try:
+        probe.clean()
+    except ValidationError as problem:
+        return ("With only the selected changes applied, the day would be invalid: "
+                + _validation_text(problem))
+    return None
 
 
 def patch_key(patch) -> str:

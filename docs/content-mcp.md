@@ -225,10 +225,35 @@ The contract is checked with the **production renderer itself** (`core/templatet
 ## 6. Evidence
 
 A **new or materially changed technical claim** on a catalogue entry — models_text or specs
-whose alphanumeric tokens change, nominal tonnage, or `pending=false` — can only be published
-with a linked source whose status is `verified` or `partially_verified`. A `conflicting` linked
-source blocks publication. Layout-only edits (separators, spacing), clearing a value,
-`pending=true`, and untouched legacy content need no evidence.
+whose material tokens change, nominal tonnage, or `pending=false` — can only be published with
+a linked source that **applies to it**:
+
+* recorded for the **same catalogue entry** (a source whose entry was deleted no longer counts);
+* for **this field** (`applies_to_field`), or for the whole entry (`applies_to_field` empty). A
+  source for `models_text` is never evidence for `specs` or tonnage. When a proposal names a
+  field-specific source, it is linked only to that field's change; linking it to another
+  field's change (at recording or in review) is refused.
+* status `verified`, or `partially_verified`. Partial evidence is accepted as before but **never
+  silently**: the publication summary marks the change, because the server cannot tell which
+  claims of the text the source covers, and the publisher must check every figure.
+* a `conflicting` source **for this field or the whole entry** blocks publication; one recorded
+  for another field does not. `superseded` sources never count.
+* a change of a linked source's status, a new link, or a removed link after preparation cancels
+  the confirmation (the evidence is part of the impact hash).
+
+**What counts as material.** Only certain layout is ignored: runs of spaces and line breaks,
+the ` · ` separator, and a list comma or semicolon at the end of an item. Everything else is
+kept exactly, so it needs a source when it changes: case, signs (`-10 °C` → `10 °C`), `≤`/`≥`,
+`<`/`>`, `±`, `%`, decimals, units and exponents (`m²`), the hyphens, slashes, underscores and
+spacing inside model identifiers (`ABC-123` → `ABC123`, `ABC/123` → `ABC-123`), electrical
+supply strings, single values versus ranges, and the order of items. When in doubt the change
+is treated as material. Nothing is rewritten.
+
+Clearing a value, `pending=true`, and untouched legacy content need no evidence. Restorations
+set a field back to a value that was itself published before; they need no new evidence, and
+the original operation's `source_references` stay on its record. `capacity_range` on a category
+is a technical claim but sources are recorded per catalogue entry, so it is not evidence-gated;
+the publication summary warns the publisher to check it.
 
 Source statuses are **client assertions** (`verification_basis = "client_assertion"`): the
 server records what the agent says it read and verifies nothing. The server never fetches URLs.
@@ -253,6 +278,40 @@ Superseding a source marks the old one `superseded`; nothing is deleted.
    failure rolls everything back and records the operation as `failed`.
 4. Repeating the call returns the stored result (`idempotent_replay: true`).
 
+**One actionable confirmation per workflow.** Preparing the same batch again (for example after
+dropping one change from the selection), by the same person through the same OAuth connection,
+**supersedes** the earlier preparation: it is marked `cancelled` with "Superseded by PUB-…" and
+its confirmation can no longer be executed; the new summary lists it under `supersedes`. A
+re-preparation that fails (for example, the new selection has nothing publishable) retires the
+earlier confirmation too: the person asked for a different selection. Other
+people's preparations, other connections, other batches and executed operations are untouched.
+The earlier rows are locked while superseding, so an execution racing a replacement either
+finished first (and stays executed; the replacement then finds its changes already published)
+or waits and is refused. Restorations work the same way per restored operation.
+
+**Selections.** `include_change_ids` must be a non-empty list of the batch's proposed change ids.
+An empty exclusion list excludes nothing, but an exclusion that names nothing in the selection
+(an unknown change id, category, brand or resource type) is refused, because a typo would publish
+exactly what was meant to be held back.
+
+**The final candidate is validated.** Selection, exclusion, missing evidence and conflicts can
+leave only part of a related set. Every touched row is therefore validated **as it would be after
+exactly the selected changes**, at preparation and again under the execution locks: tonnage min
+≤ max and precision, the catalogue formatting contract (models_text, specs, pending), a day's
+opening and closing times and closed-day rules, and FAQ positions. Only errors the selection
+introduces block (`invalid_result`); an error the live row already has is legacy content and does
+not block an unrelated fix. Excluding one patch can make another invalid, so exclusion repeats
+until the remaining selection is clean. A live change of a sibling field between preparation and
+execution that would make the result invalid cancels the execution. Restorations use the same
+check. Editorial matters (one-sided language edits, `round_trip_mismatch`) are warnings.
+
+**Proposals.** Proposing a field's current live value withdraws a pending proposal for that field
+in the same batch (kept on record as `withdrawn`, reported as `status: withdrawn`); with no
+pending proposal it is simply `unchanged`. A different value supersedes the pending one. Moving an
+FAQ back to its live position in a reorder withdraws its earlier move. Proposals to one batch are
+serialised, so concurrent proposals for one field leave exactly one pending. A withdrawn or
+superseded change cancels any confirmation that included it.
+
 `approval_mechanism = "mcp_client_mediated_confirmation"`: the server cannot see the person; it
 binds the approval to the exact prepared selection, user, client and expiry, as the gallery does.
 
@@ -274,6 +333,20 @@ deleted item is excluded; a created FAQ is not restorable (no deletion through M
 uses the same engine, binding and locking as publication, is recorded as a new `RST-` operation
 linked to the one it reverses, and is idempotent.
 
+* **Selection.** Omit `resource_ids` and `fields` to restore the whole operation. Given lists
+  must be non-empty and name only the operation's own resource ids and fields; an empty list, a
+  wrong type or an unknown name is refused, never widened into a full restoration.
+* **Completeness.** `restoration_scope` says whether the whole operation was requested and
+  whether every item is included; a restoration that leaves items out (a created FAQ, a
+  conflict) says "not a complete restoration".
+* **A value changed and changed back** (A → B by MCP, then B → C → B in the admin) is restorable:
+  the live value is what the operation left, so nothing newer is overwritten. Where Wagtail's
+  revision history shows the item was published again since, `intervening_publications` lists
+  it so the publisher can look before confirming. For brands and working hours (no revisions)
+  this history does not exist.
+* Single-field restoration touches no sibling field (the same digest check as publication), and
+  a preserved draft is rebased, not discarded.
+
 ## 10. Conflicts — summary
 
 | Situation | Result |
@@ -289,6 +362,10 @@ linked to the one it reverses, and is idempotent.
 | Part of an FAQ reorder cannot be included | the whole reorder is excluded (`partial_reorder`) |
 | A field missing from an old draft's stored JSON | not a conflict (the draft does not change it) |
 | The page became a legal notice or restricted after the proposal | excluded at preparation and at execution |
+| Only part of a related set selected (one end of a range, one time of a shift) | excluded as `invalid_result` |
+| A sibling field changed live so the result would be invalid | execution cancelled |
+| The same batch prepared again by the same person and connection | the earlier confirmation is superseded |
+| An admin edit form opened before an MCP publication, saved after | refused (see "Concurrency with the Wagtail admin") |
 
 ## 11. Migrations
 
@@ -366,19 +443,50 @@ Both are tested forwards and backwards on PostgreSQL 17 with data present.
   number of selected changes.
 * Not tested in a real Claude or ChatGPT session; the acceptance scenarios run through `/mcp`
   with real local OAuth tokens in the test suite.
-* **Locks serialise Content MCP writers with each other, not with the Wagtail admin.** If an
-  admin "Save draft" is in flight while an execution holds the lock, the editor's revision can
-  become the latest one with the old value (Wagtail inserts the revision before it updates the
-  row). Likewise, a Brand or Contact settings form opened before an execution and saved after it
-  writes its stale values back. Both are ordinary admin last-write-wins behaviour. The
-  post-publication audit (`changed_since`, `preserved_draft_still_latest`) shows when it happened.
+* **Concurrency with the Wagtail admin** — see the section below. One residual window remains
+  for pages.
 * `round_trip_mismatch` is a warning, not a refusal: the public renderer would merge or split the
   items differently from the structured input. It is shown at proposal and in the summary,
   because some merges are intended.
-* Audits return at most 500 findings, most severe first. `truncated` says when the cap was hit;
-  narrow the scope or use `min_severity`. Source lists return at most 200, and `total` is the
-  true count.
+* Audits return at most 500 findings, most severe first. When the cap is hit, `truncated` is
+  true, `complete` is false and `truncation_note` says the audit is not complete and must not be
+  reported as complete; narrow the scope or use `min_severity`. Source lists return at most 200,
+  and `total` is the true count.
 * Times are minutes (`HH:MM`); a stored value with seconds reads as its minute.
+
+### Concurrency with the Wagtail admin
+
+Row locks serialise Content MCP with itself but cannot protect an admin edit form that was
+opened **before** a publication and is submitted **after** it committed: that form carries the
+old values of every field. So every admin edit form of an object Content MCP can publish
+(categories with their brand rows, the home page with its FAQ, service and content pages, brands,
+the contact settings with the working hours) carries a hidden marker — the last Content MCP
+operation on that object when the form was rendered (`sitecontent/admin_guard.py`, installed
+through Wagtail's own `base_form_class` extension point, as the photograph guard is).
+
+| Case (tested in `sitecontent/tests/test_admin_concurrency.py`) | Result |
+|---|---|
+| A. Form opened before an MCP publication, saved after | **refused** with "changed through Content MCP (PUB-…) after you opened this form"; nothing is written; reloading gives a current form that saves. Before this round the stale save silently put the old values back (reproduced on the reviewed commit). |
+| B. Admin draft saved while MCP prepares | before the preparation finished: preserved and rebased; after it: the execution is cancelled. Never lost. |
+| C. Admin save validated before an MCP execution commits, saved after | categories, brands, working hours: **refused** — the form re-checks the marker when saving, under the execution's own row lock, inside the transaction Wagtail saves snippets and settings in (the user sees an error page; the transaction rolls back). **Pages: residual window** — Wagtail saves page edits outside a transaction, so the re-check cannot hold the lock through the save; the window is the instant between that re-check and Wagtail's save. |
+| D. Admin and MCP change the same catalogue row | admin first: the MCP confirmation is cancelled; MCP first: the stale admin form is refused (A). |
+| E. Working hours | as A and D. |
+| F. Unrelated unpublished admin draft | preserved and rebased (`test_publication`). |
+
+Ordinary admin editing is unchanged: two admins editing the same object are handled by Wagtail's
+own concurrent-editing notices as before, and a submission without the marker (a tab opened
+before deployment) is not refused. Not a release blocker for staging: the remaining page window
+is sub-second and requires an admin to press Save on a page in the same instant an MCP execution
+commits on that page.
+
+### Forbidden terms
+
+`OPAL_CONTENT_FORBIDDEN_TERMS` is empty by default, and **an empty list enforces nothing**: the
+rule that the founder's name never appears on the site is enforced only once the organisation
+sets the name in its own server environment. The terms are never committed, never returned by any
+tool (capabilities, schemas, errors, audits) and never echoed. They are checked when proposing,
+when preparing a publication **or a restoration** (an old value being restored may predate the
+rule), and again when executing (the setting may have changed since preparation).
 
 ## 15a. Measured query counts (PostgreSQL 17, test suite)
 
@@ -389,9 +497,9 @@ The small site has 2 categories × 2 brands; the grown site has 6 × 12 = 72 cat
 | list supply (100/page), missing sources, catalogue by category or brand | 2 | 2 | constant |
 | get one resource / list FAQ | 3 / 3 | 3 / 3 | constant |
 | audit all | 18 | 16 | constant |
-| prepare publication, 2 vs 12 changes on one category | 15 | 15 | constant per boundary |
+| prepare publication, 2 vs 12 changes on one category | 18 | 18 | constant per boundary (includes final-candidate validation and superseding an earlier preparation) |
 | execute publication, 2 vs 12 changes on one category | 109 | 109 | constant in the number of changes; grows with the category's rows (Wagtail revision publish) |
-| propose, 2 vs 12 resources (2 fields each) | 21 | 115 | ≈ 9 per resource (validation and resolution) |
+| propose, 2 vs 12 resources (2 fields each) | 23 | 129 | ≈ 10.6 per resource (validation, resolution, the batch lock) |
 | review batch | 7 | 17 | 1 per resource |
 | post-publication audit (renders EN + AR once per row) | 11 | 49 | ≈ 4 per resource |
 | compare (no rendering) | 7 | 25 | ≈ 2 per resource |

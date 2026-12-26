@@ -36,10 +36,11 @@ from django.db import transaction
 from django.utils import timezone
 
 from . import engine, formatting, registry
-from .models import ContentBatch, ContentChange, ContentOperation, ContentOperationItem
+from .models import (ContentBatch, ContentChange, ContentOperation, ContentOperationItem,
+                     TechnicalSource)
 from .permissions import (ContentConflict, ContentDisabled, ContentError, ContentNotFound,
-                          may_see_others, require_publish, require_restore, require_view,
-                          visible_to)
+                          may_restore, may_see_others, require_publish, require_restore,
+                          require_view, visible_to)
 from .proposals import get_batch
 from .registry import RESOURCES
 from .resources import faq_locations, public_locations, resolve_object
@@ -48,6 +49,7 @@ _RESOLVED = contextvars.ContextVar("content_resolution_cache", default=None)
 
 logger = logging.getLogger(__name__)
 
+SUPERSEDED_PREFIX = "Superseded by"
 APPROVAL_MECHANISM = "mcp_client_mediated_confirmation"
 MAX_PATCHES = 200
 
@@ -113,14 +115,42 @@ def evidence_problem(change: ContentChange, sources) -> str | None:
             return None
     elif after is None:
         return None
-    statuses = [s.status for s in sources]
-    if "conflicting" in statuses:
-        return ("A linked source is marked conflicting. The existing information is kept; resolve "
-                "the conflict (record a newer source that supersedes it) before publishing.")
-    if not any(s in ("verified", "partially_verified") for s in statuses):
-        return ("This is a new or materially changed technical claim and no linked source is "
-                "verified or partially verified. Record the source with opal_content_record_source "
-                "and link it to this change.")
+    relevant = relevant_sources(change, sources)
+    statuses = [s.status for s in relevant]
+    if TechnicalSource.CONFLICTING in statuses:
+        return ("A linked source for this field is marked conflicting. The existing information is "
+                "kept; resolve the conflict (record a newer source that supersedes it) before "
+                "publishing.")
+    if evidence_basis(change, sources):
+        return None
+    if sources and not relevant:
+        return (f"The linked source(s) apply to another field or entry, not to {change.field}. "
+                "Record and link a source for this field.")
+    return ("This is a new or materially changed technical claim and no linked source for it is "
+            "verified or partially verified. Record the source with opal_content_record_source "
+            "and link it to this change.")
+
+
+def relevant_sources(change, sources):
+    """Sources that can speak for this change: recorded for the same catalogue entry (a source
+    whose entry was deleted no longer counts), for this field or for the whole entry."""
+    return [s for s in sources if s.supply_id == change.object_pk
+            and s.applies_to_field in ("", change.field)]
+
+
+def evidence_basis(change, sources) -> str | None:
+    """'verified' or 'partially_verified' when the sources establish this change, else None.
+
+    A verified source for the field or the whole entry establishes it. A partially verified one
+    is accepted too (as before), but never silently: the publication summary marks the change as
+    resting on partial evidence, because the server cannot tell which claims of the text the
+    source covers, and the publisher must check them before confirming.
+    """
+    relevant = relevant_sources(change, sources)
+    if any(s.status == TechnicalSource.VERIFIED for s in relevant):
+        return TechnicalSource.VERIFIED
+    if any(s.status == TechnicalSource.PARTIAL for s in relevant):
+        return TechnicalSource.PARTIAL
     return None
 
 
@@ -277,6 +307,14 @@ def _patch_warnings(patch):
     from .proposals import _language_warnings
     values = patch["new"] if patch["kind"] == "create" else {patch["field"]: patch["new"]}
     warnings = _language_warnings(values) if isinstance(values, dict) else []
+    if patch.get("_evidence") == "partially_verified":
+        warnings.append("The evidence for this technical change is only partially verified. The "
+                        "server cannot tell which claims of the text the source covers: check "
+                        "every figure and model against the source before confirming.")
+    if patch["resource_type"] == "category" and patch["field"] == "capacity_range":
+        warnings.append("capacity_range is a technical claim shown on category cards. It is not "
+                        "linked to sources automatically; check it against the brand rows' "
+                        "evidence before confirming.")
     if patch["field"].startswith("working_hours_note_") and patch["new"]:
         warnings.append("This note never expires automatically; it stays until removed.")
     rendering = _rendering(patch) or {}
@@ -288,7 +326,19 @@ def _patch_warnings(patch):
 # ---------------------------------------------------------------- publication
 def prepare_publication(user, **kwargs) -> dict:
     with _resolution_cache():
-        return _prepare_publication(user, **kwargs)
+        try:
+            return _prepare_publication(user, **kwargs)
+        except ContentError as problem:
+            # Asking for a different selection retires the earlier confirmation even when the
+            # new one produced nothing: the person no longer wants the old selection, and an
+            # agent must not fall back on its confirmation by mistake.
+            try:
+                batch = get_batch(user, kwargs.get("batch_id"))
+            except ContentError:
+                raise problem from None
+            _retire_earlier(user, ContentOperation.PUBLISH, kwargs.get("oauth_client"),
+                            batch=batch)
+            raise
 
 
 def _prepare_publication(user, *, batch_id, include_change_ids=None, exclude_change_ids=None,
@@ -300,7 +350,8 @@ def _prepare_publication(user, *, batch_id, include_change_ids=None, exclude_cha
     changes = list(batch.changes.filter(status=ContentChange.PROPOSED).prefetch_related("sources")
                    .order_by("created", "pk"))
     if include_change_ids is not None:
-        if not isinstance(include_change_ids, list) or not include_change_ids:
+        if not isinstance(include_change_ids, list) or not include_change_ids or \
+                not all(isinstance(c, str) for c in include_change_ids):
             raise ContentError("include_change_ids must be a non-empty list of change ids.")
         wanted = {str(c) for c in include_change_ids}
         unknown = wanted - {str(c.uuid) for c in changes}
@@ -315,10 +366,18 @@ def _prepare_publication(user, *, batch_id, include_change_ids=None, exclude_cha
         excluded.append({"change_id": str(change.uuid), "resource_id": change.resource_id,
                          "field": change.field, "code": code, "reason": reason})
 
-    drop_ids = {str(c) for c in (exclude_change_ids or [])}
-    drop_cats = set(exclude_categories or [])
-    drop_brands = set(exclude_brands or [])
-    drop_types = set(exclude_resource_types or [])
+    # An empty exclusion list excludes nothing. A name that matches nothing is refused: a typo in
+    # an exclusion would otherwise publish exactly what the publisher meant to hold back.
+    slugs = [_catalogue_slugs(c) for c in changes]
+    drop_ids = _exclusion(exclude_change_ids, "exclude_change_ids",
+                          {str(c.uuid) for c in changes}, "proposed change of this selection")
+    drop_cats = _exclusion(exclude_categories, "exclude_categories",
+                           {cat for cat, _ in slugs if cat}, "category slug of this selection")
+    drop_brands = _exclusion(exclude_brands, "exclude_brands",
+                             {brand for _, brand in slugs if brand},
+                             "brand slug of this selection")
+    drop_types = _exclusion(exclude_resource_types, "exclude_resource_types", set(RESOURCES),
+                            "resource type")
     kept = []
     for change in changes:
         cat, brand = _catalogue_slugs(change)
@@ -340,7 +399,13 @@ def _prepare_publication(user, *, batch_id, include_change_ids=None, exclude_cha
     if len(kept) > MAX_PATCHES:
         raise ContentError(f"At most {MAX_PATCHES} changes per publication; exclude some or "
                            "publish in parts.")
-    patches = [_patch_from_change(c) for c in kept]
+    patches = []
+    for change in kept:
+        patch = _patch_from_change(change)
+        if evidence_basis(change, change.sources.all()) == TechnicalSource.PARTIAL and \
+                evidence_problem(change, []) is not None:
+            patch["_evidence"] = TechnicalSource.PARTIAL
+        patches.append(patch)
     patches = _drop_problems(user, patches, excluded)
     patches = _keep_faq_order_whole(patches, excluded, batch.changes.filter(
         status=ContentChange.PROPOSED, resource_type="faq", field="sort_order").count())
@@ -351,6 +416,17 @@ def _prepare_publication(user, *, batch_id, include_change_ids=None, exclude_cha
     return _create_operation(user, ContentOperation.PUBLISH, policy, patches, excluded,
                              oauth_client=oauth_client, channel=channel, batch=batch,
                              selection=[p["change_id"] for p in patches])
+
+
+def _exclusion(value, name, known, noun) -> set:
+    if value is None:
+        return set()
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ContentError(f"{name} must be a list of strings.")
+    unknown = sorted(set(value) - known)
+    if unknown:
+        raise ContentError(f"{name}: not a {noun}: {', '.join(unknown)}. Nothing was prepared.")
+    return set(value)
 
 
 def _keep_faq_order_whole(patches, excluded, expected):
@@ -384,7 +460,35 @@ def _catalogue_slugs(change):
 
 
 def _drop_problems(user, patches, excluded):
+    """Exclude every patch with a problem. Excluding one patch can make another invalid (one end
+    of a range left alone), so this repeats until the remaining selection is clean."""
+    while True:
+        before = len(patches)
+        patches = _drop_once(user, patches, excluded)
+        if len(patches) == before or not patches:
+            return patches
+
+
+def _forbidden_problems(patches):
+    """Patches whose new value contains a configured forbidden term. Checked when preparing and
+    again when executing, for publications and restorations alike (an old value being restored
+    may predate the rule, and the setting may have changed since preparation). The term itself
+    is never repeated in the message."""
+    from .proposals import forbidden_term
+    problems = []
+    for patch in patches:
+        value = patch["new"]
+        texts = value.values() if isinstance(value, dict) else [value]
+        if any(isinstance(t, str) and forbidden_term(t) for t in texts):
+            problems.append(engine.PatchProblem(
+                patch, "forbidden_term", "The new value contains a term that must never appear "
+                                         "on the website (OPAL_CONTENT_FORBIDDEN_TERMS)."))
+    return problems
+
+
+def _drop_once(user, patches, excluded):
     _state, problems = engine.check_patches(user, patches)
+    problems += _forbidden_problems(patches)
     bad = {}
     for problem in problems:
         bad.setdefault(engine.patch_key(problem.patch), problem)
@@ -403,6 +507,28 @@ def _drop_problems(user, patches, excluded):
     return kept
 
 
+def _earlier_scope(user, kind, client_id, *, batch=None, restores=None):
+    scope = ContentOperation.objects.select_for_update().filter(
+        operation=kind, user=user, oauth_client_id=client_id,
+        state=ContentOperation.PREPARED)
+    return scope.filter(batch=batch) if kind == ContentOperation.PUBLISH else \
+        scope.filter(restores=restores)
+
+
+def _retire_earlier(user, kind, oauth_client, *, batch=None, restores=None):
+    """Cancel earlier preparations of this workflow after a re-preparation that failed."""
+    if user is None or not getattr(user, "pk", None):
+        return
+    with transaction.atomic():
+        for old in _earlier_scope(user, kind, _client(oauth_client)[0], batch=batch,
+                                  restores=restores).order_by("pk"):
+            old.state = ContentOperation.CANCELLED
+            old.failure = (f"{SUPERSEDED_PREFIX} a newer preparation of the same selection "
+                           "workflow, which produced nothing executable; this confirmation is "
+                           "no longer valid.")
+            old.save(update_fields=["state", "failure"])
+
+
 def _create_operation(user, kind, policy, patches, excluded, *, oauth_client, channel,
                       batch=None, restores=None, selection=()):
     state, problems = engine.check_patches(user, patches)
@@ -410,17 +536,35 @@ def _create_operation(user, kind, policy, patches, excluded, *, oauth_client, ch
         raise ContentConflict(problems[0].message)
     evidence = _evidence_facts([p["change_id"] for p in patches if p.get("change_id")])
     client_id, client_name = _client(oauth_client)
-    operation = ContentOperation.objects.create(
-        operation=kind, policy=policy, batch=batch, restores=restores, user=user,
-        username=user.get_username(), oauth_client_id=client_id, oauth_client_name=client_name,
-        channel=channel, approval_mechanism=APPROVAL_MECHANISM, selection=list(selection),
-        patches=patches, impact=_impact(user, oauth_client, kind, patches, state, evidence),
-        expires=timezone.now() + lifetime())
-    included = [_describe_patch(p, [r for r, _ in evidence.get(p.get("change_id"), [])])
-                for p in patches]
-    summary = _summarise(operation, included, excluded, state, policy)
-    operation.summary = summary
-    operation.save(update_fields=["summary"])
+    with transaction.atomic():
+        # One actionable confirmation per workflow: a new preparation of the same batch (or of
+        # the restoration of the same operation), by the same person through the same
+        # connection, replaces the earlier one. Other people's and other connections'
+        # preparations, other batches, and executed operations are untouched. The earlier rows
+        # are locked first, so an execution of one of them either finished before this (and is
+        # left as executed) or waits and then finds it superseded.
+        earlier = list(_earlier_scope(user, kind, client_id, batch=batch,
+                                      restores=restores).order_by("pk"))
+        operation = ContentOperation.objects.create(
+            operation=kind, policy=policy, batch=batch, restores=restores, user=user,
+            username=user.get_username(), oauth_client_id=client_id,
+            oauth_client_name=client_name, channel=channel,
+            approval_mechanism=APPROVAL_MECHANISM, selection=list(selection), patches=patches,
+            impact=_impact(user, oauth_client, kind, patches, state, evidence),
+            expires=timezone.now() + lifetime())
+        for old in earlier:
+            old.state = ContentOperation.CANCELLED
+            old.failure = (f"{SUPERSEDED_PREFIX} {operation.reference}: a newer preparation of "
+                           "the same selection workflow replaced this one, so its confirmation "
+                           "is no longer valid.")
+            old.save(update_fields=["state", "failure"])
+        included = [_describe_patch(p, [r for r, _ in evidence.get(p.get("change_id"), [])])
+                    for p in patches]
+        summary = _summarise(operation, included, excluded, state, policy)
+        if earlier:
+            summary["supersedes"] = [o.reference for o in earlier]
+        operation.summary = summary
+        operation.save(update_fields=["summary"])
     return summary
 
 
@@ -458,7 +602,10 @@ def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_cli
         if operation.state == ContentOperation.EXECUTED and operation.result:
             return {**operation.result, "idempotent_replay": True}
         if operation.state != ContentOperation.PREPARED:
-            refusal = (f"Operation {operation.reference} is {operation.state}; prepare it again.")
+            refusal = (f"Nothing was changed. Operation {operation.reference} is "
+                       f"{operation.state}" + (f": {operation.failure}" if operation.failure
+                                               else ".")
+                       + " Use the confirmation of the latest preparation, or prepare again.")
         elif operation.expired:
             operation.state = ContentOperation.EXPIRED
             operation.save(update_fields=["state"])
@@ -474,6 +621,7 @@ def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_cli
         else:
             patches = operation.patches
             state, problems = engine.check_patches(user, patches, lock=True)
+            problems += _forbidden_problems(patches)
             evidence = _evidence_facts([p["change_id"] for p in patches if p.get("change_id")])
             impact = _impact(user, oauth_client, operation.operation, patches, state, evidence)
             if problems or impact != operation.impact:
@@ -566,6 +714,28 @@ def _record(user, operation, records):
 # ---------------------------------------------------------------- restoration
 def prepare_restoration(user, *, operation_id, resource_ids=None, fields=None,
                         oauth_client=None, channel="mcp") -> dict:
+    try:
+        return _prepare_restoration(user, operation_id=operation_id, resource_ids=resource_ids,
+                                    fields=fields, oauth_client=oauth_client, channel=channel)
+    except ContentError:
+        source_op = _executed_operation(operation_id)
+        if source_op is not None and may_restore(user):
+            _retire_earlier(user, ContentOperation.RESTORE, oauth_client, restores=source_op)
+        raise
+
+
+def _executed_operation(operation_id):
+    import uuid as _uuid
+    try:
+        return ContentOperation.objects.filter(uuid=_uuid.UUID(str(operation_id)),
+                                               state=ContentOperation.EXECUTED).first()
+    except ValueError:
+        return ContentOperation.objects.filter(reference=str(operation_id).strip(),
+                                               state=ContentOperation.EXECUTED).first()
+
+
+def _prepare_restoration(user, *, operation_id, resource_ids=None, fields=None,
+                         oauth_client=None, channel="mcp") -> dict:
     require_restore(user)
     policy = active_policy()
     require_view(user)
@@ -576,13 +746,15 @@ def prepare_restoration(user, *, operation_id, resource_ids=None, fields=None,
         source_op = ContentOperation.objects.filter(reference=str(operation_id).strip()).first()
     if source_op is None or source_op.state != ContentOperation.EXECUTED:
         raise ContentNotFound(f"No executed operation {operation_id}.")
-    items = list(source_op.items.all())
-    if resource_ids:
-        items = [i for i in items if i.resource_id in set(resource_ids)]
-    if fields:
-        items = [i for i in items if i.field in set(fields)]
+    all_items = list(source_op.items.all())
+    resource_ids = _selection(resource_ids, "resource_ids",
+                              {i.resource_id for i in all_items}, "resource id")
+    fields = _selection(fields, "fields", {i.field for i in all_items}, "field")
+    items = [i for i in all_items if (resource_ids is None or i.resource_id in resource_ids)
+             and (fields is None or i.field in fields)]
     if not items:
-        raise ContentError("No item of that operation matches the given resource_ids/fields.")
+        raise ContentError("No item of that operation has both one of the given resource_ids "
+                           "and one of the given fields; nothing was prepared.")
     excluded, patches = [], []
     for item in items:
         if item.kind == ContentChange.CREATE:
@@ -615,9 +787,62 @@ def prepare_restoration(user, *, operation_id, resource_ids=None, fields=None,
         raise ContentError("Nothing can be restored from this selection: "
                            + " ".join(f"[{e['resource_id']} {e['field']}: {e['reason']}]"
                                       for e in excluded))
-    return _create_operation(user, ContentOperation.RESTORE, policy, patches, excluded,
-                             oauth_client=oauth_client, channel=channel, restores=source_op,
-                             selection=[p["restores_item"] for p in patches])
+    summary = _create_operation(user, ContentOperation.RESTORE, policy, patches, excluded,
+                                oauth_client=oauth_client, channel=channel, restores=source_op,
+                                selection=[p["restores_item"] for p in patches])
+    complete = len(patches) == len(all_items)
+    summary["restoration_scope"] = {
+        "requested": "full" if resource_ids is None and fields is None else "partial",
+        "items_in_operation": len(all_items), "items_selected": len(items),
+        "items_included": len(patches), "complete": complete,
+        "note": ("Every item of the operation is restored." if complete else
+                 f"Only {len(patches)} of the operation's {len(all_items)} items are restored; "
+                 "this is not a complete restoration. See 'excluded' for the reasons."),
+    }
+    summary["intervening_publications"] = _intervening(patches)
+    ContentOperation.objects.filter(uuid=summary["operation_id"]).update(summary=summary)
+    return summary
+
+
+def _selection(value, name, known, noun):
+    """None (omitted) means every item. An explicit list must be non-empty and name only items of
+    the operation: an empty or mistyped selection never widens into a full restoration."""
+    if value is None:
+        return None
+    if not isinstance(value, list) or not all(isinstance(v, str) for v in value):
+        raise ContentError(f"{name} must be a list of strings, or omitted for every item.")
+    if not value:
+        raise ContentError(f"{name} is an empty list. Omit it to restore every item of the "
+                           f"operation, or name at least one {noun}.")
+    unknown = sorted(set(value) - known)
+    if unknown:
+        raise ContentError(f"Not a {noun} of that operation: {', '.join(unknown)}. Its "
+                           f"{name}: {', '.join(sorted(known))}.")
+    return set(value)
+
+
+def _intervening(patches):
+    """Publications of the same boundaries since the restored operation, from Wagtail's revision
+    history. A value that was changed and then changed back is restorable (the live value is
+    what the operation left), but the publisher should know the history was not quiet."""
+    out = []
+    items = {i.pk: i for i in ContentOperationItem.objects.filter(
+        pk__in=[p["restores_item"] for p in patches])}
+    seen = set()
+    for patch in patches:
+        item = items.get(patch["restores_item"])
+        if item is None or item.live_revision_after is None or patch["boundary"] in seen:
+            continue
+        seen.add(patch["boundary"])
+        obj = engine.load_boundary(patch["boundary"])
+        if obj is not None and obj.live_revision_id != item.live_revision_after:
+            out.append({"boundary": patch["boundary"],
+                        "live_revision_then": item.live_revision_after,
+                        "live_revision_now": obj.live_revision_id,
+                        "note": "Published again since the operation (in the Wagtail admin or "
+                                "through Content MCP). Fields whose value changed are excluded "
+                                "as conflicts; check the revision history before confirming."})
+    return out
 
 
 # ---------------------------------------------------------------- history

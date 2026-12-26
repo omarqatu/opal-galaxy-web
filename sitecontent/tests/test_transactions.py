@@ -7,6 +7,7 @@ would hide exactly the behaviour these tests are about.
 from __future__ import annotations
 
 import threading
+import time
 from unittest import mock
 
 from django.db import connection
@@ -129,3 +130,94 @@ class ConcurrencyTests(TransactionTestCase):
         self.assertNotIn("simulated", operation.failure)  # internals are logged, not returned
         self.assertNotIn("RuntimeError", operation.failure)
         self.assertEqual(ContentOperationItem.objects.count(), 0)
+
+
+@override_settings(**CONTENT_ON)
+class HardeningRaceTests(TransactionTestCase):
+    """Races added in the pre-merge hardening round (findings 2 and 3)."""
+
+    def setUp(self):
+        restore_wagtail_roots()
+        Fixture.build(self, n_brands=3, n_categories=1)
+
+    def batch_with_three(self):
+        batch = proposals.create_batch(self.publisher, title="TEST",
+                                       oauth_client=self.oauth_client)["batch_id"]
+        ids = []
+        for n in range(3):
+            result = proposals.propose(self.publisher, batch_id=batch, changes=[
+                {"resource_id": f"brand:testbrand{n}", "values": {"line_en": f"Race {n}"}}],
+                oauth_client=self.oauth_client)
+            ids += [c["change_id"] for c in result["results"][0]["changes"]]
+        return batch, ids
+
+    def test_preparing_a_replacement_while_the_old_confirmation_executes(self):
+        from catalog.models import Brand
+        for _ in range(3):
+            Brand.objects.filter(slug__startswith="testbrand").update(line_en="Line")
+            ContentChange.objects.all().delete()
+            batch, ids = self.batch_with_three()
+            old = operations.prepare_publication(self.publisher, batch_id=batch,
+                                                 oauth_client=self.oauth_client)
+            results = race([
+                lambda: operations.execute(
+                    self.publisher, operation_id=old["operation_id"],
+                    confirmation_reference_given=old["confirmation_reference"], kind="publish",
+                    oauth_client=self.oauth_client),
+                lambda: operations.prepare_publication(
+                    self.publisher, batch_id=batch, include_change_ids=ids[:2],
+                    oauth_client=self.oauth_client)])
+            executed, replacement = results
+            old_row = ContentOperation.objects.get(uuid=old["operation_id"])
+            lines = sorted(Brand.objects.filter(slug__startswith="testbrand").values_list(
+                "line_en", flat=True))
+            if isinstance(executed, Exception):
+                # The replacement won: the old confirmation is superseded, nothing applied.
+                self.assertEqual(old_row.state, ContentOperation.CANCELLED)
+                self.assertIn("Superseded", old_row.failure)
+                self.assertEqual(lines, ["Line", "Line", "Line"])
+                operations.execute(
+                    self.publisher, operation_id=replacement["operation_id"],
+                    confirmation_reference_given=replacement["confirmation_reference"],
+                    kind="publish", oauth_client=self.oauth_client)
+                lines = sorted(Brand.objects.filter(slug__startswith="testbrand").values_list(
+                    "line_en", flat=True))
+                self.assertEqual(lines, ["Line", "Race 0", "Race 1"])
+            else:
+                # The execution won: all three applied once; the replacement, prepared from
+                # changes that were published meanwhile, cannot apply anything again.
+                self.assertEqual(old_row.state, ContentOperation.EXECUTED)
+                self.assertEqual(lines, ["Race 0", "Race 1", "Race 2"])
+                if not isinstance(replacement, Exception):
+                    with self.assertRaises(ContentError):
+                        operations.execute(
+                            self.publisher, operation_id=replacement["operation_id"],
+                            confirmation_reference_given=replacement["confirmation_reference"],
+                            kind="publish", oauth_client=self.oauth_client)
+            self.assertLessEqual(ContentOperation.objects.filter(
+                state=ContentOperation.EXECUTED, batch__uuid=batch).count(), 1)
+
+    def test_concurrent_proposals_for_one_field_leave_one_proposal(self):
+        batch = proposals.create_batch(self.publisher, title="TEST",
+                                       oauth_client=self.oauth_client)["batch_id"]
+
+        def submit(value):
+            return lambda: proposals.propose(self.publisher, batch_id=batch, changes=[
+                {"resource_id": "brand:testbrand0", "values": {"line_en": value}}],
+                oauth_client=self.oauth_client)
+
+        real_create = ContentChange.objects.create
+
+        def slow_create(**kwargs):  # widen the window between superseding and inserting
+            time.sleep(0.3)
+            return real_create(**kwargs)
+
+        with mock.patch.object(ContentChange.objects, "create", slow_create):
+            results = race([submit("First"), submit("Second"), submit("Third")])
+        for result in results:
+            self.assertNotIsInstance(result, Exception, result)
+        pending = ContentChange.objects.filter(batch__uuid=batch, field="line_en",
+                                               status=ContentChange.PROPOSED)
+        self.assertEqual(pending.count(), 1)
+        self.assertEqual(ContentChange.objects.filter(batch__uuid=batch,
+                                                      status=ContentChange.SUPERSEDED).count(), 2)

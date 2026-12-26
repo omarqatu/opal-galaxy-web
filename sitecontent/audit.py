@@ -215,9 +215,11 @@ def audit(user, *, scope="all", brand="", category="", resource_id="", operation
     findings.sort(key=lambda f: SEVERITY_ORDER[f["severity"]])
     truncated = len(findings) > MAX_FINDINGS
     return {"scope": scope, "findings": findings[:MAX_FINDINGS], "truncated": truncated,
-            "truncation_note": (f"Only the first {MAX_FINDINGS} findings (most severe first) "
-                                "are returned; narrow the scope or raise min_severity."
-                                if truncated else None),
+            "complete": not truncated,
+            "truncation_note": (f"This audit is not complete: only the first {MAX_FINDINGS} of "
+                                f"{len(findings)} findings (most severe first) are returned. "
+                                "Do not report it as a complete audit; narrow the scope or "
+                                "raise min_severity." if truncated else None),
             "counts": dict(by_severity), "total_findings": len(findings),
             "completeness": completeness(supplies) if supplies else None,
             "read_only": True, "limitation": LIMITATION}

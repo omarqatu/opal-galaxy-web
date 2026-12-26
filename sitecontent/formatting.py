@@ -16,6 +16,7 @@ Three things are kept apart in every answer, because they are different claims:
 from __future__ import annotations
 
 import re
+import unicodedata
 from decimal import Decimal, InvalidOperation
 from types import SimpleNamespace
 
@@ -279,9 +280,24 @@ def check_tonnage(minimum, maximum) -> list[dict]:
     return issues
 
 
+#: Layout only: runs of whitespace (spaces, line breaks) and the middle-dot separator.
+_LAYOUT = re.compile(r"[\s\u00b7]+")
+
+
 def material_tokens(text) -> list[str]:
-    """What a technical text claims, ignoring layout: used to tell a reformat from a new claim."""
-    return re.findall(r"[A-Za-z0-9]+(?:[.,][0-9]+)?", str(text or "").upper())
+    """What a technical text claims, ignoring only what is certainly layout.
+
+    Used to tell a reformat (which needs no evidence) from a new claim (which does), so it is
+    conservative: only spacing, line breaks, the ' · ' separator and a list comma or semicolon at
+    the end of an item are ignored. Everything else is kept exactly -- case, signs (``-10`` is not
+    ``10``), comparison and tolerance symbols (``≤``, ``≥``, ``±``), ``%``, units, and the
+    hyphens, slashes, underscores and spacing inside model identifiers -- because any of them can
+    change what the text claims. When in doubt the change is treated as material and needs a
+    source; nothing is rewritten.
+    """
+    text = unicodedata.normalize("NFC", str(text or ""))
+    tokens = (part.rstrip(",;") for part in _LAYOUT.split(text))
+    return [t for t in tokens if t]
 
 
 def validate_supply_values(values: dict) -> dict:
