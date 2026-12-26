@@ -168,6 +168,7 @@ def authorize(request):
     may_offer_albums = _albums_offerable(request.user)
     may_offer_album_publish = _album_publication_offerable(request.user)
     may_offer_album_unpublish = _album_unpublication_offerable(request.user)
+    may_offer_feed = _feed_offerable(request.user)
 
     def refuse(code, description):
         return redirect(oauth.redirect_with(redirect_uri, error=code,
@@ -206,6 +207,9 @@ def authorize(request):
         if (albums_granted and may_offer_album_unpublish
                 and request.POST.get("grant_album_unpublish") == "yes"):
             granted = f"{granted} {oauth.ALBUMS_UNPUBLISH_SCOPE}".strip()
+        # Feed visibility: its own box, implied by none of the others.
+        if may_offer_feed and request.POST.get("grant_feed") == "yes":
+            granted = f"{granted} {oauth.FEED_SCOPE}".strip()
         code_record, code = AuthorizationCode.issue(
             client=client, user=request.user, redirect_uri=redirect_uri,
             code_challenge=challenge, scope=granted,
@@ -230,6 +234,8 @@ def authorize(request):
         "albums_scopes": f"{oauth.ALBUMS_READ_SCOPE} {oauth.ALBUMS_WRITE_SCOPE}",
         "album_publish_scope": oauth.ALBUMS_PUBLISH_SCOPE,
         "album_unpublish_scope": oauth.ALBUMS_UNPUBLISH_SCOPE,
+        "may_offer_feed": may_offer_feed,
+        "feed_scope": oauth.FEED_SCOPE,
         "resource": resource or oauth.canonical_resource(),
         "query": request.GET.urlencode(),
         "can_use": _summarise_permissions(request.user),
@@ -292,6 +298,14 @@ def _album_unpublication_offerable(user) -> bool:
     return bool(_albums_offerable(user)
                 and getattr(settings, "OPAL_MCP_UNPUBLICATION_ENABLED", False)
                 and albums.may_publish_albums(user))
+
+
+def _feed_offerable(user) -> bool:
+    """Feed visibility: the tools are on (album management plus publication or unpublication
+    through MCP) and this account holds the permission the admin requires for the field."""
+    from .feed_visibility import feed_tools_enabled
+    from .views import can_approve
+    return bool(feed_tools_enabled() and can_approve(user))
 
 
 def _summarise_permissions(user) -> list[str]:

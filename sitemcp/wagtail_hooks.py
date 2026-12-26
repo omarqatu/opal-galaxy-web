@@ -70,7 +70,11 @@ def mcp_log_actions(actions):
             ("opal.photo.placed", _("Add to media library (MCP)"),
              _("Added an uploaded photograph to the media library, unapproved")),
             ("opal.photo.approve_with_album", _("Approve with album (MCP)"),
-             _("Approved the photograph as part of publishing an album through MCP"))):
+             _("Approved the photograph as part of publishing an album through MCP")),
+            ("opal.photo.feed_show", _("Show in gallery feed (MCP)"),
+             _("Gave the photograph its own card in the gallery feed through MCP")),
+            ("opal.photo.feed_hide", _("Hide from gallery feed (MCP)"),
+             _("Took the photograph's own card out of the gallery feed through MCP"))):
         actions.register_action(action, label, message)
 
 

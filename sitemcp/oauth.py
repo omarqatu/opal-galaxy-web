@@ -50,6 +50,7 @@ SCOPES = {
     "albums:write": "Create and edit draft albums and arrange photographs in them",
     "albums:publish": "Publish albums, approving the photographs in them that you confirm",
     "albums:unpublish": "Take published albums off the website",
+    "gallery:feed": "Show or hide approved photographs' own cards in the gallery feed",
     "offline_access": "Stay signed in",
 }
 
@@ -62,7 +63,7 @@ DEFAULT_SCOPES = "gallery:read gallery:write"
 
 #: Every scope a client may request, default or not.
 REQUESTABLE_SCOPES = ("gallery:read gallery:write gallery:publish gallery:unpublish "
-                      "albums:read albums:write albums:publish albums:unpublish")
+                      "albums:read albums:write albums:publish albums:unpublish gallery:feed")
 
 #: Named once, because several places have to withhold exactly this one.
 PUBLISH_SCOPE = "gallery:publish"
@@ -91,8 +92,13 @@ ALBUMS_UNPUBLISH_SCOPE = "albums:unpublish"
 ALBUM_SCOPES = (ALBUMS_READ_SCOPE, ALBUMS_WRITE_SCOPE, ALBUMS_PUBLISH_SCOPE,
                 ALBUMS_UNPUBLISH_SCOPE)
 
+#: Showing or hiding a photograph's own card in the gallery feed (``show_in_feed``). Its own
+#: scope and its own tick box: neither publishing nor unpublishing photographs nor managing
+#: albums ever implied it, so no existing token holds it or is given it.
+FEED_SCOPE = "gallery:feed"
+
 #: The scopes the consent page withholds unless the person ticks their box.
-CONSENT_ONLY_SCOPES = (PUBLISH_SCOPE, UNPUBLISH_SCOPE) + ALBUM_SCOPES
+CONSENT_ONLY_SCOPES = (PUBLISH_SCOPE, UNPUBLISH_SCOPE) + ALBUM_SCOPES + (FEED_SCOPE,)
 
 
 def issuer() -> str:

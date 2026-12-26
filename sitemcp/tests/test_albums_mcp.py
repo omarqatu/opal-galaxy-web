@@ -22,7 +22,7 @@ from sitemcp.oauth import AccessToken, OAuthClient
 from sitemcp.tests.test_attachments import FakeResponse, public_dns
 from sitemcp.tests.test_batches import photo_bytes, upload_file
 
-from .albums_base import ALL_ON, AlbumsTestCase, approved, unapproved
+from .albums_base import ALL_ON, AlbumsTestCase, approved, unapproved, new_key
 
 BASE = "https://new.opal-galaxy.com"
 GALLERY = "gallery:read gallery:write"
@@ -102,7 +102,7 @@ class ScopeAndFlagTests(AlbumMcpTestCase):
         self.assertIn("OPAL_MCP_ALBUMS_ENABLED",
                       self.refused("opal_gallery_list_albums", access=access))
         self.assertIn("OPAL_MCP_ALBUMS_ENABLED",
-                      self.refused("opal_gallery_create_album", {"title_en": "X"},
+                      self.refused("opal_gallery_create_album", {"request_key": new_key(), "title_en": "X"},
                                    access=access))
 
     def test_a_missing_scope_is_403(self):
@@ -418,7 +418,7 @@ class FourOperationsTests(AlbumMcpTestCase):
 class ContinuityTests(AlbumMcpTestCase):
     def test_a_new_conversation_finds_unfinished_work(self):
         access = self.access_for(self.editor, ALBUMS)
-        made = self.ok("opal_gallery_create_album", {"title_en": "Half done"}, access=access)
+        made = self.ok("opal_gallery_create_album", {"request_key": new_key(), "title_en": "Half done"}, access=access)
         batch = self.ok("opal_gallery_create_batch", {"album_id": made["album_id"]},
                         access=access)
         # A new conversation: a new token, nothing carried over but the account.

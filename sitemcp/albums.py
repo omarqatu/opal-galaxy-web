@@ -35,6 +35,9 @@ describes.
 """
 from __future__ import annotations
 
+import hashlib
+import json
+import re
 from dataclasses import dataclass
 
 from django.conf import settings
@@ -129,8 +132,9 @@ def _page_policy():
     return PagePermissionPolicy()
 
 
-def editable_album_ids(user) -> set:
-    """Every album this account may edit or publish, by Wagtail's own page permissions.
+def editable_albums(user):
+    """Every album this account may edit or publish, by Wagtail's own page permissions, as a
+    LAZY queryset: callers filter, page or test membership in SQL and never hold every id.
 
     Wagtail's policy is asked rather than re-derived: it knows that a row on the gallery page
     covers the albums beneath it, that ``add`` also grants ``change`` over pages the account
@@ -138,10 +142,28 @@ def editable_album_ids(user) -> set:
     """
     from core.models import GalleryAlbumPage
     if not _active(user):
-        return set()
+        return GalleryAlbumPage.objects.none()
     pages = _page_policy().instances_user_has_any_permission_for(user, ["change", "publish"])
-    return set(GalleryAlbumPage.objects.filter(pk__in=pages.values("pk"))
-               .values_list("pk", flat=True))
+    return GalleryAlbumPage.objects.filter(pk__in=pages.values("pk"))
+
+
+def editable_among(user, album_ids) -> set:
+    """The subset of ``album_ids`` this account may edit: one query bounded by the ids given."""
+    wanted = {int(pk) for pk in album_ids if pk is not None}
+    if not wanted:
+        return set()
+    return set(editable_albums(user).filter(pk__in=wanted).values_list("pk", flat=True))
+
+
+def may_edit_album(user, album_id) -> bool:
+    return album_id is not None and editable_albums(user).filter(pk=album_id).exists()
+
+
+def editable_album_ids(user) -> set:
+    """Every editable album id, materialised. Kept for tests and small callers only; the read
+    paths use ``editable_albums`` / ``editable_among`` so their cost does not grow with the
+    number of albums on the site."""
+    return set(editable_albums(user).values_list("pk", flat=True))
 
 
 def may_read_albums(user) -> bool:
@@ -164,7 +186,7 @@ def may_edit_albums(user) -> bool:
         return False
     if may_create_albums(user):
         return True
-    return bool(editable_album_ids(user))
+    return editable_albums(user).exists()
 
 
 def may_publish_albums(user) -> bool:
@@ -219,7 +241,7 @@ def get_album(user, album_id, *, for_update=False):
         # interleave with a publication of the same album.
         Page.objects.select_for_update().filter(pk=pk).first()
     album = GalleryAlbumPage.objects.select_related("category").filter(pk=pk).first()
-    if album is None or pk not in editable_album_ids(user):
+    if album is None or not may_edit_album(user, pk):
         raise AlbumNotFound(
             f"No album {pk}. Use opal_gallery_list_albums to find an album's album_id.")
     return album
@@ -242,11 +264,16 @@ def _items_from_revision_content(content) -> list[Member]:
     rows = list((content or {}).get("items") or [])
     indexed = []
     for index, row in enumerate(rows):
-        if not isinstance(row, dict) or not row.get("photo"):
+        if not isinstance(row, dict):
+            continue
+        # The same rule as the SQL in ``_pending_membership_sql``: a positive whole number, or
+        # the entry is skipped. A hand-edited or damaged revision must not break every read.
+        photo = str(row.get("photo") or "")
+        if not (photo.isascii() and photo.isdigit() and 0 < len(photo) <= 18 and int(photo)):
             continue
         order = row.get("sort_order")
         indexed.append(((order if isinstance(order, int) else 10**9), index,
-                        Member(int(row["photo"]), bool(row.get("is_cover")), row.get("pk"))))
+                        Member(int(photo), bool(row.get("is_cover")), row.get("pk"))))
     indexed.sort(key=lambda entry: (entry[0], entry[1]))
     return [entry[2] for entry in indexed]
 
@@ -452,7 +479,8 @@ def _album_settings(page) -> dict:
 
 
 def summarise_album(album, user, *, members=None, photos=None, gallery_path=None,
-                    live_count=None, revision_user=None, fields=None, categories=None) -> dict:
+                    live_count=None, revision_user=None, fields=None, categories=None,
+                    public=None) -> dict:
     """One album as a listing shows it. ``members`` and ``photos`` let a listing pass maps it
     built once for the whole page, so a page of albums is a fixed number of queries.
 
@@ -468,7 +496,8 @@ def summarise_album(album, user, *, members=None, photos=None, gallery_path=None
     in_draft = [m.photo_id for m in members]
     status = status_of(album)
     label_en, label_ar = STATUS_LABELS[status]
-    public = visibility.is_album_public(album) if album.live else False
+    if public is None:
+        public = visibility.is_album_public(album) if album.live else False
     summary = {
         "album_id": album.pk,
         "title_en": fields.title_en or "",
@@ -519,7 +548,7 @@ def list_albums(user, *, search="", category="", state="all", page=1, page_size=
     page_number = _bounded("page", page, 1, 100000)
     size = _bounded("page_size", page_size, DEFAULT_PAGE_SIZE, MAX_PAGE_SIZE)
 
-    queryset = GalleryAlbumPage.objects.filter(pk__in=editable_album_ids(user))
+    queryset = GalleryAlbumPage.objects.filter(pk__in=editable_albums(user).values("pk"))
     text = (search or "").strip()[:160]
     if text:
         # The working copy's titles too: a rename saved as a draft is in the revision only.
@@ -550,7 +579,12 @@ def list_albums(user, *, search="", category="", state="all", page=1, page_size=
              "title": ("title", "pk")}[sort]
     total = queryset.count()
     start = (page_number - 1) * size
-    albums = list(queryset.select_related("category").order_by(*order)[start:start + size])
+    # Wagtail's own listing optimisations: the lock rule (``get_lock``) then reads the workflow
+    # state and the approved schedule from these, not with two queries per album.
+    albums = list(queryset.select_related("category").order_by(*order)
+                  .prefetch_workflow_states().annotate_approved_schedule()[start:start + size])
+    public_ids = set(visibility.public_albums(GalleryAlbumPage.objects.filter(
+        pk__in=[a.pk for a in albums if a.live])).values_list("pk", flat=True))
 
     fields = {}
     members = working_members_map(albums, fields_out=fields)
@@ -563,7 +597,7 @@ def list_albums(user, *, search="", category="", state="all", page=1, page_size=
     for index, album in enumerate(albums, start=start + 1):
         entry = summarise_album(album, user, members=members.get(album.pk, []), photos=photos,
                                 gallery_path=gallery_path, fields=fields.get(album.pk, album),
-                                categories=categories,
+                                categories=categories, public=album.pk in public_ids,
                                 live_count=live_counts.get(album.pk, 0) if album.live else 0)
         entry["position"] = index
         entries.append(entry)
@@ -619,29 +653,72 @@ def _photo_entry(photo, position, *, is_cover, public_albums=(), member_albums=(
     }
 
 
+def _pending_membership_sql(photo_ids=None) -> tuple[str, list]:
+    """SQL for ``(album_id, photo_id)`` pairs in the WORKING COPY of every album with something
+    pending (never published, or published with changes waiting).
+
+    The working copy lives in the latest revision's JSON, so the pairs are unpacked by
+    PostgreSQL (``jsonb_array_elements``) and only the pairs come back -- never the revisions.
+    With ``photo_ids`` the scan is filtered to those photographs in SQL too. Malformed entries
+    (not an object, no numeric photo) are skipped, as ``_items_from_revision_content`` skips
+    them.
+    """
+    from core.models import GalleryAlbumPage
+    from wagtail.models import Page, Revision
+    sql = (
+        f"SELECT p.id AS album_id, (e->>'photo')::bigint AS photo_id "
+        f"FROM {Page._meta.db_table} p "
+        f"JOIN {GalleryAlbumPage._meta.db_table} a ON a.page_ptr_id = p.id "
+        f"JOIN {Revision._meta.db_table} r ON r.id = p.latest_revision_id "
+        f"CROSS JOIN LATERAL jsonb_array_elements(CASE WHEN jsonb_typeof(r.content->'items') "
+        f"= 'array' THEN r.content->'items' ELSE '[]'::jsonb END) AS e "
+        f"WHERE (p.live = false OR p.has_unpublished_changes = true) "
+        f"AND jsonb_typeof(e) = 'object' AND (e->>'photo') ~ '^[0-9]{{1,18}}$' "
+        f"AND (e->>'photo') !~ '^0+$'")
+    params = []
+    if photo_ids is not None:
+        sql += " AND (e->>'photo') = ANY(%s)"
+        params.append([str(int(pk)) for pk in photo_ids])
+    return sql, params
+
+
 def membership_index(photo_ids) -> dict:
     """``{photo_id: {album_id, ...}}``: every album whose working copy or live content holds it.
 
-    Working copies are read from revisions for every album with something pending, so an album
-    an editor is still building is counted -- that is the usage somebody asking "where is this
-    used?" needs before they take a photograph out of anything.
+    Working copies are counted, so an album an editor is still building is counted -- that is
+    the usage somebody asking "where is this used?" needs before they take a photograph out of
+    anything. Two queries, both filtered to ``photo_ids`` in SQL: the cost follows the number
+    of photographs asked about and their memberships, not the number of albums on the site.
     """
-    from core.models import GalleryAlbumItem, GalleryAlbumPage
-    wanted = set(photo_ids)
+    from django.db import connection
+
+    from core.models import GalleryAlbumItem
+    wanted = {int(pk) for pk in photo_ids}
     found = {pk: set() for pk in wanted}
     if not wanted:
         return found
-    for album_id, photo_id in (GalleryAlbumItem.objects.filter(photo_id__in=wanted,
-                                                               album__live=True)
+    # Live content: the table rows of published albums -- and of any album with no revision at
+    # all (created outside Wagtail's own paths), whose rows are its only copy.
+    for album_id, photo_id in (GalleryAlbumItem.objects
+                               .filter(Q(album__live=True) | Q(album__latest_revision__isnull=True),
+                                       photo_id__in=wanted)
                                .values_list("album_id", "photo_id")):
         found[photo_id].add(album_id)
-    pending = GalleryAlbumPage.objects.filter(Q(live=False) | Q(has_unpublished_changes=True))
-    for album_id, members in working_members_map(
-            pending.only("pk", "latest_revision_id")).items():
-        for member in members:
-            if member.photo_id in wanted:
-                found[member.photo_id].add(album_id)
+    sql, params = _pending_membership_sql(wanted)
+    with connection.cursor() as cursor:
+        cursor.execute(sql, params)
+        for album_id, photo_id in cursor.fetchall():
+            if photo_id in found:
+                found[photo_id].add(album_id)
     return found
+
+
+def placed_photo_ids_sql():
+    """A lazy SQL expression for "every photograph in any album, live or working copy", for
+    ``pk__in`` / ``exclude(pk__in=...)``. Nothing is materialised in Python."""
+    from django.db.models.expressions import RawSQL
+    sql, params = _pending_membership_sql()
+    return RawSQL(f"SELECT pending.photo_id FROM ({sql}) AS pending", params)
 
 
 def album_detail(user, album_id, *, offset=0, limit=None) -> dict:
@@ -667,7 +744,7 @@ def album_detail(user, album_id, *, offset=0, limit=None) -> dict:
     shown_ids = [m.photo_id for m in window]
     public_map = visibility.albums_showing_many(shown_ids)
     usage = membership_index(shown_ids)
-    visible_albums = editable_album_ids(user)
+    visible_albums = editable_among(user, {a for pk in shown_ids for a in usage.get(pk, set())})
 
     entries, missing = [], []
     for position, member in enumerate(window, start=start + 1):
@@ -862,10 +939,11 @@ def search_media(user, *, search="", category="", state="any", album_id=None,
         album = get_album(user, exclude_album_id)
         queryset = queryset.exclude(pk__in=[m.photo_id for m in draft_members(album)])
     if state == "unplaced":
-        used = set()
-        for members in membership_index_all().values():
-            used |= members
-        queryset = queryset.exclude(pk__in=used)
+        # Two anti-joins in SQL: table rows of every album, and working copies of every album
+        # with something pending. Nothing is loaded into Python to build the filter.
+        from core.models import GalleryAlbumItem
+        queryset = (queryset.exclude(pk__in=GalleryAlbumItem.objects.values("photo_id"))
+                    .exclude(pk__in=placed_photo_ids_sql()))
 
     total = queryset.count()
     start = (page_number - 1) * size
@@ -874,7 +952,7 @@ def search_media(user, *, search="", category="", state="any", album_id=None,
     ids = [p.pk for p in rows]
     public_map = visibility.albums_showing_many(ids)
     usage = membership_index(ids)
-    visible = editable_album_ids(user)
+    visible = editable_among(user, {a for pk in ids for a in usage.get(pk, set())})
     titles = _album_titles({a for pk in ids for a in usage.get(pk, set())} & visible)
     on_home = {card.pk for card in _homepage_cards() if card.kind == "photo"}
 
@@ -906,15 +984,22 @@ def search_media(user, *, search="", category="", state="any", album_id=None,
 
 
 def membership_index_all() -> dict:
-    """Every album's photographs, live and working copy. Used only for the unplaced filter."""
-    from core.models import GalleryAlbumItem, GalleryAlbumPage
+    """Every album's photographs, live and working copy, as ``{album_id: {photo_id, ...}}``.
+
+    Materialises the whole site's memberships, so no request path uses it any more (the
+    ``unplaced`` filter is an SQL anti-join, ``placed_photo_ids_sql``). Kept as a diagnostic
+    and for tests that compare it with the SQL answers."""
+    from django.db import connection
+
+    from core.models import GalleryAlbumItem
     found = {}
     for album_id, photo_id in GalleryAlbumItem.objects.values_list("album_id", "photo_id"):
         found.setdefault(album_id, set()).add(photo_id)
-    pending = GalleryAlbumPage.objects.filter(Q(live=False) | Q(has_unpublished_changes=True))
-    for album_id, members in working_members_map(
-            pending.only("pk", "latest_revision_id")).items():
-        found.setdefault(album_id, set()).update(m.photo_id for m in members)
+    sql, params = _pending_membership_sql()
+    with connection.cursor() as cursor:
+        cursor.execute(sql, params)
+        for album_id, photo_id in cursor.fetchall():
+            found.setdefault(album_id, set()).add(photo_id)
     return found
 
 
@@ -954,19 +1039,54 @@ def _clean_title(value) -> str:
     return text
 
 
+REQUEST_KEY_PATTERN = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$")
+
+
+class AlbumKeyConflict(AlbumError):
+    """A request_key already used by this account for a different album creation."""
+
+
 def _clean_request_key(value) -> str:
     key = str(value or "").strip()
-    if len(key) > 64:
-        raise AlbumError("request_key may be at most 64 characters.")
+    if not key:
+        raise AlbumError(
+            "request_key is required: a new unique string for each album you mean to create "
+            "(a UUID is ideal), reused only to retry that same creation after a lost answer.")
+    if not REQUEST_KEY_PATTERN.match(key):
+        raise AlbumError("request_key must be 1-64 characters of letters, digits, '.', '_', ':' "
+                         "or '-', starting with a letter or digit.")
     return key
+
+
+def _describe_parameters(parameters) -> str:
+    parts = [f"{name}={parameters.get(name)!r}" for name in ("title_en", "title_ar", "category")
+             if parameters.get(name)]
+    return ", ".join(parts) or "no parameters"
+
+
+def _creation_parameters(english, arabic, category) -> tuple[dict, str]:
+    parameters = {"title_en": english, "title_ar": arabic,
+                  "category": category.slug if category is not None else ""}
+    digest = hashlib.sha256(json.dumps(parameters, sort_keys=True,
+                                       ensure_ascii=False).encode()).hexdigest()
+    return parameters, digest
 
 
 def create_album(user, *, title_en="", title_ar="", category="", request_key="",
                  oauth_client=None) -> dict:
-    """Create a draft album under the gallery. Never publishes. Safe to retry with a request_key."""
+    """Create a draft album under the gallery. Never publishes.
+
+    ``request_key`` is required and makes creation retry-safe, durably (``AlbumCreationRequest``):
+
+    * the same key with the same title(s) and category returns the album it created --
+      a retry after a lost answer, or two retries arriving at once;
+    * the same key with different parameters is refused as a conflict, and nothing is made;
+    * a different key always makes a new album, even with an identical title.
+    """
     from core.models import GalleryAlbumPage, GalleryCategory
     from wagtail.models import Page
-    from wagtail.models import PageLogEntry
+
+    from .models import AlbumCreationRequest
     _require_reader(user)
     if not may_create_albums(user):
         raise AlbumPermissionRefused(
@@ -983,23 +1103,32 @@ def create_album(user, *, title_en="", title_ar="", category="", request_key="",
             raise AlbumError(f"No gallery category {category!r}. Use opal_gallery_categories; "
                              "categories are created by Opal in the admin.")
     key = _clean_request_key(request_key)
+    parameters, digest = _creation_parameters(english, arabic, found_category)
 
     with transaction.atomic():
         gallery = gallery_page()
         # Serialise creation under the gallery page row, so two retries of the same request
-        # arriving together cannot both find nothing and both create.
+        # arriving together cannot both find nothing and both create. The unique constraint on
+        # (user, request_key) holds the same line should anything ever bypass this lock.
         Page.objects.select_for_update().filter(pk=gallery.pk).first()
-        if key:
-            earlier = (PageLogEntry.objects.filter(action="opal.album.create", user_id=user.pk,
-                                                   data__request_key=key)
-                       .order_by("-timestamp").first())
-            if earlier is not None:
-                album = GalleryAlbumPage.objects.filter(pk=earlier.page_id).first()
-                if album is not None and album.pk in editable_album_ids(user):
-                    return {**album_detail(user, album.pk, limit=10), "created": False,
-                            "already_created": True,
-                            "note": ("This request_key already created this album, so nothing "
-                                     "new was made. This is the album it created.")}
+        earlier = AlbumCreationRequest.objects.filter(user=user, request_key=key).first()
+        if earlier is not None:
+            if earlier.parameters_hash != digest:
+                raise AlbumKeyConflict(
+                    f"request_key conflict: {key!r} was already used to create album "
+                    f"{earlier.album_pk} with different parameters "
+                    f"({_describe_parameters(earlier.parameters)}). Nothing was created. Use a "
+                    "new request_key for a new album; reuse a key only to retry exactly the "
+                    "same creation.")
+            if earlier.album_id is None or not may_edit_album(user, earlier.album_id):
+                raise AlbumKeyConflict(
+                    f"request_key {key!r} already created album {earlier.album_pk}, which no "
+                    "longer exists or which this account can no longer edit. Nothing was "
+                    "created. Use a new request_key to create a new album.")
+            return {**album_detail(user, earlier.album_id, limit=10), "created": False,
+                    "already_created": True,
+                    "note": ("This request_key already created this album, so nothing new was "
+                             "made. This is the album it created.")}
         album = GalleryAlbumPage(title_en=english, title_ar=arabic, category=found_category,
                                  title=english or arabic, live=False, owner=user)
         try:
@@ -1011,6 +1140,10 @@ def create_album(user, *, title_en="", title_ar="", category="", request_key="",
         _log(album, "opal.album.create", user, revision=revision,
              data=audit_data(oauth_client, request_key=key, title_en=english, title_ar=arabic,
                              revision_after=revision.pk))
+        AlbumCreationRequest.objects.create(
+            user=user, request_key=key, parameters=parameters, parameters_hash=digest,
+            album=album, album_pk=album.pk,
+            oauth_client=oauth_client if getattr(oauth_client, "pk", None) else None)
 
     album = GalleryAlbumPage.objects.get(pk=album.pk)
     return {**album_detail(user, album.pk, limit=10), "created": True, "already_created": False,

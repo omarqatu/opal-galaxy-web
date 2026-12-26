@@ -1,7 +1,8 @@
 """The MCP tools.
 
-Thirty-one tools: the sixteen photograph tools below, and fifteen album tools appended from
-:mod:`sitemcp.album_tools` (P3, docs/mcp-albums.md). Of the sixteen: Seven came from phase 1; four are phase 2, which added two capabilities the earlier
+Thirty-three tools: the sixteen photograph tools below, and seventeen appended from
+:mod:`sitemcp.album_tools` (P3, docs/mcp-albums.md) -- fifteen for albums and two for a
+photograph's own card in the gallery feed. Of the sixteen: Seven came from phase 1; four are phase 2, which added two capabilities the earlier
 design deliberately withheld: letting a client *look at* a private photograph, and letting it
 *publish* one. The last four are phase 3, the reverse journey: browsing what is already published,
 looking at it, and taking it back off the gallery. Those four are adapters over
@@ -163,7 +164,8 @@ def create_batch(user, *, title: str = "", album_id=None, **extra) -> dict:
     batch, token = PhotoBatch.start(user, title or "")
     if album is not None:
         batch.album = album
-        batch.save(update_fields=["album"])
+        batch.album_destination = True
+        batch.save(update_fields=["album", "album_destination"])
     url = _absolute(reverse("sitemcp_upload", args=[batch.uuid])) + f"?t={token}"
     text = privacy.as_dict()
     destination = {}
@@ -475,7 +477,8 @@ def upload_attachment(user, *, batch_id: str, file=None, position=None, **_) -> 
     except IntegrityError:
         storage.discard(batch.uuid, prepared["stored_name"])
         existing = batch.items.filter(sha256=prepared.get("sha256")).first()
-        if batch.album_id and existing is not None and existing.status != existing.REJECTED:
+        if (batch.album_destination and existing is not None
+                and existing.status != existing.REJECTED):
             # (A rejected copy is not "already uploaded": it will never be used.)
             # An album upload is retried when an answer is lost, and the retry must not read
             # as a failure: the photograph the person attached is in the batch, once.

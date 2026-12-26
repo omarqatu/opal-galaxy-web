@@ -99,3 +99,9 @@ class AlbumsTestCase(TestCase):
         if publish:
             revision.publish()
         return self.refresh(page)
+
+
+def new_key() -> str:
+    """A fresh album-creation request_key, as a client would generate one."""
+    import uuid
+    return uuid.uuid4().hex

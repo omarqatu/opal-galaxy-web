@@ -748,3 +748,28 @@ msgstr "في ألبوم، ولم تُعتمد بعد"
 #, python-format
 msgid "Placed in an album, not yet approved: %(placed)s."
 msgstr "صور وُضعت في ألبوم ولم تُعتمد بعد: %(placed)s."
+
+msgid ""
+"Uploaded for an album: it is placed in its album and published with it, "
+"never on its own in the gallery feed."
+msgstr ""
+"رُفعت لألبوم: تُوضع في ألبومها وتُنشر معه، ولا تُنشر وحدها في معرض الصور أبدًا."
+
+msgid ""
+"These photographs were uploaded for an album. They are placed in the album "
+"and published with it, never on their own in the gallery feed."
+msgstr ""
+"رُفعت هذه الصور لألبوم، فتُوضع فيه وتُنشر معه، ولا تُنشر وحدها في معرض الصور "
+"أبدًا."
+
+msgid "Show in gallery feed (MCP)"
+msgstr "إظهار في معرض الصور (MCP)"
+
+msgid "Gave the photograph its own card in the gallery feed through MCP"
+msgstr "أُظهرت الصورة ببطاقتها الخاصة في معرض الصور عبر MCP"
+
+msgid "Hide from gallery feed (MCP)"
+msgstr "إخفاء من معرض الصور (MCP)"
+
+msgid "Took the photograph's own card out of the gallery feed through MCP"
+msgstr "أُزيلت بطاقة الصورة الخاصة من معرض الصور عبر MCP"

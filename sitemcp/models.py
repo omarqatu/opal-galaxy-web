@@ -126,6 +126,11 @@ class PhotoBatch(models.Model):
     album = models.ForeignKey("core.GalleryAlbumPage", null=True, blank=True,
                               on_delete=models.SET_NULL, related_name="upload_batches",
                               editable=False)
+    #: Set once, with ``album``, and never cleared: the person uploaded these photographs FOR AN
+    #: ALBUM. ``album`` alone cannot say so for good -- it is SET_NULL, so deleting the album
+    #: would turn the uploads back into an ordinary batch, publishable on their own with a card
+    #: in the feed, which nobody asked for. Album uploads reach the site only through an album.
+    album_destination = models.BooleanField(default=False, editable=False)
 
     class Meta:
         ordering = ["-created", "-pk"]
@@ -423,7 +428,22 @@ class PhotoBatchItem(models.Model):
         return problems
 
     def publication_blockers(self) -> list[str]:
-        """Every reason this item cannot be published right now: state, then content."""
+        """Every reason this item cannot be published ON ITS OWN right now.
+
+        Standalone publication approves the photograph and gives it its own card in the gallery
+        feed. An upload made for an album is never published that way, by any path -- the
+        review page, ``opal_gallery_publish`` or this model: it is placed in the library
+        unapproved and approved with its album. So on top of everything that blocks placement,
+        an album upload is blocked here.
+        """
+        blockers = []
+        if self.batch.album_destination and self.status not in (self.APPROVED, self.PLACED):
+            blockers.append(_("Uploaded for an album: it is placed in its album and published "
+                              "with it, never on its own in the gallery feed."))
+        return blockers + self.placement_blockers()
+
+    def placement_blockers(self) -> list[str]:
+        """Every reason this item cannot become a library photograph: state, then content."""
         blockers = []
         if not self.batch.is_open:
             blockers.append(self.batch.closed_reason)
@@ -664,7 +684,7 @@ class PhotoBatchItem(models.Model):
         locked.batch = batch
         if locked.published_photo_id:
             return locked.published_photo
-        blockers = locked.publication_blockers()
+        blockers = locked.placement_blockers()
         if blockers:
             raise ValueError(" ".join(str(b) for b in blockers))
 
@@ -1162,5 +1182,96 @@ class AlbumPublicationRequest(models.Model):
         if self.state == self.CANCELLED:
             return False, _("This request is no longer valid. Prepare a new one.")
         if self.expired:
+            return False, _("This request has expired. Prepare a new one.")
+        return True, ""
+
+
+class AlbumCreationRequest(models.Model):
+    """One client-chosen ``request_key`` per account, and the album it created. Durable.
+
+    MCP album creation is retried whenever an answer is lost, and a retry must return the album
+    the first call made, not a second one. The key is required, so every creation can be
+    retried safely; the unique constraint makes "the first call wins" hold under simultaneous
+    retries as well as sequential ones; and the parameters are fingerprinted, so the same key
+    reused for a *different* album is refused as a conflict instead of silently returning an
+    album the caller did not describe. Two albums with the same title are fine: they are two
+    keys.
+
+    The row outlives its album (``SET_NULL``): a key that created an album somebody has since
+    deleted is still used up, and says so, rather than quietly creating a replacement.
+    """
+
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="+")
+    request_key = models.CharField(max_length=64)
+    parameters = models.JSONField(default=dict)
+    parameters_hash = models.CharField(max_length=64)
+    album = models.ForeignKey("core.GalleryAlbumPage", null=True, blank=True,
+                              on_delete=models.SET_NULL, related_name="+")
+    album_pk = models.PositiveIntegerField()
+    oauth_client = models.ForeignKey("sitemcp.OAuthClient", null=True, blank=True,
+                                     on_delete=models.SET_NULL, related_name="+")
+    created = models.DateTimeField(default=timezone.now, editable=False)
+
+    class Meta:
+        constraints = [models.UniqueConstraint(fields=["user", "request_key"],
+                                               name="sitemcp_album_creation_key_once")]
+        verbose_name = "Album creation request"
+
+    def __str__(self):
+        return f"{self.request_key} -> album {self.album_pk}"
+
+
+class FeedVisibilityRequest(models.Model):
+    """A prepared, short-lived, single-use intention to show or hide photographs' OWN cards in
+    the gallery feed (``FieldPhoto.show_in_feed``), and nothing else.
+
+    Same shape as an album publication request: the person is shown the complete effect, and
+    execution happens only if nothing material has moved since -- each photograph's fingerprint
+    (text, settings, file, ``updated``) and an ``impact`` hash over what the site would show.
+    Approval, album membership, home page settings and every other placement are untouched.
+    """
+
+    SHOW = "show"
+    HIDE = "hide"
+    OPERATIONS = [(SHOW, "show"), (HIDE, "hide")]
+
+    PENDING = "pending"
+    CONSUMED = "consumed"
+    CANCELLED = "cancelled"
+    STATES = [(s, s) for s in (PENDING, CONSUMED, CANCELLED)]
+
+    uuid = models.UUIDField(default=uuid.uuid4, unique=True, editable=False)
+    operation = models.CharField(max_length=8, choices=OPERATIONS)
+    user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
+                             related_name="+")
+    oauth_client = models.ForeignKey("sitemcp.OAuthClient", null=True, blank=True,
+                                     on_delete=models.SET_NULL, related_name="+")
+    #: Every photograph named, in the order given; ``changing`` are those whose card moves.
+    photo_ids = models.JSONField(default=list)
+    changing = models.JSONField(default=list)
+    #: ``{photo_id: fingerprint}`` as the summary was built.
+    fingerprints = models.JSONField(default=dict)
+    impact = models.CharField(max_length=64)
+    state = models.CharField(max_length=12, choices=STATES, default=PENDING)
+    created = models.DateTimeField(default=timezone.now, editable=False)
+    expires = models.DateTimeField()
+    consumed_at = models.DateTimeField(null=True, blank=True, editable=False)
+    summary = models.JSONField(default=dict, blank=True)
+    result = models.JSONField(default=dict, blank=True)
+
+    class Meta:
+        ordering = ["-created", "-pk"]
+        verbose_name = "Feed visibility request"
+
+    def __str__(self):
+        return f"Feed {self.operation} request {self.uuid} ({self.state})"
+
+    def usable(self) -> tuple[bool, str]:
+        if self.state == self.CONSUMED:
+            return False, _("This request has already been used.")
+        if self.state == self.CANCELLED:
+            return False, _("This request is no longer valid. Prepare a new one.")
+        if timezone.now() >= self.expires:
             return False, _("This request has expired. Prepare a new one.")
         return True, ""

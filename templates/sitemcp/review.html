@@ -134,7 +134,7 @@
   <p style="display:flex;gap:.5rem;flex-wrap:wrap">
     <button type="submit" name="action" value="save" class="button">
       {% translate "Save changes" %}</button>
-    {% if can_approve %}
+    {% if can_approve and not batch.album_destination %}
       <button type="submit" name="action" value="approve" class="button button-primary">
         {% translate "Publish selected" %}</button>
       <button type="submit" name="action" value="approve_all" class="button button-primary">
@@ -151,6 +151,9 @@
   </p>
   {% endif %}
 
+  {% if batch.album_destination %}
+    <p class="help-block">{% translate "These photographs were uploaded for an album. They are placed in the album and published with it, never on their own in the gallery feed." %}</p>
+  {% endif %}
   {% if not can_approve %}
     <p class="help-block">{% translate "You can edit and reject. Publishing needs the \"approve field photos\" permission." %}</p>
   {% endif %}

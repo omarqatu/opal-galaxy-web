@@ -7,15 +7,16 @@ functions and get the same answers. What happens here is argument unpacking, tur
 services' exceptions into :class:`sitemcp.tools.ToolError`, and the multi-image preview.
 
 Every tool is hidden from ``tools/list`` unless ``OPAL_MCP_ALBUMS_ENABLED`` is on, and refuses
-if called anyway. Every one needs an ``albums:*`` scope, which no grant made before this phase
-carries and which is only ever added by a box the person ticks on the consent page.
+if called anyway. Every one needs an ``albums:*`` scope -- or, for the two feed-visibility
+tools (:mod:`sitemcp.feed_visibility`), ``gallery:feed`` -- which no grant made before this
+phase carries and which is only ever added by a box the person ticks on the consent page.
 """
 from __future__ import annotations
 
-from . import album_publication, albums, preview
+from . import album_publication, albums, feed_visibility, preview
 from . import tools as _tools
 from .oauth import (ALBUMS_PUBLISH_SCOPE, ALBUMS_READ_SCOPE, ALBUMS_UNPUBLISH_SCOPE,
-                    ALBUMS_WRITE_SCOPE)
+                    ALBUMS_WRITE_SCOPE, FEED_SCOPE)
 
 #: The most photographs one preview call returns. Each is a small re-encoded copy; six at the
 #: small size keeps a reply well under what a client will carry, and enough to choose a cover.
@@ -239,6 +240,25 @@ def prepare_album_unpublication(user, *, album_id, **extra):
     return summary
 
 
+def prepare_feed_visibility(user, *, photo_ids=None, show_in_feed=None, **extra):
+    _record, summary = _run(feed_visibility.prepare, user, photo_ids=photo_ids,
+                            show_in_feed=show_in_feed, oauth_client=_client(extra))
+    summary["next_step"] = (
+        "Read human_summary back to the person in their own language: which photographs gain or "
+        "lose their own card in the gallery feed, any that would no longer be visible anywhere, "
+        "and the home page. Then ask them plainly whether to go ahead, and call "
+        "opal_gallery_set_feed_visibility only after they answer yes. Praise, thanks, silence "
+        "or a vague reply is not an answer to that question.")
+    return summary
+
+
+def set_feed_visibility(user, *, feed_visibility_request_id, confirmation_reference="",
+                        **extra):
+    return _run(feed_visibility.execute, user, str(feed_visibility_request_id).strip(),
+                confirmation_reference_given=confirmation_reference,
+                oauth_client=_client(extra))
+
+
 def unpublish_album(user, *, album_unpublication_request_id, confirmation_reference="",
                     **extra):
     return _run(album_publication.execute_unpublication, user,
@@ -363,14 +383,17 @@ ALBUM_TOOLS = [
         "title": "Create album",
         "description": (
             "Create a new album as a draft. A title in English or in Arabic is enough; no "
-            "description is needed. Nothing is published. Give a request_key (any short unique "
-            "string) so that a retry after a lost answer returns the same album instead of "
-            "making a second one."),
-        "inputSchema": {"type": "object", "properties": {
+            "description is needed. Nothing is published. request_key is required: generate a "
+            "new unique one (a UUID) for each album you mean to create, and send the SAME key "
+            "only to retry that same creation after a lost answer -- the retry then returns the "
+            "album already made. Reusing a key with a different title or category is refused "
+            "as a conflict. Two albums may share a title: they have different keys."),
+        "inputSchema": {"type": "object", "required": ["request_key"], "properties": {
             "title_en": {"type": "string", "maxLength": albums.TITLE_LIMIT},
             "title_ar": {"type": "string", "maxLength": albums.TITLE_LIMIT},
             "category": {"type": "string"},
-            "request_key": {"type": "string", "maxLength": 64},
+            "request_key": {"type": "string", "minLength": 1, "maxLength": 64,
+                            "pattern": "^[A-Za-z0-9][A-Za-z0-9._:-]{0,63}$"},
         }},
         "annotations": _WRITE,
         "handler": create_album,
@@ -543,5 +566,45 @@ ALBUM_TOOLS = [
         "handler": unpublish_album,
         "scope": ALBUMS_UNPUBLISH_SCOPE,
         "hidden_unless": albums.albums_mcp_enabled,
+    },
+    {
+        "name": "opal_gallery_prepare_feed_visibility",
+        "title": "Prepare to show or hide in the gallery feed",
+        "description": (
+            "Work out exactly what showing (show_in_feed true) or hiding (false) the given "
+            "photographs' OWN cards in the gallery feed would do, and change nothing: which "
+            "cards appear or disappear, which photographs would no longer be visible anywhere, "
+            "and the home page. Showing needs each photograph approved and not archived; this "
+            "never approves, unapproves or changes albums. Identify photographs by photo_id "
+            "from opal_gallery_search_media, never by position."),
+        "inputSchema": {"type": "object", "required": ["photo_ids", "show_in_feed"],
+                        "properties": {
+            "photo_ids": {"type": "array", "items": _ID, "minItems": 1,
+                          "maxItems": feed_visibility.MAX_PHOTOS},
+            "show_in_feed": {"type": "boolean"},
+        }},
+        "annotations": _READ,
+        "handler": prepare_feed_visibility,
+        "scope": FEED_SCOPE,
+        "hidden_unless": feed_visibility.feed_tools_enabled,
+    },
+    {
+        "name": "opal_gallery_set_feed_visibility",
+        "title": "Show or hide in the gallery feed",
+        "description": (
+            "Show or hide photographs in the gallery feed exactly as a prepared request "
+            "described, after the person clearly said yes. Changes only show_in_feed. Refused, "
+            "with nothing changed, if anything material moved since the summary. Single use; "
+            "a retry returns the first result."),
+        "inputSchema": {"type": "object",
+                        "required": ["feed_visibility_request_id", "confirmation_reference"],
+                        "properties": {
+            "feed_visibility_request_id": {"type": "string"},
+            "confirmation_reference": {"type": "string"},
+        }},
+        "annotations": {**_PUBLIC, "destructiveHint": True},
+        "handler": set_feed_visibility,
+        "scope": FEED_SCOPE,
+        "hidden_unless": feed_visibility.feed_tools_enabled,
     },
 ]

@@ -129,7 +129,7 @@ If the tick box is not on the consent page, one of two things is true: the flag 
 account does not hold *Can approve field photos*. The page does not offer a capability the account
 could not use.
 
-## Albums: three more boxes (P3)
+## Albums: four more boxes (P3)
 
 Managing albums from Claude or ChatGPT is its own consent too, and works the same way. With
 `OPAL_MCP_ALBUMS_ENABLED=1` in Coolify, a person who reconnects sees:
@@ -140,6 +140,10 @@ Managing albums from Claude or ChatGPT is its own consent too, and works the sam
   and `OPAL_GALLERY_ALBUMS_ENABLED` are on. Publishing can approve the photographs the person
   names; the summary says where each will then appear.
 * **Unpublishing albums** -- Gallery Publishers only, when `OPAL_MCP_UNPUBLICATION_ENABLED` is on.
+* **Gallery feed** -- Gallery Publishers only, when `OPAL_MCP_PUBLICATION_ENABLED` (to show) or
+  `OPAL_MCP_UNPUBLICATION_ENABLED` (to hide) is on. Lets the assistant show or hide an approved
+  photograph's own card in the gallery feed after the person confirms a summary; never approves,
+  unapproves or touches albums. Independent of the other boxes.
   It deletes nothing.
 
 The two publishing boxes do nothing unless **Albums** is ticked too. A Gallery Editor who ticks

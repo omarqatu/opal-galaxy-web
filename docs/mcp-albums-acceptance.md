@@ -35,6 +35,10 @@ matters.
 | 13 | Material impact change | **PASS** | NOT VERIFIED |
 | 14 | Safe preparation (autocommit) | **PASS** | not applicable |
 | 15 | Existing connector compatibility | **PASS** | NOT VERIFIED |
+| 16 | Album uploads are never published standalone | **PASS** | NOT VERIFIED |
+| 17 | Retry-safe album creation | **PASS** (including simultaneous retries on separate connections) | NOT VERIFIED |
+| 18 | Large library | **PASS** (measured; see mcp-albums.md, Large libraries) | not applicable |
+| 19 | Feed visibility over MCP | **PASS** | NOT VERIFIED |
 
 ## The scenarios
 
@@ -136,8 +140,8 @@ change, which survives.
 With two published albums sharing photographs and one photograph with its own card:
 
 1. **Removing from one album's draft** changes neither live album.
-2. **Hiding the photograph's own card** (the admin field) removes it from the feed while it stays
-   visible through its albums.
+2. **Hiding the photograph's own card** (the admin field, or now `opal_gallery_set_feed_visibility`
+   -- scenario 19) removes it from the feed while it stays visible through its albums.
 3. **Unpublishing a photograph globally** (the existing photograph tools) takes it off every album;
    both albums stay published.
 4. **Unpublishing an album** takes that album off the site; its other photographs keep their
@@ -166,6 +170,58 @@ album flag on. Verified: creating a batch, batch status, categories and the publ
 work; the album tools are not listed; calling `create_album`, `update_album`, `add_album_photos` or
 `prepare_album_publication` answers 403 (insufficient scope); `create_batch` with an `album_id` is
 refused naming `albums:write`; the album is untouched.
+
+### 16. Album uploads are never published standalone — PASS (simulated)
+
+`Finding1AlbumUploadsAreNotPublishedStandalone` in `sitemcp/tests/test_albums_final_review.py`.
+A batch started for an album, uploaded through the browser endpoint and fully described (every
+item `ready`). Before the fix, `opal_gallery_prepare_publication` accepted both items (the test
+failed with a prepared request for 2 photographs) and the review page offered *Publish selected*.
+After: `prepare_publication` is refused for `all_eligible` and for named items;
+`opal_gallery_list_items` gives the reason in `publication_blockers`; the review page has no
+publish buttons and says why, and a forged `approve_confirm` POST publishes nothing;
+`PhotoBatchItem.publish()` itself refuses. No photograph gets `show_in_feed` or approval. Placing
+the uploads with `opal_gallery_add_album_photos` and publishing the album still approves them,
+without a feed card. With the album deleted, the batch still refuses standalone publication and
+its uploads can go into another album. A standalone batch still publishes with its own card.
+
+### 17. Retry-safe album creation — PASS (simulated)
+
+`Finding2AlbumCreationIsRetrySafe` and `Finding2SimultaneousRetries`. A call without
+`request_key` is refused and creates nothing. A lost answer retried three times with the same key
+and parameters returns the same `album_id` with `already_created: true`; one album and one
+`AlbumCreationRequest` exist. The same key with a different English title, an added Arabic title
+or another category is refused as a `request_key conflict` and creates nothing. Two keys with the
+same title make two albums with different slugs. Keys are per account. A key whose album was
+deleted is refused rather than recreating it. In a `TransactionTestCase`, four threads on four
+database connections send the same creation at once: one album, exactly one `created: true`;
+two threads sending one key with different titles: one album, one conflict.
+
+### 18. Large library — PASS (measured)
+
+4,009 photographs, 200 albums of 60, 100 with pending drafts. The unplaced search went from 12,653
+rows read and 3.8 MB peak to 53 rows and 0.19 MB; `list_albums` from 299 queries and 2.75 s to 11
+queries and 0.49 s. `Finding3MembershipIsAnsweredInSql` asserts the SQL membership answer equals
+the previous Python computation (live rows, drafts, a published album with a pending draft that
+swaps photographs, and a revision with malformed entries -- which used to raise and now is
+skipped), that no read path loads every pending revision or materialises every editable album id,
+that `list_albums` costs the same number of queries with more albums, and that its `locked` and
+`public` values equal Wagtail's `get_lock()` and the one-album rule, including a scheduled album.
+
+### 19. Feed visibility over MCP — PASS (simulated)
+
+`Finding4FeedVisibility` and `Finding4FeedConsent`. Preparing changes nothing; the summary shows,
+per photograph, the feed card before and after and its public albums, which photographs would be
+visible nowhere, the home page cards removed (a home page photograph hidden), and no album moving.
+Executing changes `show_in_feed` only: approval, featured, home page settings, text, category,
+file, archive state and every album row are compared before and after and are identical; an
+`opal.photo.feed_show` log entry is written; a retry replays. Refused, with nothing changed:
+showing an unapproved or archived photograph; nothing to change; a photograph's text changed after
+the summary; another photograph taking a home page slot after the summary; a wrong reference;
+another connection; another account; the approval permission withdrawn before execution; the
+direction's flag turned off before execution. Without `gallery:feed` -- even holding every other
+scope -- the tools are unlisted and a call answers 403. The consent box is offered only to an
+account with *approve field photos* while the tools are on, and no other box grants the scope.
 
 ## What remains to verify with real clients
 

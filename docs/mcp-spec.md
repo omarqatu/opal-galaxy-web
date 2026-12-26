@@ -64,6 +64,7 @@ behind it already had.
 | `albums:read` + `albums:write` | **only by ticking the Albums box** (P3) | Read, search and edit album drafts; upload into an album |
 | `albums:publish` | **only by ticking Publishing albums**, with the Albums box | Prepare and execute an album publication |
 | `albums:unpublish` | **only by ticking Unpublishing albums**, with the Albums box | Prepare and execute an album unpublication |
+| `gallery:feed` | **only by ticking Gallery feed** (P3), offered to accounts with *approve field photos* | Prepare and execute showing or hiding a photograph's own feed card |
 | `offline_access` | on request | Refresh tokens |
 
 `offline_access` is understood but deliberately not listed in the resource's `scopes_supported`,
@@ -112,9 +113,11 @@ remove the connector in Claude, add it again, and tick the box.
 ## The tools
 
 Sixteen photograph tools -- seven from phase 1, four from phase 2, four from phase 3, and one
-experimental -- and, since the album phase (P3), fifteen album tools behind
-`OPAL_MCP_ALBUMS_ENABLED`. The album tools are specified in [mcp-albums.md](mcp-albums.md); the
-table below is the photograph tools.
+experimental -- and, since the album phase (P3), fifteen album tools and two feed-visibility
+tools behind `OPAL_MCP_ALBUMS_ENABLED`. Those seventeen are specified in
+[mcp-albums.md](mcp-albums.md); the table below is the photograph tools. Since P3,
+`opal_gallery_prepare_publication` / `opal_gallery_publish` refuse items of a batch started for
+an album: those reach the site only through their album.
 
 | Tool | Scope | Read-only | Flag |
 |---|---|---|---|

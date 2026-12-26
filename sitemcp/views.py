@@ -154,7 +154,8 @@ def upload_file(request, batch_uuid):
         # rather than leaving an orphan in private storage.
         storage.discard(batch.uuid, prepared["stored_name"])
         existing = batch.items.filter(sha256=prepared.get("sha256")).first()
-        if batch.album_id and existing is not None and existing.status != existing.REJECTED:
+        if (batch.album_destination and existing is not None
+                and existing.status != existing.REJECTED):
             # (A rejected copy is not "already uploaded": it will never be used.)
             # Uploading into an album, a retry after a lost answer is the usual reason for a
             # duplicate, and it is a success: the photograph is in the batch, once.

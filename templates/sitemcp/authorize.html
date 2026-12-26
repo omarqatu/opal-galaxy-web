@@ -97,6 +97,19 @@
     </div>
     {% endif %}
     {% endif %}
+    {% if may_offer_feed %}
+    <div class="help-block help-warning">
+      <h2>Gallery feed</h2>
+      <p>Separately, you may let it show or hide an approved photograph's own card in the
+         gallery feed, after it has shown you exactly what would change and you have confirmed.
+         It never approves or unapproves a photograph, and never changes albums.</p>
+      <p><label>
+        <input type="checkbox" name="grant_feed" value="yes">
+        Allow this application to show or hide photographs in the gallery feed when I confirm
+        it in its conversation (<code>{{ feed_scope }}</code>)
+      </label></p>
+    </div>
+    {% endif %}
     <button type="submit" name="decision" value="allow" class="button button-primary">Allow</button>
     <button type="submit" name="decision" value="deny" class="button button-secondary">Decline</button>
   </form>

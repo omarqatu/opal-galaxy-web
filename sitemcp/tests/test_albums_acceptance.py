@@ -29,7 +29,7 @@ from sitemcp.oauth import AccessToken, OAuthClient
 from sitemcp.tests.test_attachments import FakeResponse, public_dns
 from sitemcp.tests.test_batches import photo_bytes, upload_file
 
-from .albums_base import ALL_ON, approved, restore_wagtail_roots, unapproved
+from .albums_base import ALL_ON, approved, restore_wagtail_roots, unapproved, new_key
 from .test_albums_mcp import ALBUMS, BASE, GALLERY, PUBLISHING, AlbumMcpTestCase
 
 ARABIC_TITLE = "مشروع تكييف برج الواحة"
@@ -105,7 +105,7 @@ class Scenario(AlbumMcpTestCase):
 
     def new_album_with_uploads(self, count, title_ar=ARABIC_TITLE):
         made = self.ok("opal_gallery_create_album", {"title_ar": title_ar,
-                                                     "request_key": f"s-{title_ar}"},
+                                                     "request_key": new_key()},
                        access=self.ed)
         batch, token = self.start_upload(made["album_id"])
         answers = self.browser_upload(self.editor, batch.uuid, token, [
@@ -167,7 +167,7 @@ class Scenario02SharedMediaLibrary(Scenario):
         found = self.ok("opal_gallery_search_media", {"album_id": first, "page_size": 50},
                         access=self.ed)
         self.assertTrue(set(reused) <= {p["photo_id"] for p in found["photos"]})
-        second = self.ok("opal_gallery_create_album", {"title_en": "Second album"},
+        second = self.ok("opal_gallery_create_album", {"request_key": new_key(), "title_en": "Second album"},
                          access=self.ed)["album_id"]
         self.ok("opal_gallery_add_album_photos", {"album_id": second,
                                                   "album_version": self.version(second),
@@ -187,7 +187,7 @@ class SharedTwoAlbums(Scenario):
                                                   "album_version": self.version(first),
                                                   "photo_ids": [standalone.pk]}, access=self.ed)
         self.publish(first)
-        second = self.ok("opal_gallery_create_album", {"title_en": "Second"},
+        second = self.ok("opal_gallery_create_album", {"request_key": new_key(), "title_en": "Second"},
                          access=self.ed)["album_id"]
         self.ok("opal_gallery_add_album_photos", {"album_id": second,
                                                   "album_version": self.version(second),
@@ -252,7 +252,7 @@ class Scenario05PublishedAlbumEditing(Scenario):
 
 class Scenario06CrossSessionContinuity(Scenario):
     def test_scenario_6(self):
-        made = self.ok("opal_gallery_create_album", {"title_en": "Started yesterday"},
+        made = self.ok("opal_gallery_create_album", {"request_key": new_key(), "title_en": "Started yesterday"},
                        access=self.ed)
         batch, token = self.start_upload(made["album_id"])
         self.browser_upload(self.editor, batch.uuid, token,
@@ -333,7 +333,7 @@ class Scenario07InterruptedUploads(Scenario):
     @override_settings(OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED=True,
                        OPAL_MCP_ATTACHMENT_HOSTS="files.example.com")
     def test_scenario_7_attachments(self):
-        album_id = self.ok("opal_gallery_create_album", {"title_en": "Attached"},
+        album_id = self.ok("opal_gallery_create_album", {"request_key": new_key(), "title_en": "Attached"},
                            access=self.ed)["album_id"]
         batch, _token = self.start_upload(album_id)
 
@@ -493,7 +493,7 @@ class Scenario12VisibilityDistinction(SharedTwoAlbums):
 
 class Scenario13MaterialImpactChange(SharedTwoAlbums):
     def test_scenario_13_publication(self):
-        album_id = self.ok("opal_gallery_create_album", {"title_en": "Pending"},
+        album_id = self.ok("opal_gallery_create_album", {"request_key": new_key(), "title_en": "Pending"},
                            access=self.ed)["album_id"]
         waiting, other = unapproved(), approved()
         self.ok("opal_gallery_add_album_photos", {"album_id": album_id,
@@ -609,7 +609,7 @@ class Scenario15ExistingConnectorCompatibility(Scenario):
         # New album mutations: not listed, and 403 if called anyway.
         listed = self.listed(old)
         for name, arguments in (
-                ("opal_gallery_create_album", {"title_en": "No"}),
+                ("opal_gallery_create_album", {"request_key": new_key(), "title_en": "No"}),
                 ("opal_gallery_update_album", {"album_id": album.pk, "album_version": "r1",
                                                "title_en": "No"}),
                 ("opal_gallery_add_album_photos", {"album_id": album.pk,
@@ -631,7 +631,7 @@ class PlacementRegressionTests(Scenario):
     """Placing a batch over several calls (found in review)."""
 
     def batch_of_three(self):
-        album_id = self.ok("opal_gallery_create_album", {"title_en": "Three"},
+        album_id = self.ok("opal_gallery_create_album", {"request_key": new_key(), "title_en": "Three"},
                            access=self.ed)["album_id"]
         batch, token = self.start_upload(album_id)
         self.browser_upload(self.editor, batch.uuid, token,

@@ -11,7 +11,7 @@ from sitemcp import albums
 from sitemcp.albums import AlbumConflict, AlbumDisabled, AlbumError, AlbumNotFound, \
     AlbumPermissionRefused
 
-from .albums_base import AlbumsTestCase, approved, photo, unapproved
+from .albums_base import AlbumsTestCase, approved, photo, unapproved, new_key
 
 
 class CreatingTests(AlbumsTestCase):
@@ -19,7 +19,7 @@ class CreatingTests(AlbumsTestCase):
         for english, arabic in (("Chiller plant", ""), ("", "محطة التبريد"),
                                 ("Rooftop units", "وحدات السطح")):
             with self.subTest(english=english, arabic=arabic):
-                made = albums.create_album(self.editor, title_en=english, title_ar=arabic)
+                made = albums.create_album(self.editor, request_key=new_key(), title_en=english, title_ar=arabic)
                 album = GalleryAlbumPage.objects.get(pk=made["album_id"])
                 self.assertEqual(album.title_en, english)
                 self.assertEqual(album.title_ar, arabic)
@@ -29,16 +29,16 @@ class CreatingTests(AlbumsTestCase):
 
     def test_no_title_at_all_is_refused(self):
         with self.assertRaises(AlbumError):
-            albums.create_album(self.editor, title_en="  ", title_ar="")
+            albums.create_album(self.editor, request_key=new_key(), title_en="  ", title_ar="")
 
     def test_no_description_is_needed_and_nothing_is_published(self):
-        made = albums.create_album(self.editor, title_en="Duct work")
+        made = albums.create_album(self.editor, request_key=new_key(), title_en="Duct work")
         self.assertEqual(made["public_url_en"], "")
         self.assertFalse(made["public"])
 
     def test_two_albums_with_the_same_title_get_different_slugs(self):
-        first = albums.create_album(self.editor, title_en="Site visit")
-        second = albums.create_album(self.editor, title_en="Site visit")
+        first = albums.create_album(self.editor, request_key=new_key(), title_en="Site visit")
+        second = albums.create_album(self.editor, request_key=new_key(), title_en="Site visit")
         self.assertNotEqual(first["slug"], second["slug"])
 
     def test_a_retry_with_the_same_request_key_creates_nothing_new(self):
@@ -56,14 +56,14 @@ class CreatingTests(AlbumsTestCase):
 
     def test_an_account_without_a_gallery_role_is_refused(self):
         with self.assertRaises(AlbumPermissionRefused):
-            albums.create_album(self.outsider, title_en="No")
+            albums.create_album(self.outsider, request_key=new_key(), title_en="No")
 
     def test_an_unknown_category_is_refused(self):
         with self.assertRaises(AlbumError):
-            albums.create_album(self.editor, title_en="X", category="no-such-category")
+            albums.create_album(self.editor, request_key=new_key(), title_en="X", category="no-such-category")
 
     def test_creation_is_audited_with_the_client(self):
-        made = albums.create_album(self.editor, title_en="Audited")
+        made = albums.create_album(self.editor, request_key=new_key(), title_en="Audited")
         entry = PageLogEntry.objects.get(page_id=made["album_id"], action="opal.album.create")
         self.assertEqual(entry.user_id, self.editor.pk)
         self.assertEqual(entry.data["channel"], "mcp")
@@ -71,12 +71,12 @@ class CreatingTests(AlbumsTestCase):
     @override_settings(OPAL_MCP_ALBUMS_ENABLED=False)
     def test_switched_off_refuses(self):
         with self.assertRaises(AlbumDisabled):
-            albums.create_album(self.editor, title_en="Off")
+            albums.create_album(self.editor, request_key=new_key(), title_en="Off")
 
 
 class UpdatingTests(AlbumsTestCase):
     def setUp(self):
-        self.made = albums.create_album(self.editor, title_en="Plant room", title_ar="غرفة المعدات")
+        self.made = albums.create_album(self.editor, request_key=new_key(), title_en="Plant room", title_ar="غرفة المعدات")
 
     def test_omitted_fields_are_kept(self):
         result = albums.update_album(self.editor, self.made["album_id"],
@@ -146,7 +146,7 @@ class UpdatingTests(AlbumsTestCase):
 
 class MembershipTests(AlbumsTestCase):
     def setUp(self):
-        self.made = albums.create_album(self.editor, title_en="Members")
+        self.made = albums.create_album(self.editor, request_key=new_key(), title_en="Members")
         self.a, self.b, self.c = approved(), approved(), unapproved()
 
     def add(self, ids, **kwargs):
@@ -339,7 +339,7 @@ class WorkingCopyIsWhatIsReadTests(AlbumsTestCase):
     """Wagtail's save_revision leaves the page row as it was: reads must show the draft."""
 
     def test_a_renamed_draft_reads_with_its_new_title(self):
-        made = albums.create_album(self.editor, title_en="Before")
+        made = albums.create_album(self.editor, request_key=new_key(), title_en="Before")
         album = GalleryAlbumPage.objects.get(pk=made["album_id"])
         result = albums.update_album(self.editor, album.pk, album_version=made["version"],
                                      title_en="After", title_ar="بعد التعديل")

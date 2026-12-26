@@ -64,8 +64,9 @@ MCP client ──JSON-RPC──▶ sitemcp/server.py ──▶ sitemcp/album_too
 
 ## Tool reference
 
-Fifteen album tools, all hidden from `tools/list` unless `OPAL_MCP_ALBUMS_ENABLED` is on, and
-all refusing if called while it is off. Every id is stable (`album_id`, `photo_id`, `batch_id`);
+Seventeen tools: fifteen album tools and two feed-visibility tools, all hidden from
+`tools/list` unless `OPAL_MCP_ALBUMS_ENABLED` is on, and all refusing if called while it is off
+(the feed-visibility tools also need publication or unpublication through MCP to be on). Every id is stable (`album_id`, `photo_id`, `batch_id`);
 positions in a list are never ids.
 
 | Tool | Scope | Changes | What it does |
@@ -75,7 +76,7 @@ positions in a list are never ids.
 | `opal_gallery_get_album_preview` | `albums:read` | nothing | Up to six small re-encoded previews of the album's own photographs in one call, numbered by `image_index`. Needs `OPAL_MCP_IMAGE_PREVIEW_ENABLED`. |
 | `opal_gallery_search_media` | `albums:read` | nothing | The central library: text, category, state (`approved`, `not_approved`, `in_feed`, `album_only`, `unplaced`), in or not in an album. Where each photograph is used and whether it is publicly visible. |
 | `opal_gallery_list_batches` | `albums:read` | nothing | This account's upload batches, open ones by default, optionally for one album. |
-| `opal_gallery_create_album` | `albums:write` | a draft | Title in English **or** Arabic **or** both; no description; unique slug; `request_key` makes a retry return the same album. |
+| `opal_gallery_create_album` | `albums:write` | a draft | Title in English **or** Arabic **or** both; no description; unique slug. **`request_key` is required** (see [Creating an album safely](#creating-an-album-safely)). |
 | `opal_gallery_update_album` | `albums:write` | the draft | Titles, category, featured, home page, orders. Omitted fields are kept; the slug never changes. |
 | `opal_gallery_add_album_photos` | `albums:write` | the draft | Library photographs by `photo_id`, or a batch's described uploads by `batch_id`, at the end or a 1-based `position`. Order kept; duplicates reported, never added twice. |
 | `opal_gallery_remove_album_photos` | `albums:write` | the draft | Out of **this album's draft only**. |
@@ -85,6 +86,8 @@ positions in a list are never ids.
 | `opal_gallery_publish_album` | `albums:publish` | **the website** | Executes exactly what was prepared, or nothing. |
 | `opal_gallery_prepare_album_unpublication` | `albums:unpublish` | nothing | The full effect of taking the album off the site. |
 | `opal_gallery_unpublish_album` | `albums:unpublish` | **the website** | Executes exactly what was prepared, or nothing. Deletes nothing. |
+| `opal_gallery_prepare_feed_visibility` | `gallery:feed` | nothing | `photo_ids` (up to 100) and `show_in_feed` true/false: the measured effect of giving those photographs their own gallery card, or taking it away -- cards gained or lost, photographs that would be visible nowhere, the home page, and proof that no album moves. |
+| `opal_gallery_set_feed_visibility` | `gallery:feed` | **the website** | Executes exactly what was prepared, or nothing. Changes `show_in_feed` only. |
 
 Existing tools that changed, compatibly:
 
@@ -95,6 +98,25 @@ Existing tools that changed, compatibly:
   copy already there with `already_uploaded: true` instead of an error.
 * `opal_gallery_list_items` reports `in_media_library`, and a `placed` item has
   `published: false` -- its photograph exists but is not approved.
+* `opal_gallery_prepare_publication` / `opal_gallery_publish` and the browser review page
+  **refuse items of a batch started for an album**, with the reason in `publication_blockers`.
+  Standalone publication approves a photograph *and* gives it its own feed card; an upload meant
+  for an album reaches the site only through its album. The batch remembers this
+  (`PhotoBatch.album_destination`) even if the album is later deleted.
+
+### Creating an album safely
+
+`request_key` is required: a fresh unique string (a UUID is ideal) for every album the person
+means to create, and **the same key only to retry that same creation** after an answer was lost.
+It is stored durably (`AlbumCreationRequest`, unique per account and key):
+
+| Call | Result |
+|---|---|
+| New key | A new album, even if another album already has this title |
+| Same key, same titles and category | The album the first call made, `already_created: true`; nothing new |
+| Same key, different titles or category | Refused, `request_key conflict`, nothing created |
+| Same key, its album since deleted | Refused; nothing recreated silently -- use a new key |
+| Two identical calls at the same moment | One album; both answers name it (the gallery row lock serialises them; the unique constraint backs it) |
 
 ### Versions and conflicts
 
@@ -140,8 +162,9 @@ Wagtail decides. The scopes only open the door to asking.
 | `albums:read` + `albums:write` | Together, only by ticking **Albums** on the consent page |
 | `albums:publish` | Only by ticking **Publishing albums**, which needs the Albums box too |
 | `albums:unpublish` | Only by ticking **Unpublishing albums**, which needs the Albums box too |
+| `gallery:feed` | Only by ticking **Gallery feed**, offered to accounts with *approve field photos* when the feed tools are on; implied by no other box |
 
-All four are consent-only: the authorization endpoint strips them from whatever a client asks for
+All five are consent-only: the authorization endpoint strips them from whatever a client asks for
 and adds them back only for ticked boxes. Each box is shown only when it could work -- the flags
 are on and the account has the right -- so nobody is offered a capability that would be refused.
 
@@ -175,6 +198,11 @@ request time: no migration and no data change is involved in turning any of them
 | 1 | any | any | 1 | any | Album unpublishing works for publishers who ticked the box. |
 | 1 | any | any | any | 0 | `get_album_preview` refuses, naming the setting; nothing else changes. |
 | 1 | any | any | any | 1 | Previews work. |
+
+Feed visibility (`gallery:feed`) follows the same flags per direction: showing a card needs
+`OPAL_MCP_ALBUMS_ENABLED` and `OPAL_MCP_PUBLICATION_ENABLED`; hiding one needs
+`OPAL_MCP_ALBUMS_ENABLED` and `OPAL_MCP_UNPUBLICATION_ENABLED`. With neither direction on, both
+tools are unlisted and the consent box is not offered. Each flag is checked again at execution.
 
 `OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED` is independent: with it on, attachments can go into an album
 batch exactly as into any batch, with `position` and retry-safe duplicates; with it off, uploading
@@ -212,14 +240,19 @@ order across retries.
 | Operation | Tool | What changes | What does **not** change |
 |---|---|---|---|
 | Remove a photograph from one album | `opal_gallery_remove_album_photos` | That album's draft (and its live page once republished) | The photograph, its approval, its own card, every other album |
-| Hide a photograph's own gallery card | the Field gallery admin (*Show in the gallery feed*) | Its standalone card | Its approval; every album it is in |
+| Show or hide a photograph's own gallery card | `opal_gallery_prepare_feed_visibility` / `opal_gallery_set_feed_visibility`, or the Field gallery admin (*Show in the gallery feed*) | Its standalone card (`show_in_feed`) | Its approval; every album it is in; its home page settings |
 | Unpublish a photograph everywhere | `opal_gallery_prepare_unpublication` / `opal_gallery_unpublish` | Its approval: it leaves its card **and every album** | The albums themselves stay published |
 | Unpublish an album | `opal_gallery_prepare_album_unpublication` / `opal_gallery_unpublish_album` | The album page leaves the site | Every photograph's approval, its card, every other album |
 
 Each tool's result says its own scope in words. The album unpublication summary lists which
 photographs stop being visible anywhere and which stay visible elsewhere, before anything happens.
-Hiding a single photograph's card stays in the admin, where `core.photo_guard` already decides who
-may change a published photograph; there is no MCP tool for it in this phase.
+Showing or hiding a photograph's own card over MCP is two-step, like publication: the summary is
+measured (the change is applied in a transaction that is rolled back), lists every photograph
+that would be visible nowhere afterwards and every home page card gained or lost, and binds the
+request to each photograph's fingerprint, that impact, the connection and a confirmation
+reference. It needs `gallery:feed` and *approve field photos* -- the permission the admin form
+already demands for this field -- checked again at execution. Showing needs the photograph
+approved and not archived; it never approves anything.
 
 ## Publishing and unpublishing an album
 
@@ -314,16 +347,18 @@ revision before and after, and what changed. Registered actions:
 
 | Action | When |
 |---|---|
-| `opal.album.create` | Created (also `wagtail.create`); `data.request_key` makes creation retry-safe |
+| `opal.album.create` | Created (also `wagtail.create`), with `data.request_key`; the key itself is held in `AlbumCreationRequest` |
 | `opal.album.update`, `.add_photos`, `.remove_photos`, `.reorder`, `.set_cover` | Each draft change |
 | `opal.album.publish` | Published; with the request id, the approvals and the impact hash (Wagtail also writes `wagtail.publish`) |
 | `opal.album.unpublish` | Unpublished; with the photographs that left the site (Wagtail also writes `wagtail.unpublish`) |
 | `opal.photo.placed` | An upload became an unapproved library photograph |
 | `opal.photo.approve_with_album` | A photograph approved as part of publishing an album |
+| `opal.photo.feed_show`, `opal.photo.feed_hide` | A photograph's own card shown or hidden; with the request id and the value before and after |
 
 A photograph approved with an album that came from an upload batch also gets a
 `PublicationRecord` (channel `mcp`, not independently verified), as photograph publication does.
-`AlbumPublicationRequest` keeps each prepared request, its summary and its result.
+`AlbumPublicationRequest` and `FeedVisibilityRequest` keep each prepared request, its summary
+and its result; `AlbumCreationRequest` keeps each creation key and the album it made.
 
 **Recovery:**
 
@@ -360,6 +395,45 @@ one linear call: `Revision.publish` rewrites the album's rows -- the same cost a
 button in the admin, paid once per publication. An edit of an album that already has unpublished
 changes also rebuilds the draft through Wagtail, about two queries per photograph.
 
+### Large libraries
+
+Measured on a synthetic library of 4,009 photographs and 200 albums of 60 photographs (12,000
+album rows, 100 albums with a pending draft), one call each, warm, rows counted from the
+database cursor and memory from `tracemalloc` (peak during the call):
+
+| Call | Before: queries / rows / peak memory / time | After |
+|---|---|---|
+| `search_media`, page of 50 | 12 / 453 / 3.0 MB / 222 ms | 10 / 53 / 0.18 MB / 117 ms |
+| `search_media`, `unplaced`, page of 50 | 15 / **12,653** / 3.8 MB / 587 ms | 10 / 53 / 0.18 MB / 144 ms |
+| `search_media`, text search | 13 / 727 / 3.1 MB / 279 ms | 12 / 425 / 0.32 MB / 191 ms |
+| `get_album`, limit 100 | 23 / 1,165 / 3.2 MB / 291 ms | 22 / 622 / 0.62 MB / 206 ms |
+| `list_albums`, page of 50 | **299** / 5,909 / 5.3 MB / 2,752 ms | 11 / 1,073 / 2.6 MB / 486 ms |
+| `membership_index`, 50 photographs | 3 / 249 / 2.9 MB / 109 ms | 2 / 115 / 0.04 MB / 14 ms |
+
+What changed:
+
+* "Which albums is this photograph in?" is answered in SQL: PostgreSQL unpacks the working copy
+  of each album with something pending (`jsonb_array_elements` over the latest revision) and
+  returns only the `(album, photograph)` pairs for the photographs asked about. Nothing loads
+  every pending revision any more.
+* `unplaced` is two anti-joins in SQL instead of a Python set of every placed photograph.
+* Permissions are asked as a lazy subquery (`editable_albums`) or only about the albums on the
+  page (`editable_among`), never by building a set of every editable album id.
+* `list_albums` uses Wagtail's own listing optimisations (`prefetch_workflow_states`,
+  `annotate_approved_schedule`) and one query for which albums are public, instead of five
+  queries per album.
+
+Remaining limits, stated rather than engineered away:
+
+* The membership query reads the latest revision of every album with something pending and
+  unpacks its items: linear in *pending* albums and their size, done by PostgreSQL, with no index
+  on the JSON. Published albums with nothing pending cost an indexed row lookup. If a site ever
+  keeps thousands of albums permanently in draft, a GIN index or a membership table is the next
+  step.
+* `list_albums` loads the members of the albums on its page (at most 50 albums) to count them;
+  memory follows page size times album size, not the size of the site.
+* `publish_album` stays linear in album size (Wagtail rewrites the album's rows).
+
 ## Migration impact, rollback and data-loss risks
 
 **Migration `sitemcp 0009_album_management`** is additive:
@@ -370,6 +444,10 @@ changes also rebuilds the draft through Wagtail, about two queries per photograp
   PostgreSQL 11 and later a column with a constant default is added without rewriting the table.
 * `PhotoBatchItem.status` gains the choice `placed` -- choices only, no database change.
 * `sitemcp_albumpublicationrequest` -- a new, empty table.
+* `sitemcp_photobatch.album_destination` -- a new boolean, `false` for every existing row (a
+  constant default: no rewrite). Set once when a batch is started for an album, never cleared.
+* `sitemcp_albumcreationrequest` -- a new, empty table, unique on (user, request_key).
+* `sitemcp_feedvisibilityrequest` -- a new, empty table.
 
 No data migration, no change to any `core` table, nothing to backfill.
 
@@ -380,8 +458,8 @@ No data migration, no change to any `core` table, nothing to backfill.
    management is unchanged.
 2. Revert the code (redeploy the previous image). The migration can stay: the old code ignores the
    new columns and table. To remove them too: `python manage.py migrate sitemcp 0008` -- this
-   drops the request table (prepared requests only; audit lives in Wagtail's log) and the two
-   batch columns.
+   drops the three request tables (prepared requests and creation keys only; audit lives in
+   Wagtail's log) and the three batch columns.
    A batch item in status `placed` would then show an unknown status in the old review page; its
    photograph is unaffected.
 
@@ -421,6 +499,14 @@ With a **test account in the Gallery publishers group** (and the publication fla
 10. Prepare unpublication; read which photographs leave the site; unpublish; the URL now 404s;
     the photographs are still approved in the Field gallery admin.
 11. The album's *History* in Wagtail lists every step with `channel: mcp` and the client.
+12. Ask to create the same album twice in one conversation after a pretend lost answer (same
+    `request_key`): one album. Ask for a second album with the same title: a second album.
+13. On the review page of a batch started for an album, there is no *Publish* button and the page
+    says why; the items can still be placed in the album.
+14. Reconnect with the **Gallery feed** box ticked; prepare to show one approved test photograph
+    in the feed; read the summary; confirm; it appears in the gallery; prepare to hide it; the
+    summary says whether it stays visible in an album; confirm; it leaves the feed and stays
+    approved and in its album.
 
 Use test photographs only, and remove the test album in the admin afterwards.
 
@@ -429,7 +515,8 @@ Use test photographs only, and remove the test album in the admin afterwards.
 * **Real client acceptance is not verified.** Every journey here is simulated by posting JSON-RPC
   to `/mcp`; nothing has been run in Claude or ChatGPT. See
   [mcp-albums-acceptance.md](mcp-albums-acceptance.md).
-* Hiding a photograph's own gallery card stays in the admin (no MCP tool).
+* The membership lookup scans the working copies of albums with pending changes in PostgreSQL
+  (see [Large libraries](#large-libraries)); no JSON index.
 * Editing a library photograph's text is not an MCP tool: an upload is described before it is
   placed; a photograph added in the admin is described there.
 * Deleting an album is not offered over MCP (CLAUDE.md: never delete without Omar's approval).
@@ -456,7 +543,7 @@ What a person might say, and what the assistant should do. Formal Modern Standar
 
 | الطلب | ما يفعله المساعد |
 |---|---|
-| «أنشئ ألبومًا جديدًا بعنوان "مشروع برج الواحة".» | `create_album` بعنوان عربي فقط، مسودة |
+| «أنشئ ألبومًا جديدًا بعنوان "مشروع برج الواحة".» | `create_album` بعنوان عربي فقط ومفتاح `request_key` جديد، مسودة |
 | «أعطني رابط رفع صور لهذا الألبوم.» | `create_batch` مع `album_id`، ويذكّر بتأكيد الخصوصية في المتصفح |
 | «صِف الصور التي رفعتُها بالعربية والإنجليزية.» | `list_items` ثم `bulk_update_metadata` |
 | «أضف الصور الموصوفة إلى الألبوم.» | `add_album_photos` مع `batch_id` |
@@ -474,3 +561,5 @@ What a person might say, and what the assistant should do. Formal Modern Standar
 | «أزل الألبوم من الموقع دون حذف شيء.» | `prepare_album_unpublication` ثم `unpublish_album` بعد الموافقة |
 | «أزل هذه الصورة من الموقع كله.» | عملية مختلفة: `prepare_unpublication` للصورة، مع بيان أثرها على كل الألبومات |
 | «ما الذي تغيّر في الألبوم منذ نشره؟» | `get_album` ← `changes_since_published` |
+| «اعرض هذه الصورة في معرض الصور أيضًا.» | `prepare_feed_visibility` مع `show_in_feed: true`، ثم يقرأ الملخّص ويسأل صراحة، ثم `set_feed_visibility` |
+| «أخفِ هذه الصورة من معرض الصور وأبقِها في الألبوم.» | `prepare_feed_visibility` مع `show_in_feed: false`؛ ويذكر إن كانت ستبقى ظاهرة في ألبوم منشور |
