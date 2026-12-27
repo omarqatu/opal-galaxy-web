@@ -55,6 +55,7 @@ SCOPES = {
     "content:write": "Prepare content change proposals and record technical sources",
     "content:publish": "Publish content changes you confirm in the conversation",
     "content:restore": "Restore content from a previous publication that you confirm",
+    "content:expand": "Propose and publish new brand-category catalogue relationships you confirm",
     "offline_access": "Stay signed in",
 }
 
@@ -68,7 +69,7 @@ DEFAULT_SCOPES = "gallery:read gallery:write"
 #: Every scope a client may request, default or not.
 REQUESTABLE_SCOPES = ("gallery:read gallery:write gallery:publish gallery:unpublish "
                       "albums:read albums:write albums:publish albums:unpublish gallery:feed "
-                      "content:read content:write content:publish content:restore")
+                      "content:read content:write content:publish content:restore content:expand")
 
 #: Named once, because several places have to withhold exactly this one.
 PUBLISH_SCOPE = "gallery:publish"
@@ -110,8 +111,13 @@ CONTENT_READ_SCOPE = "content:read"
 CONTENT_WRITE_SCOPE = "content:write"
 CONTENT_PUBLISH_SCOPE = "content:publish"
 CONTENT_RESTORE_SCOPE = "content:restore"
+#: Catalogue expansion: adding NEW brand x category relationships. Its own scope and its own
+#: box: agreeing that an assistant may edit existing catalogue entries is not agreeing that it may
+#: add commercial relationships, so no token issued before this existed holds it, and none is
+#: ever widened to it. Useful only together with content:write (propose) or content:publish.
+CONTENT_EXPAND_SCOPE = "content:expand"
 CONTENT_SCOPES = (CONTENT_READ_SCOPE, CONTENT_WRITE_SCOPE, CONTENT_PUBLISH_SCOPE,
-                  CONTENT_RESTORE_SCOPE)
+                  CONTENT_RESTORE_SCOPE, CONTENT_EXPAND_SCOPE)
 
 #: The scopes the consent page withholds unless the person ticks their box.
 CONSENT_ONLY_SCOPES = ((PUBLISH_SCOPE, UNPUBLISH_SCOPE) + ALBUM_SCOPES + (FEED_SCOPE,)

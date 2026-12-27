@@ -35,10 +35,11 @@ from django.conf import settings
 from django.db import transaction
 from django.utils import timezone
 
-from . import engine, formatting, registry
+from . import engine, expansion, formatting, registry
 from .models import (ContentBatch, ContentChange, ContentOperation, ContentOperationItem,
                      TechnicalSource)
 from .permissions import (ContentConflict, ContentDisabled, ContentError, ContentNotFound,
+                          ContentPermissionRefused, expansion_refusal, may_publish_expansion,
                           may_restore, may_see_others, require_publish, require_restore,
                           require_view, visible_to)
 from .proposals import get_batch
@@ -101,7 +102,11 @@ def evidence_problem(change: ContentChange, sources) -> str | None:
     Evidence is required only for **new or materially changed technical claims** on a catalogue
     entry. A layout-only edit (separators, spacing, line breaks), clearing a value, or hiding
     specifications (pending=true) needs none, and untouched legacy content is never examined.
+    A proposed NEW catalogue entry needs evidence for each of its technical claims
+    (:func:`sitecontent.expansion.creation_evidence`).
     """
+    if expansion.is_creation(change):
+        return expansion.creation_evidence(change, list(sources))[0]
     if change.resource_type != "supply" or change.field not in registry.TECHNICAL_FIELDS:
         return None
     before, after = change.baseline_value, change.proposed_value
@@ -146,6 +151,8 @@ def evidence_basis(change, sources) -> str | None:
     resting on partial evidence, because the server cannot tell which claims of the text the
     source covers, and the publisher must check them before confirming.
     """
+    if expansion.is_creation(change):
+        return expansion.creation_evidence(change, list(sources))[1]
     relevant = relevant_sources(change, sources)
     if any(s.status == TechnicalSource.VERIFIED for s in relevant):
         return TechnicalSource.VERIFIED
@@ -172,10 +179,21 @@ def _impact(user, oauth_client, operation, patches, state, evidence) -> str:
     return hashlib.sha256(json.dumps(facts, sort_keys=True, default=str).encode()).hexdigest()
 
 
-def _evidence_facts(change_ids):
+def _evidence_facts(change_ids, patches=()):
+    """What the confirmation is bound to about evidence: each change's linked sources and their
+    statuses, and, for each cell a creation will add, every source recorded for that cell
+    (publication points all of them at the new row, so one recorded after preparation -- of
+    any status -- invalidates the confirmation instead of being attached unseen)."""
     changes = ContentChange.objects.filter(uuid__in=change_ids).prefetch_related("sources")
-    return {str(c.uuid): sorted((s.reference, s.status) for s in c.sources.all())
-            for c in changes}
+    facts = {str(c.uuid): sorted((s.reference, s.status) for s in c.sources.all())
+             for c in changes}
+    for patch in patches:
+        if expansion.is_creation(patch):
+            cat, brand = expansion.target_of(patch)
+            facts[f"cell:{cat}:{brand}"] = sorted(TechnicalSource.objects.filter(
+                supply__isnull=True, category_id=cat, brand_id=brand).values_list(
+                "reference", "status"))
+    return facts
 
 
 def _resolved(resource_type, object_pk):
@@ -212,12 +230,17 @@ class _resolution_cache:
 
     def __enter__(self):
         self.token = _RESOLVED.set({})
+        self.targets = expansion.TARGETS.set({})
 
     def __exit__(self, *exc):
         _RESOLVED.reset(self.token)
+        expansion.TARGETS.reset(self.targets)
 
 
 def _location_for(patch):
+    if expansion.is_creation(patch):
+        cat, brand = expansion.target_objects(patch)
+        return expansion.public_locations_for(cat, brand) if cat and brand else []
     if patch["resource_type"] == "faq":
         featured = patch["new"].get("featured") if patch["kind"] == "create" else None
         if patch["field"] == "featured":
@@ -235,6 +258,15 @@ def _location_for(patch):
 
 
 def _rendering(patch):
+    if expansion.is_creation(patch):
+        values = patch["new"] or {}
+        groups = formatting.analyse_models_text(values.get("models_text") or "")
+        rows = formatting.analyse_specs(values.get("specs") or "",
+                                        pending=bool(values.get("pending")))
+        return {"rendered_groups": groups["rendered_groups"],
+                "rendered_rows": rows["rendered_rows"],
+                "issues": [i for i in groups["issues"] + rows["issues"]
+                           if i["severity"] != "info"]}
     if patch["resource_type"] != "supply" or patch["field"] not in ("models_text", "specs"):
         return None
     if patch["field"] == "models_text":
@@ -256,9 +288,66 @@ def _boundary_notes(state):
     return notes
 
 
+def _catalogue_summary(included, excluded):
+    """Sections A-E of a publication summary for the catalogue, with calculated counts."""
+    creations = [i for i in included if i.get("creation")]
+    updates = [i for i in included if i["resource_type"] == "supply" and i["kind"] == "set"]
+    updated_entries = sorted({i["resource_id"] for i in updates})
+    categories = sorted({c["creation"]["category"] for c in creations
+                         if c["creation"].get("category")})
+    partial = [i for i in included if any("only partially verified" in w
+                                          for w in i.get("warnings", []))
+               or (i.get("creation") or {}).get("evidence_status") == "partially_verified"]
+    unverified = [e for e in excluded if e.get("code") == "evidence_required"]
+    pending = ([{"resource_id": c["resource_id"], "label": c["label"], "kind": "create",
+                 "pending": True} for c in creations if c["creation"].get("pending")]
+               + [{"resource_id": u["resource_id"], "label": u["label"], "kind": "set",
+                   "pending": u["after"]} for u in updates if u["field"] == "pending"])
+
+    def plural(n, one, many):
+        return f"{n} {one if n == 1 else many}"
+
+    sentence = (f"{plural(len(updated_entries), 'existing catalogue entry', 'existing catalogue entries')} "
+                f"will be updated. "
+                f"{plural(len(creations), 'new brand-category relationship', 'new brand-category relationships')} "
+                f"will be created. "
+                + (f"{plural(len(categories), 'catalogue category', 'catalogue categories')} "
+                   f"will contain {'a new brand' if len(creations) == 1 else 'new brands'}. "
+                   if creations else "")
+                + "No existing catalogue entry will be deleted.")
+    return {
+        "human_readable": sentence,
+        "A_existing_catalogue_updates": {"entries": updated_entries, "field_changes": len(updates)},
+        "B_new_commercial_relationships": {
+            "count": len(creations), "categories_receiving_new_brands": categories,
+            "relationships": [{"change_id": c["change_id"], "label": c["label"],
+                               **c["creation"]} for c in creations],
+            "confirmation_meaning": (
+                "Confirming this publication approves these new commercial catalogue "
+                "relationships together with their technical content (Policy 2: one explicit "
+                "confirmation). It is the person confirming who decides that Opal Galaxy offers "
+                "these brands in these categories; the server has not verified commercial "
+                "availability or any document.") if creations else None},
+        "C_excluded": [{"change_id": e.get("change_id"), "resource_id": e["resource_id"],
+                        "code": e["code"], "reason": e["reason"],
+                        "new_commercial_relationship": bool(e.get("new_commercial_relationship"))}
+                       for e in excluded],
+        "D_unverified_or_conflicting": {
+            "excluded_for_evidence": [{"resource_id": e["resource_id"], "field": e["field"],
+                                       "reason": e["reason"]} for e in unverified],
+            "included_on_partial_evidence": [{"resource_id": i["resource_id"],
+                                              "field": i["field"]} for i in partial]},
+        "E_pending_specification_states": pending,
+        "deletions": 0,
+        "restrictions": [e["reason"] for e in excluded
+                         if e.get("code") == "expansion_not_authorised"][:1],
+    }
+
+
 def _summarise(operation, included, excluded, state, policy):
     boundaries = sorted({p["boundary"] for p in included})
-    return {
+    creations = sum(1 for i in included if i.get("creation"))
+    out = {
         "operation_id": str(operation.uuid), "reference": operation.reference,
         "operation": operation.operation, "policy": policy,
         "confirmation_reference": confirmation_reference(operation),
@@ -268,11 +357,20 @@ def _summarise(operation, included, excluded, state, policy):
         "boundaries": boundaries, "draft_preservation": _boundary_notes(state),
         "baseline": {k: {kk: vv for kk, vv in v.items() if kk != "values"}
                      for k, v in state.items()},
-        "expected_impact": (f"{len(included)} field change(s) on {len(boundaries)} item(s) become "
+        "expected_impact": (f"{len(included) - creations} field change(s) and {creations} new "
+                            f"catalogue relationship(s) on {len(boundaries)} item(s) become "
+                            "visible on the website immediately after execution. Excluded changes "
+                            "stay as proposals. Nothing is deleted."
+                            if creations else
+                            f"{len(included)} field change(s) on {len(boundaries)} item(s) become "
                             "visible on the website immediately after execution. Excluded changes "
                             "stay as proposals."),
         "approval_mechanism": APPROVAL_MECHANISM,
     }
+    if any(i["resource_type"] == "supply" for i in included) or any(
+            e.get("resource_type") == "supply" for e in excluded):
+        out["catalogue"] = _catalogue_summary(included, excluded)
+    return out
 
 
 def _describe_patch(patch, sources=()):
@@ -284,6 +382,8 @@ def _describe_patch(patch, sources=()):
            "source_references": list(sources),
            "rendering": _rendering(patch),
            "warnings": _patch_warnings(patch)}
+    if expansion.is_creation(patch):
+        out["creation"] = expansion.creation_details(patch, list(_patch_sources(patch)))
     if patch["field"] == "sort_order" and patch["kind"] == "set":
         # Stored 0-based; people count from 1.
         out["position_before"] = (patch["expected"] + 1) if patch["expected"] is not None else None
@@ -291,9 +391,29 @@ def _describe_patch(patch, sources=()):
     return out
 
 
+def _patch_sources(patch):
+    if not patch.get("change_id"):
+        return []
+    cache = expansion.TARGETS.get()
+    if cache is not None and ("sources", patch["change_id"]) in cache:
+        return cache[("sources", patch["change_id"])]
+    return list(TechnicalSource.objects.filter(changes__uuid=patch["change_id"]).order_by("pk"))
+
+
+def _warm_sources(change_ids):
+    """The linked sources of every change of a summary, in two queries instead of one each."""
+    cache = expansion.TARGETS.get()
+    if cache is None or not change_ids:
+        return
+    for change in ContentChange.objects.filter(uuid__in=change_ids).prefetch_related("sources"):
+        cache[("sources", str(change.uuid))] = sorted(change.sources.all(), key=lambda s: s.pk)
+
+
 def _label(patch):
     """A human name for the item, so the person approving does not read bare ids."""
     from .resources import label_for
+    if expansion.is_creation(patch):
+        return expansion.creation_label(patch)
     if patch["kind"] == "create":
         return f"New FAQ: {patch['new'].get('question_en', '')}"
     try:
@@ -311,6 +431,17 @@ def _patch_warnings(patch):
         warnings.append("The evidence for this technical change is only partially verified. The "
                         "server cannot tell which claims of the text the source covers: check "
                         "every figure and model against the source before confirming.")
+    if expansion.is_creation(patch):
+        warnings.append("NEW COMMERCIAL CATALOGUE RELATIONSHIP: publishing this adds the brand to "
+                        "the category on the website. " + expansion.COMMERCIAL_NOTE)
+        if (patch["new"] or {}).get("pending"):
+            warnings.append("Specifications pending: the page will show 'confirmed on the quote' "
+                            "instead of specifications for this entry.")
+        category, _ = expansion.target_objects(patch)
+        if category is not None and category.capacity_range:
+            warnings.append(f"The {category.name_en} category's capacity range "
+                            f"({category.capacity_range!r}) is NOT changed by adding a brand; "
+                            "check that it still describes the category.")
     if patch["resource_type"] == "category" and patch["field"] == "capacity_range":
         warnings.append("capacity_range is a technical claim shown on category cards. It is not "
                         "linked to sources automatically; check it against the brand rows' "
@@ -343,7 +474,8 @@ def prepare_publication(user, **kwargs) -> dict:
 
 def _prepare_publication(user, *, batch_id, include_change_ids=None, exclude_change_ids=None,
                         exclude_categories=None, exclude_brands=None,
-                        exclude_resource_types=None, oauth_client=None, channel="mcp") -> dict:
+                        exclude_resource_types=None, oauth_client=None, channel="mcp",
+                        expansion_scope=None) -> dict:
     require_publish(user)
     policy = active_policy()
     batch = get_batch(user, batch_id)
@@ -359,12 +491,17 @@ def _prepare_publication(user, *, batch_id, include_change_ids=None, exclude_cha
             raise ContentError(f"Not proposed changes of batch {batch.reference}: "
                                f"{', '.join(sorted(unknown))}.")
         changes = [c for c in changes if str(c.uuid) in wanted]
-    _warm_supplies([c.object_pk for c in changes if c.resource_type == "supply"])
+    _warm_supplies([c.object_pk for c in changes if c.resource_type == "supply"
+                    and c.object_pk])
+    expansion.warm_targets([c for c in changes if expansion.is_creation(c)])
     excluded = []
 
     def exclude(change, reason, code):
         excluded.append({"change_id": str(change.uuid), "resource_id": change.resource_id,
-                         "field": change.field, "code": code, "reason": reason})
+                         "resource_type": change.resource_type, "kind": change.kind,
+                         "field": change.field, "code": code, "reason": reason,
+                         **({"new_commercial_relationship": True}
+                            if expansion.is_creation(change) else {})})
 
     # An empty exclusion list excludes nothing. A name that matches nothing is refused: a typo in
     # an exclusion would otherwise publish exactly what the publisher meant to hold back.
@@ -390,6 +527,12 @@ def _prepare_publication(user, *, batch_id, include_change_ids=None, exclude_cha
             exclude(change, f"Category {cat} excluded by request.", "excluded_by_request")
         elif brand and brand in drop_brands:
             exclude(change, f"Brand {brand} excluded by request.", "excluded_by_request")
+        elif expansion.is_creation(change) and not may_publish_expansion(user, expansion_scope):
+            # Never silently: the summary lists it, with the reason, before anyone confirms.
+            exclude(change, (expansion_refusal(user, expansion_scope) or
+                             "This account cannot publish new catalogue relationships.")
+                    + " Ordinary updates in this selection can still be published.",
+                    "expansion_not_authorised")
         else:
             problem = evidence_problem(change, change.sources.all())
             if problem:
@@ -445,6 +588,9 @@ def _keep_faq_order_whole(patches, excluded, expected):
 
 
 def _catalogue_slugs(change):
+    if expansion.is_creation(change):
+        cat, brand = expansion.target_objects(change)
+        return (cat.slug if cat else None), (brand.slug if brand else None)
     if change.resource_type not in ("supply", "category", "know_item"):
         return None, None
     try:
@@ -499,7 +645,10 @@ def _drop_once(user, patches, excluded):
             kept.append(patch)
         else:
             excluded.append({"change_id": patch.get("change_id"), "resource_id": patch["resource_id"],
-                             "label": _label(patch),
+                             "label": _label(patch), "resource_type": patch["resource_type"],
+                             "kind": patch["kind"],
+                             **({"new_commercial_relationship": True}
+                                if expansion.is_creation(patch) else {}),
                              "field": patch["field"], "code": problem.code,
                              "reason": problem.message,
                              **({"restores_item": patch["restores_item"]}
@@ -550,7 +699,7 @@ def _create_operation(user, kind, policy, patches, excluded, *, oauth_client, ch
     state, problems = engine.check_patches(user, patches)
     if problems:  # pragma: no cover - _drop_problems removed them a moment ago
         raise ContentConflict(problems[0].message)
-    evidence = _evidence_facts([p["change_id"] for p in patches if p.get("change_id")])
+    evidence = _evidence_facts([p["change_id"] for p in patches if p.get("change_id")], patches)
     client_id, client_name = _client(oauth_client)
     with transaction.atomic():
         # One actionable confirmation per workflow: a new preparation of the same batch (or of
@@ -583,6 +732,7 @@ def _create_operation(user, kind, policy, patches, excluded, *, oauth_client, ch
                            "the same selection workflow replaced this one, so its confirmation "
                            "is no longer valid.")
             old.save(update_fields=["state", "failure"])
+        _warm_sources([p["change_id"] for p in patches if expansion.is_creation(p)])
         included = [_describe_patch(p, [r for r, _ in evidence.get(p.get("change_id"), [])])
                     for p in patches]
         summary = _summarise(operation, included, excluded, state, policy)
@@ -610,7 +760,8 @@ def _load_operation(user, operation_id, kind, oauth_client):
     return operation
 
 
-def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_client=None) -> dict:
+def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_client=None,
+            expansion_scope=None) -> dict:
     """Execute a prepared publication or restoration, all-or-nothing, idempotently."""
     (require_publish if kind == ContentOperation.PUBLISH else require_restore)(user)
     active_policy()
@@ -629,6 +780,19 @@ def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_cli
         operation = ContentOperation.objects.select_for_update().get(pk=operation.pk)
         if operation.state == ContentOperation.EXECUTED and operation.result:
             return {**operation.result, "idempotent_replay": True}
+        if operation.state == ContentOperation.PREPARED and \
+                any(expansion.is_creation(p) for p in operation.patches) and \
+                not may_publish_expansion(user, expansion_scope):
+            # Re-checked at execution: the flag, the account's expand_catalogue permission and the
+            # connection's content:expand scope. A creation never becomes executable by riding
+            # along in an otherwise ordinary publication. Nothing is changed and the operation
+            # stays prepared (the authority may be restored and the same summary confirmed).
+            refusal_text = expansion_refusal(user, expansion_scope) or (
+                "This account cannot publish new catalogue relationships.")
+            raise (ContentDisabled if "switched off" in refusal_text
+                   else ContentPermissionRefused)(
+                f"Nothing was changed. This publication creates new catalogue relationships, "
+                f"and: {refusal_text}")
         if operation.state != ContentOperation.PREPARED:
             refusal = (f"Nothing was changed. Operation {operation.reference} is "
                        f"{operation.state}" + (f": {operation.failure}" if operation.failure
@@ -648,9 +812,18 @@ def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_cli
                        "and confirm the new summary.")
         else:
             patches = operation.patches
+            # Lock order: workflow parent, operation, boundaries by key, then evidence rows by
+            # pk -- the order of every other writer (the admin form locks the category before
+            # Django nulls its rows' sources; record_source locks the category before the
+            # source it supersedes), so a source cannot be superseded or re-pointed between the
+            # evidence check below and this transaction's commit, and no cycle exists.
+            for key in engine.group_by_boundary(patches):
+                engine.load_boundary(key, lock=True)
+            _lock_evidence(patches)
             state, problems = engine.check_patches(user, patches, lock=True)
             problems += _forbidden_problems(patches)
-            evidence = _evidence_facts([p["change_id"] for p in patches if p.get("change_id")])
+            evidence = _evidence_facts([p["change_id"] for p in patches if p.get("change_id")],
+                                       patches)
             impact = _impact(user, oauth_client, operation.operation, patches, state, evidence)
             if problems or impact != operation.impact:
                 operation.state = ContentOperation.CANCELLED
@@ -664,7 +837,8 @@ def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_cli
                 try:
                     with transaction.atomic():
                         records = engine.apply(user, [dict(p) for p in patches])
-                        result = _record(user, operation, records)
+                        linked = expansion.link_sources_to_created(records)
+                        result = _record(user, operation, records, linked)
                 except Exception as problem:  # noqa: BLE001 - any failure leaves nothing applied
                     # The inner savepoint has rolled back every write of the patches; only the
                     # operation's own failed state is committed, so the failure is on record.
@@ -681,6 +855,24 @@ def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_cli
     raise ContentError(refusal)
 
 
+def _lock_evidence(patches):
+    """Lock every source the operation's evidence rests on, and every source that a creation
+    will point at its new row, in primary-key order. Called with the boundaries already locked:
+    a pending-cell source can then no longer be recorded for these cells (record_source takes
+    the category lock first), so the set locked here is the set publication links."""
+    from django.db.models import Q
+    ids = [p["change_id"] for p in patches if p.get("change_id")]
+    query = Q(changes__uuid__in=ids) if ids else Q(pk__in=[])
+    for patch in patches:
+        if expansion.is_creation(patch):
+            cat, brand = expansion.target_of(patch)
+            query |= Q(supply__isnull=True, category_id=cat, brand_id=brand)
+    pks = sorted(set(TechnicalSource.objects.filter(query).values_list("pk", flat=True)))
+    if pks:
+        list(TechnicalSource.objects.select_for_update().filter(pk__in=pks).order_by(
+            "pk").values_list("pk", flat=True))
+
+
 def _no_longer_proposed(patches) -> list[str]:
     """Selected changes that were withdrawn or superseded since preparation (restorations carry
     no change ids and are not affected)."""
@@ -691,7 +883,18 @@ def _no_longer_proposed(patches) -> list[str]:
         status=ContentChange.PROPOSED).values_list("uuid", flat=True))
 
 
-def _record(user, operation, records):
+def _created_resource_id(record):
+    if record["resource_type"] == "faq":
+        return f"faq:{record['object_pk']}"
+    from .resources import resolve_object
+    try:
+        return resolve_object(record["resource_type"], record["object_pk"]).resource_id
+    except ContentError:  # pragma: no cover - verified a moment ago inside this transaction
+        return record["resource_id"]
+
+
+def _record(user, operation, records, linked=None):
+    linked = linked or {}
     items = []
     by_change = {c.uuid.hex: c for c in ContentChange.objects.filter(
         uuid__in=[r["change_id"] for r in records if r.get("change_id")]).prefetch_related(
@@ -702,7 +905,7 @@ def _record(user, operation, records):
             operation=operation, change=change,
             restores_item_id=record.get("restores_item"), kind=record["kind"],
             resource_type=record["resource_type"], object_pk=record.get("object_pk"),
-            resource_id=(f"faq:{record['object_pk']}" if record["kind"] == "create"
+            resource_id=(_created_resource_id(record) if record["kind"] == "create"
                          and record.get("object_pk") else record["resource_id"]),
             boundary=record["boundary"], field=record["field"],
             before_value=record["expected"], after_value=record["new"],
@@ -710,7 +913,9 @@ def _record(user, operation, records):
             live_revision_after=record.get("live_revision_after"),
             draft_revision_before=record.get("draft_revision_before"),
             draft_revision_after=record.get("draft_revision_after"),
-            source_references=[s.reference for s in change.sources.all()] if change else []))
+            source_references=(linked.get(record.get("object_pk"))
+                               if expansion.is_creation(record) else
+                               [s.reference for s in change.sources.all()] if change else [])))
     ContentOperationItem.objects.bulk_create(items)
     if by_change:
         ContentChange.objects.filter(pk__in=[c.pk for c in by_change.values()]).update(
@@ -726,6 +931,12 @@ def _record(user, operation, records):
                      "draft_preserved_as_revision": i.draft_revision_after}
                     for i in items],
         "applied_count": len(items),
+        "created": [{"resource_id": i.resource_id, "supply_id": i.object_pk,
+                     "change_id": str(i.change.uuid) if i.change else None,
+                     "source_references": i.source_references,
+                     "new_commercial_relationship": True}
+                    for i in items if i.kind == ContentChange.CREATE
+                    and i.resource_type == "supply"],
         "restores": operation.restores.reference if operation.restores_id else None,
         "approval_mechanism": operation.approval_mechanism,
         "verification": "Application-level: values re-read from the database inside the same "
@@ -785,6 +996,18 @@ def _prepare_restoration(user, *, operation_id, resource_ids=None, fields=None,
                            "and one of the given fields; nothing was prepared.")
     excluded, patches = [], []
     for item in items:
+        if item.kind == ContentChange.CREATE and item.resource_type == "supply":
+            excluded.append({"resource_id": item.resource_id, "field": item.field,
+                             "kind": "create", "resource_type": "supply",
+                             "code": "not_restorable", "restores_item": item.pk,
+                             "new_commercial_relationship": True,
+                             "reason": "This catalogue relationship was created by that "
+                                       "publication. Restoring would delete it, and deleting "
+                                       "catalogue relationships through Content MCP is not "
+                                       "authorised. It stays published; later edits to it can "
+                                       "be restored normally, and an administrator can remove "
+                                       "it in the Wagtail admin if that is decided."})
+            continue
         if item.kind == ContentChange.CREATE:
             excluded.append({"resource_id": item.resource_id, "field": item.field,
                              "code": "not_restorable", "restores_item": item.pk,
@@ -811,7 +1034,14 @@ def _prepare_restoration(user, *, operation_id, resource_ids=None, fields=None,
         if entry.get("code") == "live_changed":
             entry["reason"] = ("This field changed after the selected operation; restoring would "
                                "overwrite the newer edit. " + entry["reason"])
+    creations_left = [e["resource_id"] for e in excluded if e.get("code") == "not_restorable"
+                      and e.get("resource_type") == "supply"]
     if not patches:
+        if creations_left and len(creations_left) == len(excluded):
+            raise ContentError(
+                "Nothing can be restored: every selected item is a catalogue relationship that "
+                f"publication created ({', '.join(creations_left)}). Removing created "
+                "relationships through Content MCP is not authorised; they stay published.")
         raise ContentError("Nothing can be restored from this selection: "
                            + " ".join(f"[{e['resource_id']} {e['field']}: {e['reason']}]"
                                       for e in excluded))
@@ -825,7 +1055,11 @@ def _prepare_restoration(user, *, operation_id, resource_ids=None, fields=None,
         "items_included": len(patches), "complete": complete,
         "note": ("Every item of the operation is restored." if complete else
                  f"Only {len(patches)} of the operation's {len(all_items)} items are restored; "
-                 "this is not a complete restoration. See 'excluded' for the reasons."),
+                 "this is not a complete restoration. See 'excluded' for the reasons."
+                 + (f" {len(creations_left)} catalogue relationship(s) created by that "
+                    "operation cannot be removed and stay published: "
+                    + ", ".join(creations_left) + "." if creations_left else "")),
+        "non_restorable_creations": creations_left,
     }
     summary["intervening_publications"] = _intervening(patches)
     ContentOperation.objects.filter(uuid=summary["operation_id"]).update(summary=summary)

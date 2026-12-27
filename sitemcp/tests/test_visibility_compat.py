@@ -48,7 +48,8 @@ class ScopesAreUnchangedTests(TestCase):
                       "offline_access"}
     ALBUM_SCOPES = {"albums:read", "albums:write", "albums:publish", "albums:unpublish"}
     FEED_SCOPE = "gallery:feed"
-    CONTENT_SCOPES = {"content:read", "content:write", "content:publish", "content:restore"}
+    CONTENT_SCOPES = {"content:read", "content:write", "content:publish", "content:restore",
+                      "content:expand"}  # content:expand: catalogue expansion (P4.1)
 
     def test_the_scopes_are_still_exactly_the_scopes(self):
         # The four gallery capabilities plus offline_access, which is OAuth's own "may I hold a
@@ -62,7 +63,8 @@ class ScopesAreUnchangedTests(TestCase):
                          "gallery:read gallery:write gallery:publish gallery:unpublish "
                          "albums:read albums:write albums:publish albums:unpublish "
                          "gallery:feed "
-                         "content:read content:write content:publish content:restore")
+                         "content:read content:write content:publish content:restore "
+                         "content:expand")
         self.assertEqual(set(oauth.CONSENT_ONLY_SCOPES),
                          {oauth.PUBLISH_SCOPE, oauth.UNPUBLISH_SCOPE, self.FEED_SCOPE}
                          | self.ALBUM_SCOPES | self.CONTENT_SCOPES)
@@ -77,7 +79,7 @@ class ScopesAreUnchangedTests(TestCase):
         content = [t for t in tools.TOOLS if t["scope"].startswith("content:")]
         self.assertEqual(len(gallery), 16)
         self.assertEqual(len(albums), 15)
-        self.assertEqual(len(content), 18)
+        self.assertEqual(len(content), 20)  # + catalogue_matrix and add_supply (P4.1)
         self.assertTrue(all(t["name"].startswith("opal_content_") for t in content))
         self.assertEqual(sorted(feed), ["opal_gallery_prepare_feed_visibility",
                                         "opal_gallery_set_feed_visibility"])

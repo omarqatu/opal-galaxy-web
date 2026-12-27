@@ -185,7 +185,19 @@ def resolve(resource_id: str, *, for_update: bool = False) -> Resolved:
                                       "is done in the Wagtail admin.")
             return Resolved("working_day", obj, settings_obj, boundary_key(settings_obj),
                             "working_hours")
-    except (ProductCategory.DoesNotExist, Supply.DoesNotExist, KnowItem.DoesNotExist,
+    except Supply.DoesNotExist:
+        from .expansion import target_for_resource_id
+        target = target_for_resource_id(rid)
+        if target is not None:
+            category, brand = target
+            raise ContentNotFound(
+                f"No resource {rid}: {brand.name} is not associated with {category.name_en} on "
+                "the website (relationship: not_associated). That says nothing about whether the "
+                "manufacturer offers such a product or whether Opal supplies it. Where catalogue "
+                "expansion is enabled, a new relationship can be proposed with "
+                "opal_content_add_supply; see opal_content_catalogue_matrix.") from None
+        raise ContentNotFound(f"No resource {rid}.") from None
+    except (ProductCategory.DoesNotExist, KnowItem.DoesNotExist,
             Brand.DoesNotExist, Page.DoesNotExist, FaqItem.DoesNotExist,
             ServiceItem.DoesNotExist, ContentSection.DoesNotExist):
         raise ContentNotFound(f"No resource {rid}.") from None

@@ -151,6 +151,24 @@
       </label></p>
     </div>
     {% endif %}
+    {% if may_offer_content_expand %}
+    <div class="help-block help-warning">
+      <h2>Adding brands to product categories</h2>
+      <p>Separately, you may let it propose new relationships between an existing brand and an
+         existing product category (for example, adding a brand to the Cassette category), with
+         its models, specifications and sources. A new relationship means Opal Galaxy offers that
+         brand in that category, so it is a commercial decision: a manufacturer offering a
+         product is not evidence that Opal supplies it. Proposals change nothing on the website;
+         publishing them also needs the publishing box and your clear confirmation of the summary
+         in its conversation. Brands, categories and existing relationships are never deleted.
+         This box does nothing unless the content box above is ticked too.</p>
+      <p><label>
+        <input type="checkbox" name="grant_content_expand" value="yes">
+        Allow this application to propose and publish new brand-category relationships I confirm
+        in its conversation (<code>{{ content_expand_scope }}</code>)
+      </label></p>
+    </div>
+    {% endif %}
     {% endif %}
     <button type="submit" name="decision" value="allow" class="button button-primary">Allow</button>
     <button type="submit" name="decision" value="deny" class="button button-secondary">Decline</button>

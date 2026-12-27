@@ -28,8 +28,12 @@ PROTECTED = {
     "address_en": "address", "address_ar": "address", "google_maps_url": "map link",
     "slug": "URL", "sort_order": "ordering", "url_path": "URL", "logo": "logo",
     "image": "image", "hero_image": "image", "icon": "icon", "name": "brand name",
-    "title": "page title (admin)", "kind": "page kind", "brand": "product-brand relationship",
-    "category": "product-brand relationship",
+    "title": "page title (admin)", "kind": "page kind",
+    "brand": "product-brand relationship; a NEW relationship is proposed with "
+             "opal_content_add_supply where catalogue expansion is enabled, and an existing one is "
+             "never moved to another brand",
+    "category": "product-brand relationship; an existing entry is never moved to another "
+                "category",
 }
 MAX_CHANGES_PER_CALL = 100
 _ARABIC = re.compile(r"[\u0600-\u06FF]")
@@ -86,6 +90,11 @@ def change_summary(change: ContentChange, *, live=None) -> dict:
     if live is not None:
         out["live_value_now"] = live
         out["stale"] = change.kind == ContentChange.SET and live != change.baseline_value
+    if change.kind == ContentChange.CREATE and change.resource_type == "supply":
+        out["new_commercial_relationship"] = True
+        out["identity"] = {"proposal_id": str(change.uuid), "target_key": change.target_key,
+                           "resource_id_after_publication": change.resource_id,
+                           "supply_id": None}
     return out
 
 
@@ -394,7 +403,10 @@ def _sources(source_ids, resolved=None):
     if missing:
         raise ContentError(f"Unknown source reference(s): {', '.join(sorted(missing))}.")
     if resolved is not None and resolved.resource_type == "supply":
-        wrong = [s.reference for s in found if s.supply_id not in (None, resolved.obj.pk)]
+        obj = resolved.obj
+        wrong = [s.reference for s in found if s.supply_id not in (None, obj.pk)
+                 or (s.supply_id is None and s.category_id is not None
+                     and (s.category_id, s.brand_id) != (obj.category_id, obj.brand_id))]
         if wrong:
             raise ContentError(f"Source(s) {', '.join(wrong)} belong to another catalogue entry.")
     return found
@@ -515,6 +527,9 @@ def _review_writes(batch, withdraw_change_ids, link_source_ids, link_to_change_i
             raise ContentError("link_to_change_ids must name proposed changes in this batch.")
         links = []
         for change in targets:  # every link is checked before any is written
+            if change.kind == ContentChange.CREATE and change.resource_type == "supply":
+                links.append((change, _creation_link_sources(change, link_source_ids)))
+                continue
             resolved = (resolve_object(change.resource_type, change.object_pk)
                         if change.object_pk else None)
             found = _sources(link_source_ids, resolved)
@@ -532,8 +547,22 @@ def _review_writes(batch, withdraw_change_ids, link_source_ids, link_to_change_i
         batch.save(update_fields=["status", "updated"])
 
 
+def _creation_link_sources(change, link_source_ids):
+    from catalog.models import Brand, ProductCategory
+
+    from .expansion import _creation_sources, target_of
+    cat_pk, brand_pk = target_of(change)
+    category = ProductCategory.objects.filter(pk=cat_pk).first()
+    brand = Brand.objects.filter(pk=brand_pk).first()
+    if category is None or brand is None:
+        raise ContentError(f"The category or brand of proposal {change.uuid} no longer exists. "
+                           "Nothing was linked.")
+    return _creation_sources(list(link_source_ids), category, brand)
+
+
 def _review_summary(batch):
     summary = batch_summary(batch)
+    _annotate_creations(batch, summary)
     # Live values now, so a reader can see which proposals went stale.
     # One query for the changes and one resolution per object, however many fields it has.
     by_id = {str(c.uuid): c for c in batch.changes.filter(status=ContentChange.PROPOSED,
@@ -556,6 +585,39 @@ def _review_summary(batch):
             entry["live_value_now"] = None
             entry["stale"] = True
     return summary
+
+
+def _annotate_creations(batch, summary):
+    """Say, for each proposed creation, whether the relationship exists by now (created in the
+    admin or by another batch): such a proposal can no longer be published. One query."""
+    from catalog.models import Supply
+
+    from .expansion import parse_target_key
+    keys = {c.target_key for c in batch.changes.filter(kind=ContentChange.CREATE,
+                                                       status=ContentChange.PROPOSED)
+            if c.target_key}
+    targets = {k: parse_target_key(k) for k in keys}
+    pairs = [t for t in targets.values() if t]
+    existing = set()
+    if pairs:
+        from django.db.models import Q
+        query = Q(pk__in=[])
+        for cat, brand in pairs:
+            query |= Q(category_id=cat, brand_id=brand)
+        existing = set(Supply.objects.filter(query).values_list("category_id", "brand_id"))
+    by_id = {str(c.uuid): c for c in batch.changes.filter(kind=ContentChange.CREATE,
+                                                          status=ContentChange.PROPOSED)}
+    for entry in summary["changes"]:
+        change = by_id.get(entry["change_id"])
+        if change is None:
+            continue
+        exists = targets.get(change.target_key) in existing
+        entry["relationship_now"] = "existing" if exists else "not_associated"
+        entry["stale"] = exists
+        if exists:
+            entry["note"] = ("This brand was added to the category after the proposal (in the "
+                             "admin or by another publication). It cannot be created again; "
+                             "withdraw it and update the existing entry instead.")
 
 
 __all__ = ["create_batch", "propose", "add_faq", "reorder_faq", "review_batch", "get_batch",

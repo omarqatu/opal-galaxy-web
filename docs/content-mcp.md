@@ -12,6 +12,11 @@ Merging this changes nothing on any running site.
 
 The operating guide for an AI agent is [`docs/opal-content-agent.md`](opal-content-agent.md).
 
+**Catalogue expansion (P4.1)** — adding an existing brand to an existing product category, with
+its own flag (`OPAL_MCP_CATALOGUE_EXPANSION_ENABLED=0`), scope (`content:expand`) and permission
+(`sitecontent.expand_catalogue`) — is specified in
+[`docs/content-mcp-catalogue-expansion.md`](content-mcp-catalogue-expansion.md).
+
 ---
 
 ## 1. Architecture
@@ -91,7 +96,7 @@ snapshot of every other field and every other working-day row is compared before
 | Resource type | Resource id | Editable fields | Add | Delete | Public locations |
 |---|---|---|---|---|---|
 | `category` | `category:<slug>` | name_en/ar, capacity_range, lead_en/ar | no | no | /products/<slug>/, home cards, menus |
-| `supply` | `supply:<category>/<brand>` | models_text, specs, pending, nominal_tons_min/max, source, source_type | no | no | category page, brand page (EN/AR) |
+| `supply` | `supply:<category>/<brand>` | models_text, specs, pending, nominal_tons_min/max, source, source_type | **only with catalogue expansion** (`opal_content_add_supply`; existing brand × existing live category) | **no** | category page, brand page (EN/AR) |
 | `know_item` | `know_item:<id>` | title_en/ar, text_en/ar | no | no | category page |
 | `brand` | `brand:<slug>` | line_en/ar, about_en/ar | no | no | /brands/<slug>/ |
 | `page_home` | `page:<id>` | SEO title/description and section titles/leads (EN/AR) | no | no | home page |
@@ -104,8 +109,9 @@ snapshot of every other field and every other working-day row is compared before
 | `working_day` | `working_day:<saturday…friday>` | is_closed, opens_at, closes_at, opens_at_2, closes_at_2 | no | no | contact schedule, open-now, structured data |
 
 **Never editable:** telephone, WhatsApp, email, address, map link, slugs and URLs, navigation,
-images, logos, icons, brand names, brand/category creation or deletion, the product–brand
-relationship, the privacy policy, users, leads, settings other than the hours above. A
+images, logos, icons, brand names, brand/category creation or deletion, deleting, moving or
+re-branding a catalogue entry (adding one is possible only through catalogue expansion), the
+privacy policy, users, leads, settings other than the hours above. A
 proposal touching any of them is refused per resource.
 
 ---
@@ -123,12 +129,14 @@ refused, and no tool accepts a "skip confirmation", "force" or "policy" argument
 | `opal_content_list` | content:read | viewer | Paginated list (≤100) with brand/category/search and `missing=specs|sources|pending|tonnage`. |
 | `opal_content_get` | content:read | viewer | One resource: live values, draft state, public locations, pending proposals. |
 | `opal_content_get_catalogue` | content:read | viewer | A category's brand rows, or a brand's categories. |
+| `opal_content_catalogue_matrix` | content:read | viewer | Brand × category relationships (existing / missing / proposed), paginated; never implies commercial availability. |
 | `opal_content_get_sources` | content:read | viewer | Technical sources (with superseded history). |
 | `opal_content_get_history` | content:read | viewer | Operation detail, batch detail, a resource's executed changes, or recent activity. |
 | `opal_content_validate` | content:read | viewer | Compile and check values without saving; expected EN/AR rendering. |
 | `opal_content_audit` | content:read | viewer | Deterministic read-only audit; post-publication audit with `operation_id`; `compare_only`. |
 | `opal_content_create_batch` | content:write | editor | Start a batch. |
 | `opal_content_propose_changes` | content:write | editor | Propose values for up to 100 resources; per-resource results. |
+| `opal_content_add_supply` | content:expand | editor + expander | Propose NEW brand-category relationships (catalogue expansion flag); `validate_only` previews. |
 | `opal_content_add_faq` | content:write | editor | Propose a new FAQ (added last, not featured by default). |
 | `opal_content_reorder_faq` | content:write | editor | Propose a complete new FAQ order. |
 | `opal_content_review_batch` | content:write | editor | Review, withdraw, link sources, close. |
@@ -144,7 +152,8 @@ refused, and no tool accepts a "skip confirmation", "force" or "policy" argument
 
 ### Scopes (connection limits)
 
-`content:read`, `content:write`, `content:publish`, `content:restore` — all **consent-only**:
+`content:read`, `content:write`, `content:publish`, `content:restore` (and, for catalogue
+expansion, `content:expand`) — all **consent-only**:
 never in `DEFAULT_SCOPES`, stripped from what a client asks for, and added only when the person
 ticks the matching box on the consent page **and** holds the matching role. Tokens issued before
 Content MCP carry none of them and never gain them (no scope is added to an existing token or on
@@ -154,7 +163,7 @@ full scope string now exceeds 200.
 ### Roles (account permissions)
 
 Created by `python manage.py content_permissions` (dry run; `--apply` to write). The command
-creates or narrows only these three groups, never adds or removes a user, and never grants
+creates or narrows only these groups, never adds or removes a user, and never grants
 `restore_content`.
 
 | Group | Permissions |
@@ -162,6 +171,7 @@ creates or narrows only these three groups, never adds or removes a user, and ne
 | Content viewers | `sitecontent.view_content`, `wagtailadmin.access_admin` |
 | Content editors | + `sitecontent.propose_content` |
 | Content publishers | + `sitecontent.publish_content`, `catalog.change_productcategory`, `catalog.publish_productcategory` |
+| Catalogue expanders | `sitecontent.expand_catalogue` only — combined with one of the groups above (see the expansion doc) |
 
 `wagtailadmin.access_admin` is included because the OAuth consent page is under `/admin/`.
 Publishing a page, a brand or working hours additionally needs the native permission the admin
@@ -178,6 +188,7 @@ AI-editor account (Content editors) can never publish or restore, whatever its t
 | Setting | Default | Effect |
 |---|---|---|
 | `OPAL_MCP_CONTENT_ENABLED` | `0` | Off: tools hidden from `tools/list`, every call refused (including execution of something prepared earlier), consent page offers nothing, instructions omit content. |
+| `OPAL_MCP_CATALOGUE_EXPANSION_ENABLED` | `0` | Catalogue expansion (needs the content flag too). Off: `opal_content_add_supply` hidden and refused, prepared creations refused at execution. |
 | `OPAL_CONTENT_PUBLISHING_POLICY` | `bulk_publishing` | Only Policy 2 is operational. `manual_review` (Policy 1), `autonomous_publishing` (Policy 3) and any unknown value **fail closed**: nothing can be prepared or published. |
 | `OPAL_MCP_PUBLICATION_REQUEST_MINUTES` | existing | Lifetime of a prepared operation (reused from the gallery). |
 | `OPAL_CONTENT_FORBIDDEN_TERMS` | empty | Comma-separated terms that must never be published (e.g. the founder's name). A proposal containing one is refused without echoing the term, and the audit reports `forbidden_term`. Set it in the environment so the name is never committed. |
@@ -348,7 +359,9 @@ before / after / now.
 `opal_content_prepare_restoration(operation_id, resource_ids?, fields?)` builds patches that
 set each field back to its recorded `before` value, with the **after** value as the expected
 current value. A field edited since (by anyone) is excluded as a conflict, never overwritten; a
-deleted item is excluded; a created FAQ is not restorable (no deletion through MCP). Execution
+deleted item is excluded; a created FAQ and a created catalogue relationship are not
+restorable (no deletion through MCP; created relationships are listed in
+`restoration_scope.non_restorable_creations`). Execution
 uses the same engine, binding and locking as publication, is recorded as a new `RST-` operation
 linked to the one it reverses, and is idempotent.
 
@@ -398,7 +411,11 @@ linked to the one it reverses, and is idempotent.
   Metadata-only on PostgreSQL. Reversible only while no stored scope exceeds 200 characters
   (a token with all content scopes would; revoke such tokens before reversing).
 
-Both are tested forwards and backwards on PostgreSQL 17 with data present.
+* `sitecontent 0002_catalogue_expansion` — `ContentChange.target_key` (+ index and a partial
+  unique constraint), nullable `TechnicalSource.category`/`brand` FKs, the `expand_catalogue`
+  permission. Additive; existing rows get defaults. See the expansion doc §10.
+
+All are tested forwards and backwards on PostgreSQL 17 with data present.
 
 ## 12. Deployment and rollback
 

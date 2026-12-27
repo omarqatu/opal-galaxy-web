@@ -223,6 +223,11 @@ def authorize(request):
                 granted = f"{granted} {oauth.CONTENT_PUBLISH_SCOPE}"
             if content_offer["restore"] and request.POST.get("grant_content_restore") == "yes":
                 granted = f"{granted} {oauth.CONTENT_RESTORE_SCOPE}"
+            # Catalogue expansion: its own box, implied by none of the others (not even
+            # publishing), offered only with the expansion flag on and the account's own
+            # expand_catalogue permission.
+            if content_offer["expand"] and request.POST.get("grant_content_expand") == "yes":
+                granted = f"{granted} {oauth.CONTENT_EXPAND_SCOPE}"
         code_record, code = AuthorizationCode.issue(
             client=client, user=request.user, redirect_uri=redirect_uri,
             code_challenge=challenge, scope=granted,
@@ -256,6 +261,8 @@ def authorize(request):
                            if content_offer["write"] else oauth.CONTENT_READ_SCOPE),
         "content_publish_scope": oauth.CONTENT_PUBLISH_SCOPE,
         "content_restore_scope": oauth.CONTENT_RESTORE_SCOPE,
+        "may_offer_content_expand": content_offer["expand"],
+        "content_expand_scope": oauth.CONTENT_EXPAND_SCOPE,
         "resource": resource or oauth.canonical_resource(),
         "query": request.GET.urlencode(),
         "can_use": _summarise_permissions(request.user),
@@ -336,9 +343,11 @@ def _content_offerable(user) -> dict:
     """
     from sitecontent import permissions as content
     if not content.content_enabled():
-        return {"any": False, "write": False, "publish": False, "restore": False}
+        return {"any": False, "write": False, "publish": False, "restore": False,
+                "expand": False}
     return {"any": content.may_view(user), "write": content.may_propose(user),
-            "publish": content.may_publish(user), "restore": content.may_restore(user)}
+            "publish": content.may_publish(user), "restore": content.may_restore(user),
+            "expand": content.may_expand(user)}
 
 
 def _summarise_permissions(user) -> list[str]:

@@ -152,6 +152,22 @@ connectors are not affected and do not list the album tools until reconnected.
 
 Full details, including what to check on staging: [mcp-albums.md](mcp-albums.md).
 
+## Adding brands to product categories: one more box (P4.1)
+
+Catalogue expansion — letting an assistant propose, and a publisher confirm, adding an existing
+brand to an existing product category — is its own consent and its own role:
+
+1. The account is added **by hand** to the *Catalogue expanders* group (created by
+   `python manage.py content_permissions --apply`; the command never adds anyone), on top of its
+   content group (editors propose; publishers also publish).
+2. The connector is authorised **again**, ticking *"Adding brands to product categories"*
+   together with the Website content box. Existing connections never gain it.
+
+The box appears only when `OPAL_MCP_CONTENT_ENABLED` and `OPAL_MCP_CATALOGUE_EXPANSION_ENABLED`
+are both on and the account holds the role. Removing the account from the group stops it at
+once, including publications already prepared. Details and the staging checklist:
+[content-mcp-catalogue-expansion.md](content-mcp-catalogue-expansion.md).
+
 ## Site-wide settings, not per person
 
 | Variable | What it allows |
@@ -161,6 +177,8 @@ Full details, including what to check on staging: [mcp-albums.md](mcp-albums.md)
 | `OPAL_MCP_UNPUBLICATION_ENABLED` | Unpublishing over MCP at all, and its own consent tick box |
 | `OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED` + `OPAL_MCP_ATTACHMENT_HOSTS` | Uploading a photograph attached to a conversation |
 | `OPAL_MCP_ALBUMS_ENABLED` | Album management over MCP, and the three album consent tick boxes |
+| `OPAL_MCP_CONTENT_ENABLED` | Content MCP (existing website content) and its consent boxes |
+| `OPAL_MCP_CATALOGUE_EXPANSION_ENABLED` | Adding brands to product categories, and its consent box (needs Content MCP on) |
 
 All of them are off by default and apply to everyone at once. Adding a person changes nothing in
 Coolify.

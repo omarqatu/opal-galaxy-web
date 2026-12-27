@@ -223,6 +223,11 @@ def check_patches(user, patches, *, lock=False) -> tuple[dict, list[PatchProblem
                 problems.append(PatchProblem(patch, "deleted", f"{patch['resource_id']} no longer "
                                                                "exists; it is not recreated."))
                 continue
+            if patch["kind"] == "create" and patch["resource_type"] == "supply":
+                problem = _creation_problem(obj, patch, draft)
+                if problem:
+                    problems.append(problem)
+                continue
             if patch["kind"] == "set" and value != patch["expected"]:
                 problems.append(PatchProblem(
                     patch, "live_changed",
@@ -256,6 +261,40 @@ def check_patches(user, patches, *, lock=False) -> tuple[dict, list[PatchProblem
     return state, problems
 
 
+def _creation_problem(obj, patch, draft):
+    """Why a proposed NEW catalogue relationship cannot be created in this category now, or None.
+
+    Read under the category's row lock at execution, so nobody publishing through Content MCP or
+    saving the admin form (which takes the same lock, see admin_guard) can add the same brand
+    between this check and the commit; the database's one_supply_per_cell constraint is the last
+    line behind it."""
+    from catalog.models import Brand
+    brand_pk = (patch.get("new") or {}).get("brand")
+    if not isinstance(brand_pk, int) or not Brand.objects.filter(pk=brand_pk).exists():
+        return PatchProblem(patch, "brand_missing", "The brand of this proposed catalogue entry no "
+                                                    "longer exists; it is not recreated.")
+    rows = _child_rows(obj, patch["relation"])
+    existing = [pk for pk, row in rows.items() if row.brand_id == brand_pk]
+    if existing:
+        return PatchProblem(
+            patch, "already_exists",
+            f"This brand is already listed in {boundary_label(obj)} (supply id {existing[0]}), "
+            "created after this was proposed (in the Wagtail admin or by another publication). "
+            "Nothing is created twice and the existing entry is not overwritten; update it with "
+            "opal_content_propose_changes instead.")
+    if draft is not None:
+        same = [row for row in draft.get(patch["relation"], [])
+                if row.get("brand") == brand_pk]
+        if same:
+            return PatchProblem(
+                patch, "draft_same_relationship",
+                f"An unpublished draft of {boundary_label(obj)} in the Wagtail admin already adds "
+                "this brand to the category. Creating it here would create a second, conflicting "
+                "entry or overwrite that draft. Publish or discard that draft in the Wagtail admin "
+                "first; nothing was changed.")
+    return None
+
+
 # ---------------------------------------------------------------- the final candidate
 #: Supply fields whose combination the formatting contract checks.
 _SUPPLY_CHECKED = ("models_text", "specs", "pending", "nominal_tons_min", "nominal_tons_max")
@@ -271,11 +310,15 @@ def candidate_problems(obj, patches) -> list[PatchProblem]:
     has (legacy content) is not this publication's doing and does not block it.
     """
     rows = OrderedDict()
+    problems = []
     for patch in patches:
+        if patch["kind"] == "create" and patch["resource_type"] == "supply":
+            message = _creation_candidate(patch)
+            if message:
+                problems.append(PatchProblem(patch, "invalid_result", message))
         if patch["kind"] == "set":
             rows.setdefault((patch["resource_type"], patch.get("relation") or "",
                              patch.get("object_pk")), []).append(patch)
-    problems = []
     for (rtype, relation, pk), group in rows.items():
         if rtype == "supply":
             message = _supply_candidate(obj, relation, pk, group)
@@ -318,6 +361,24 @@ def _supply_candidate(obj, relation, pk, group):
     return ("With only the selected changes applied, the catalogue entry would be invalid: "
             + " ".join(sorted(set(new.values())))
             + " Publish the related changes together, or none of them.")
+
+
+def _creation_candidate(patch):
+    """The full value set of a new catalogue entry, against the formatting contract and the
+    model's own field rules: a creation is published whole, so it is validated whole."""
+    from . import formatting
+    from .expansion import FIELDS
+    values = {k: v for k, v in (patch.get("new") or {}).items() if k in FIELDS}
+    if set(values) != set(FIELDS):
+        return "The proposed catalogue entry is incomplete; propose it again."
+    if not str(values.get("models_text") or "").strip():
+        return "A new catalogue entry needs its series/models (models_text)."
+    analysis = formatting.validate_supply_values(dict(values))
+    errors = sorted({i["message"] for a in analysis.values() for i in a["issues"]
+                     if i["severity"] == "error"})
+    if errors:
+        return "The new catalogue entry would be invalid: " + " ".join(errors)
+    return None
 
 
 def _day_candidate(obj, relation, pk, group):
@@ -503,7 +564,13 @@ def _apply_revisioned(user, obj, patches):
     # Items created by this publication, so the draft rebase and the audit record use their ids.
     created_map = {}
     for patch in patches:
-        if patch["kind"] == "create":
+        if patch["kind"] == "create" and patch["resource_type"] == "supply":
+            # A new catalogue row is identified by what makes it unique -- its category (this
+            # boundary) and its brand -- never by the order the database handed out ids.
+            created = _created_supply(fresh, patch, existing_children)
+            created_map[patch["create_key"]] = created
+            patch["_created_pk"] = created
+        elif patch["kind"] == "create":
             now_ids = set(_child_rows(fresh, patch["relation"]))
             new_ids = sorted(now_ids - existing_children.get(patch["relation"], set())
                              - set(created_map.values()))
@@ -522,6 +589,10 @@ def _apply_revisioned(user, obj, patches):
             if not found or value != patch["new"]:
                 raise ContentConflict(f"{patch['resource_id']} {patch['field']} did not take the "
                                       "approved value. Nothing was published.")
+
+    for patch in patches:
+        if patch["kind"] == "create" and patch["resource_type"] == "supply":
+            _verify_created_supply(fresh, patch)
 
     draft_revision_after = None
     if draft_content is not None:
@@ -546,6 +617,37 @@ def _apply_revisioned(user, obj, patches):
             "draft_revision_after": draft_revision_after,
         })
     return records
+
+
+def _created_supply(fresh, patch, existing_children):
+    brand_pk = patch["new"]["brand"]
+    rows = _child_rows(fresh, patch["relation"])
+    matches = [pk for pk, row in rows.items() if row.brand_id == brand_pk]
+    new = [pk for pk in matches if pk not in existing_children.get(patch["relation"], set())]
+    if len(matches) != 1 or len(new) != 1:
+        raise ContentConflict(
+            f"Publishing {patch['resource_id']} did not produce exactly one new catalogue entry "
+            f"for that brand in {boundary_label(fresh)}. Nothing was published.")
+    return new[0]
+
+
+def _verify_created_supply(fresh, patch):
+    """The created row belongs to this category and this brand and holds exactly the approved
+    values, re-read from the database inside the same transaction."""
+    from catalog.models import Supply
+
+    from .expansion import FIELDS
+    row = Supply.objects.filter(pk=patch["_created_pk"]).first()
+    if row is None or row.category_id != fresh.pk or row.brand_id != patch["new"]["brand"]:
+        raise ContentConflict(f"{patch['resource_id']} was not created in the right place. "
+                              "Nothing was published.")
+    if Supply.objects.filter(category_id=fresh.pk, brand_id=patch["new"]["brand"]).count() != 1:
+        raise ContentConflict(f"{patch['resource_id']} would exist twice. Nothing was published.")
+    for name in FIELDS:
+        value = to_canonical(registry.model_field("supply", name), getattr(row, name))
+        if value != patch["new"][name]:
+            raise ContentConflict(f"{patch['resource_id']} {name} did not take the approved "
+                                  "value. Nothing was published.")
 
 
 def _apply_plain(user, obj, patches):

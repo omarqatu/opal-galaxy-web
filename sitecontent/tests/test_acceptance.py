@@ -93,7 +93,9 @@ class Scenarios(ContentTestCase):
         viewer = self.connect(self.viewer)
         caps = self.ok(viewer, "opal_content_capabilities")
         self.assertEqual(caps["your_permissions"], {"view": True, "propose": False,
-                                                    "publish": False, "restore": False})
+                                                    "publish": False, "restore": False,
+                                                    "expand_catalogue": False,
+                                                    "publish_new_relationships": False})
         types = {r["resource_type"] for r in caps["resource_types"]}
         self.assertTrue({"supply", "faq", "working_hours", "working_day", "brand"} <= types)
         self.assertIn("evidence_rule", caps)

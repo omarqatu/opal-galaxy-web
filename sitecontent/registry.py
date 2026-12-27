@@ -267,7 +267,7 @@ def capability_matrix() -> list[dict]:
             "parent": spec.parent or None,
             "description": spec.description,
             "fields": [describe_field(spec.name, n) for n in spec.fields],
-            "operations": list(spec.operations),
+            "operations": _operations(spec),
             "revision_support": spec.boundary_kind in ("revisioned_snippet", "page"),
             "publication_boundary": {
                 "revisioned_snippet": "parent product category revision",
@@ -285,6 +285,16 @@ def capability_matrix() -> list[dict]:
     return rows
 
 
+def _operations(spec: ResourceType) -> list:
+    """The resource's operations; a supply also lists 'create' (catalogue expansion: a NEW brand x
+    category relationship) while that capability is switched on, and never 'delete'."""
+    from .permissions import expansion_enabled
+    ops = list(spec.operations)
+    if spec.name == "supply" and expansion_enabled():
+        ops.insert(2, "create")
+    return ops
+
+
 def _permission_boundary(spec: ResourceType) -> str:
     base = ("read: sitecontent.view_content; propose: sitecontent.propose_content; "
             "publish: sitecontent.publish_content + ")
@@ -294,7 +304,12 @@ def _permission_boundary(spec: ResourceType) -> str:
         "plain": ("catalog.change_brand" if spec.model == "catalog.Brand"
                   else "core.change_contactnumbers"),
     }[spec.boundary_kind]
-    return base + native + "; restore: sitecontent.restore_content + the same native permission"
+    out = base + native + "; restore: sitecontent.restore_content + the same native permission"
+    if spec.name == "supply":
+        out += ("; create (new relationship): sitecontent.expand_catalogue + propose_content and "
+                "the content:expand scope; publishing it also publish_content + "
+                "catalog.publish_productcategory")
+    return out
 
 
 # ---------------------------------------------------------------- canonical values
