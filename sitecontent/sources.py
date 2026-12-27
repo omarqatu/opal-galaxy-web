@@ -121,6 +121,17 @@ def record_source(user, *, resource_id, title, status, document_type="unknown", 
             raise ContentError(f"This source applies only to {values['applies_to_field']}; it "
                                f"cannot be evidence for changes of other fields ({', '.join(other)}).")
     with transaction.atomic():
+        if changes:
+            # Linking evidence to a change takes its batch lock, as proposals and executions do,
+            # so evidence is never added to a change while an execution of it is committing.
+            from .models import ContentBatch
+            batches = sorted({c.batch_id for c in changes})
+            list(ContentBatch.objects.select_for_update().filter(pk__in=batches).order_by("pk"))
+            if ContentChange.objects.filter(pk__in=[c.pk for c in changes]).exclude(
+                    status=ContentChange.PROPOSED).exists():
+                raise ContentError("A change named in change_ids is no longer proposed (it was "
+                                   "published, withdrawn or replaced meanwhile). Nothing was "
+                                   "recorded.")
         source = TechnicalSource.objects.create(
             supply=resolved.obj, category_slug=resolved.obj.category.slug,
             brand_slug=resolved.obj.brand.slug, document_type=document_type,

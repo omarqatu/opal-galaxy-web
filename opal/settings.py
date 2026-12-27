@@ -103,6 +103,8 @@ MIDDLEWARE = [
     "django.middleware.clickjacking.XFrameOptionsMiddleware",
     "wagtail.contrib.redirects.middleware.RedirectMiddleware",
     "core.middleware.RobotsHeaderMiddleware",
+    # Last, so every other middleware's process_view has run (see the class docstring).
+    "sitecontent.middleware.ContentMcpAdminMiddleware",
 ]
 
 ROOT_URLCONF = "opal.urls"

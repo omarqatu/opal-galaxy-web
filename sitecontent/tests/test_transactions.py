@@ -7,7 +7,6 @@ would hide exactly the behaviour these tests are about.
 from __future__ import annotations
 
 import threading
-import time
 from unittest import mock
 
 from django.db import connection
@@ -207,12 +206,18 @@ class HardeningRaceTests(TransactionTestCase):
                 oauth_client=self.oauth_client)
 
         real_create = ContentChange.objects.create
+        meeting = threading.Barrier(3)
 
-        def slow_create(**kwargs):  # widen the window between superseding and inserting
-            time.sleep(0.3)
+        def create_together(**kwargs):
+            # Every writer that got this far waits (bounded) for the others before inserting, so
+            # without the batch lock all three supersede, then all three insert.
+            try:
+                meeting.wait(timeout=3)
+            except threading.BrokenBarrierError:
+                pass
             return real_create(**kwargs)
 
-        with mock.patch.object(ContentChange.objects, "create", slow_create):
+        with mock.patch.object(ContentChange.objects, "create", create_together):
             results = race([submit("First"), submit("Second"), submit("Third")])
         for result in results:
             self.assertNotIsInstance(result, Exception, result)

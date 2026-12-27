@@ -327,12 +327,16 @@ def _propose_one(user, batch, entry, oauth_client):
                     if i["severity"] == "error"]
         raise ContentError("Formatting errors: " + " ".join(problems))
     sources = _sources(entry.get("source_ids"), resolved)
-    live = describe(resolved, include_pending=False)
     created, unchanged, withdrawn = [], [], []
     with transaction.atomic():
         # Serialise writers of one batch: two concurrent proposals for the same field must not
-        # both supersede the old one and both stay proposed.
+        # both supersede the old one and both stay proposed, and an execution of this batch
+        # (which takes the same lock) is never between its status check and its commit here.
         ContentBatch.objects.select_for_update().filter(pk=batch.pk).first()
+        # The live value is read after the lock: an execution that was committing a moment ago
+        # may have changed it, and the baseline (and "back to live" withdrawal) must use it.
+        resolved.obj.refresh_from_db(fields=list(resolved.spec.fields))
+        live = describe(resolved, include_pending=False)
         for name, value in canonical.items():
             baseline = live["live_values"][name]
             pending = batch.changes.filter(status=ContentChange.PROPOSED,
@@ -488,6 +492,17 @@ def review_batch(user, *, batch_id, withdraw_change_ids=None, link_source_ids=No
     """Show a batch with live values; optionally withdraw changes, link sources, or close it."""
     writing = bool(withdraw_change_ids or link_source_ids or close)
     batch = get_batch(user, batch_id, for_write=writing)
+    if writing:
+        with transaction.atomic():
+            # The same batch lock as proposals and executions: a change is never withdrawn, or
+            # given new evidence, while an execution that includes it is committing.
+            ContentBatch.objects.select_for_update().filter(pk=batch.pk).first()
+            _review_writes(batch, withdraw_change_ids, link_source_ids, link_to_change_ids,
+                           close)
+    return _review_summary(batch)
+
+
+def _review_writes(batch, withdraw_change_ids, link_source_ids, link_to_change_ids, close):
     if withdraw_change_ids:
         ids = [_uuid(c) for c in withdraw_change_ids]
         batch.changes.filter(uuid__in=[i for i in ids if i], status=ContentChange.PROPOSED
@@ -515,6 +530,9 @@ def review_batch(user, *, batch_id, withdraw_change_ids=None, link_source_ids=No
     if close:
         batch.status = ContentBatch.CLOSED
         batch.save(update_fields=["status", "updated"])
+
+
+def _review_summary(batch):
     summary = batch_summary(batch)
     # Live values now, so a reader can see which proposals went stale.
     # One query for the changes and one resolution per object, however many fields it has.

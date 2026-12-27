@@ -285,9 +285,28 @@ its confirmation can no longer be executed; the new summary lists it under `supe
 re-preparation that fails (for example, the new selection has nothing publishable) retires the
 earlier confirmation too: the person asked for a different selection. Other
 people's preparations, other connections, other batches and executed operations are untouched.
-The earlier rows are locked while superseding, so an execution racing a replacement either
-finished first (and stays executed; the replacement then finds its changes already published)
-or waits and is refused. Restorations work the same way per restored operation.
+
+**How it is enforced.** Every preparation, replacement, failed replacement and execution of a
+workflow first locks the workflow's **parent row** — the batch for a publication, the restored
+operation for a restoration. That row exists before the first confirmation does, so two
+simultaneous *first* preparations queue there (locking the still-empty set of earlier
+confirmations would let both through; this was reproduced on 489d848, where both stayed
+executable). The later one then supersedes the earlier. A preparation that finds, once it holds
+the lock, that a selected change was published, withdrawn or replaced meanwhile prepares nothing.
+An execution racing a replacement either finished first (and stays executed and replayable) or
+waits and is refused. Restorations work the same way per restored operation.
+
+**Lock order** (the same everywhere, so no two writers wait for each other in a circle): the
+parent row (batch, or restored operation) → operation rows → publication boundaries in key order.
+Proposals, withdrawals, replacements, review writes and evidence links take the same batch lock,
+so **a change is never withdrawn, replaced or given new evidence while an execution that
+includes it is between its status check and its commit**: the writer waits, then sees the change
+as published (a withdrawal then withdraws nothing and the review reports it as published; a
+proposal reads the live value after the lock, so it starts from the published value). Before
+this, a withdrawal could be reported as done while the change was published anyway (reproduced
+on 489d848). A source's own status (for example, superseded by a newer source) is a fact of the
+catalogue entry, not of the batch: a status change committed while an execution is running counts
+as happening after that publication, and the publication records the evidence it checked.
 
 **Selections.** `include_change_ids` must be a non-empty list of the batch's proposed change ids.
 An empty exclusion list excludes nothing, but an exclusion that names nothing in the selection
@@ -366,6 +385,9 @@ linked to the one it reverses, and is idempotent.
 | A sibling field changed live so the result would be invalid | execution cancelled |
 | The same batch prepared again by the same person and connection | the earlier confirmation is superseded |
 | An admin edit form opened before an MCP publication, saved after | refused (see "Concurrency with the Wagtail admin") |
+| Two preparations of one workflow at the same moment | they queue on the batch (or restored operation); one confirmation remains |
+| A withdrawal, replacement or evidence link while an execution of that change commits | it waits; then the change is published and the writer sees it so |
+| Two operations on different fields of a brand or the contact settings executed in reverse order | allowed; an admin form opened between them is still refused |
 
 ## 11. Migrations
 
@@ -402,6 +424,10 @@ Both are tested forwards and backwards on PostgreSQL 17 with data present.
 - [ ] Working hours: add a holiday note in both languages, publish, then remove it.
 - [ ] Restore the first operation; the audit shows the restoration linked.
 - [ ] Set the policy to `manual_review`: preparation refused.
+- [ ] Admin guard: open a brand's edit form in the admin, publish a change to that brand through
+      MCP, then save the open form: refused with the PUB- reference; reload, edit, save: saved.
+- [ ] Ordinary admin editing of a page, a category and the contact settings, with no MCP
+      activity on them: saves and publishes exactly as before.
 
 ### ChatGPT / Claude specifics
 
@@ -443,8 +469,7 @@ Both are tested forwards and backwards on PostgreSQL 17 with data present.
   number of selected changes.
 * Not tested in a real Claude or ChatGPT session; the acceptance scenarios run through `/mcp`
   with real local OAuth tokens in the test suite.
-* **Concurrency with the Wagtail admin** — see the section below. One residual window remains
-  for pages.
+* **Concurrency with the Wagtail admin** — see the section below.
 * `round_trip_mismatch` is a warning, not a refusal: the public renderer would merge or split the
   items differently from the structured input. It is shown at proposal and in the summary,
   because some merges are intended.
@@ -460,24 +485,51 @@ Row locks serialise Content MCP with itself but cannot protect an admin edit for
 opened **before** a publication and is submitted **after** it committed: that form carries the
 old values of every field. So every admin edit form of an object Content MCP can publish
 (categories with their brand rows, the home page with its FAQ, service and content pages, brands,
-the contact settings with the working hours) carries a hidden marker — the last Content MCP
-operation on that object when the form was rendered (`sitecontent/admin_guard.py`, installed
+the contact settings with the working hours) carries a hidden marker — the last committed Content
+MCP change to that object when the form was rendered (`sitecontent/admin_guard.py`, installed
 through Wagtail's own `base_form_class` extension point, as the photograph guard is).
 
-| Case (tested in `sitecontent/tests/test_admin_concurrency.py`) | Result |
+**The marker follows the order changes were committed.** It is the newest operation *item* id of
+the object, not the newest operation id: operations are numbered when prepared and can be
+executed in another order on plain objects (two fields of a brand, of the contact settings, or two
+working-day rows; 489d848 used the operation id and let such a stale form through — reproduced).
+Items are written only by a successful execution, inside its transaction, under the object's row
+lock, so the next execution on the object numbers its items after the earlier ones committed;
+failed, cancelled, expired and rolled-back operations leave no items and never move the marker.
+For categories and pages the sequence cannot happen at all: the earlier confirmation names the
+live revision, which the later execution replaced, so it is cancelled (tested).
+
+**A missing marker** is accepted only while Content MCP has never changed the object (a tab
+opened before deployment, a script): there is nothing it could overwrite. Once Content MCP has
+changed it, a submission without the marker is refused like a stale one. The real edit forms of
+all six guarded models render it (tested through the admin views).
+
+**Where the refusal shows.** A stale form detected while validating (case A) is shown again with
+the person's own input and the message, so nothing typed is lost. One detected at save time
+(case C) has rolled the save back; `sitecontent.middleware.ContentMcpAdminMiddleware` turns it
+into the same message on the reloaded edit page (no server error). In that rare case the typed
+edits are not kept; the message says so and asks the person to make the edit again.
+
+| Case (tested in `sitecontent/tests/test_admin_concurrency.py` and `test_final_concurrency.py`) | Result |
 |---|---|
 | A. Form opened before an MCP publication, saved after | **refused** with "changed through Content MCP (PUB-…) after you opened this form"; nothing is written; reloading gives a current form that saves. Before this round the stale save silently put the old values back (reproduced on the reviewed commit). |
 | B. Admin draft saved while MCP prepares | before the preparation finished: preserved and rebased; after it: the execution is cancelled. Never lost. |
-| C. Admin save validated before an MCP execution commits, saved after | categories, brands, working hours: **refused** — the form re-checks the marker when saving, under the execution's own row lock, inside the transaction Wagtail saves snippets and settings in (the user sees an error page; the transaction rolls back). **Pages: residual window** — Wagtail saves page edits outside a transaction, so the re-check cannot hold the lock through the save; the window is the instant between that re-check and Wagtail's save. |
+| C. Admin save validated before an MCP execution commits, saved after | **refused for every guarded model** — the form re-checks the marker when saving, under the execution's own row lock, inside a transaction that lasts until the save is complete: the one Wagtail saves snippets and settings in, and, for pages, the one `ContentMcpAdminMiddleware` runs the admin page edit view in (Wagtail saves a page in several steps without one). Either the execution committed first and the form is refused, or the save holds the lock through Wagtail's save and publication and the execution, finding the page changed, is cancelled. On 489d848 an execution could commit between the page form's check and Wagtail's save, and the old FAQ answer was put back (reproduced). |
 | D. Admin and MCP change the same catalogue row | admin first: the MCP confirmation is cancelled; MCP first: the stale admin form is refused (A). |
 | E. Working hours | as A and D. |
 | F. Unrelated unpublished admin draft | preserved and rebased (`test_publication`). |
 
 Ordinary admin editing is unchanged: two admins editing the same object are handled by Wagtail's
-own concurrent-editing notices as before, and a submission without the marker (a tab opened
-before deployment) is not refused. Not a release blocker for staging: the remaining page window
-is sub-second and requires an admin to press Save on a page in the same instant an MCP execution
-commits on that page.
+own concurrent-editing notices as before. The page edit view now runs in one database transaction
+(as Django's `ATOMIC_REQUESTS` would do), so a failure part-way through a page save leaves nothing
+half-saved; it takes no lock beyond the page being edited, and only for that request.
+
+**Remaining limitation.** A page form saved *programmatically* outside a transaction (no such code
+exists in this project) still re-checks in a transaction of its own, which cannot hold the lock
+through the caller's later save. Through the admin no window remains. Not a deployment blocker.
+The guard costs one indexed-by-primary-key query when an edit form is rendered, one when it is
+validated, and one row lock plus one query when it is saved; with no Content MCP history the
+query finds nothing.
 
 ### Forbidden terms
 
@@ -497,9 +549,9 @@ The small site has 2 categories × 2 brands; the grown site has 6 × 12 = 72 cat
 | list supply (100/page), missing sources, catalogue by category or brand | 2 | 2 | constant |
 | get one resource / list FAQ | 3 / 3 | 3 / 3 | constant |
 | audit all | 18 | 16 | constant |
-| prepare publication, 2 vs 12 changes on one category | 18 | 18 | constant per boundary (includes final-candidate validation and superseding an earlier preparation) |
-| execute publication, 2 vs 12 changes on one category | 109 | 109 | constant in the number of changes; grows with the category's rows (Wagtail revision publish) |
-| propose, 2 vs 12 resources (2 fields each) | 23 | 129 | ≈ 10.6 per resource (validation, resolution, the batch lock) |
+| prepare publication, 2 vs 12 changes on one category | 20 | 20 | constant per boundary (final-candidate validation, the workflow lock, superseding an earlier preparation) |
+| execute publication, 2 vs 12 changes on one category | 111 | 111 | constant in the number of changes; grows with the category's rows (Wagtail revision publish) |
+| propose, 2 vs 12 resources (2 fields each) | 25 | 141 | ≈ 11.6 per resource (validation, resolution, the batch lock, the live value re-read under it) |
 | review batch | 7 | 17 | 1 per resource |
 | post-publication audit (renders EN + AR once per row) | 11 | 49 | ≈ 4 per resource |
 | compare (no rendering) | 7 | 25 | ≈ 2 per resource |

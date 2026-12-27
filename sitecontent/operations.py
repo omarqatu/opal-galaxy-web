@@ -507,6 +507,21 @@ def _drop_once(user, patches, excluded):
     return kept
 
 
+def lock_workflow_parent(kind, *, batch=None, restores=None):
+    """Lock the row every preparation and execution of one workflow shares.
+
+    For a publication it is the batch; for a restoration, the operation being restored. Both
+    exist before the first confirmation does, so two simultaneous *first* preparations queue
+    here, where locking the (still empty) set of earlier confirmations would let both through.
+    Lock order everywhere: this parent row, then operation rows, then publication boundaries.
+    Proposal writers lock the same batch row, so a change cannot be withdrawn or replaced while
+    an execution that includes it is between its status check and its commit."""
+    if kind == ContentOperation.PUBLISH and batch is not None:
+        ContentBatch.objects.select_for_update().filter(pk=batch.pk).first()
+    elif kind == ContentOperation.RESTORE and restores is not None:
+        ContentOperation.objects.select_for_update().filter(pk=restores.pk).first()
+
+
 def _earlier_scope(user, kind, client_id, *, batch=None, restores=None):
     scope = ContentOperation.objects.select_for_update().filter(
         operation=kind, user=user, oauth_client_id=client_id,
@@ -520,6 +535,7 @@ def _retire_earlier(user, kind, oauth_client, *, batch=None, restores=None):
     if user is None or not getattr(user, "pk", None):
         return
     with transaction.atomic():
+        lock_workflow_parent(kind, batch=batch, restores=restores)
         for old in _earlier_scope(user, kind, _client(oauth_client)[0], batch=batch,
                                   restores=restores).order_by("pk"):
             old.state = ContentOperation.CANCELLED
@@ -540,9 +556,18 @@ def _create_operation(user, kind, policy, patches, excluded, *, oauth_client, ch
         # One actionable confirmation per workflow: a new preparation of the same batch (or of
         # the restoration of the same operation), by the same person through the same
         # connection, replaces the earlier one. Other people's and other connections'
-        # preparations, other batches, and executed operations are untouched. The earlier rows
-        # are locked first, so an execution of one of them either finished before this (and is
-        # left as executed) or waits and then finds it superseded.
+        # preparations, other batches, and executed operations are untouched. The workflow's
+        # parent row is locked first (it exists even before the first confirmation), then the
+        # earlier rows, so simultaneous preparations queue and the later one supersedes the
+        # earlier, and an execution either finished before this (and stays executed) or waits
+        # and then finds its confirmation superseded.
+        lock_workflow_parent(kind, batch=batch, restores=restores)
+        gone = _no_longer_proposed(patches)
+        if gone:
+            # An execution or a proposal writer committed while this was being prepared.
+            raise ContentConflict("A selected change was published, withdrawn or replaced while "
+                                  "this was being prepared: " + ", ".join(gone) + ". Nothing "
+                                  "was prepared; prepare the publication again.")
         earlier = list(_earlier_scope(user, kind, client_id, batch=batch,
                                       restores=restores).order_by("pk"))
         operation = ContentOperation.objects.create(
@@ -598,6 +623,9 @@ def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_cli
 
     refusal = None
     with transaction.atomic():
+        # Same lock order as preparation: the workflow's parent row, then the operation.
+        lock_workflow_parent(operation.operation, batch=operation.batch,
+                             restores=operation.restores)
         operation = ContentOperation.objects.select_for_update().get(pk=operation.pk)
         if operation.state == ContentOperation.EXECUTED and operation.result:
             return {**operation.result, "idempotent_replay": True}

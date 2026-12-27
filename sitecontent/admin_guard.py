@@ -6,23 +6,36 @@ the old values of every field, and saving it would silently put them back. ``sel
 cannot help there, because the form's transaction starts after the publication's has ended.
 
 So every admin edit form of an object Content MCP can publish carries a hidden marker: the last
-Content MCP operation executed on that object when the form was rendered. If the form comes back
+committed Content MCP change to that object when the form was rendered. If the form comes back
 with an older marker, a Content MCP publication (or restoration) has changed the object since
 the form was opened, and the save is refused with a clear message, before anything is written.
+
+The marker is the newest ``ContentOperationItem`` id of the object, not the newest operation id.
+Operations are numbered when they are *prepared* and may be executed in another order (two
+operations on different fields of a brand or of the working hours), so the largest operation id
+says nothing about which change came last. Items are written only by an execution, inside its
+transaction, while it holds the object's row lock; the next execution on the same object waits
+for that lock, so its items are numbered after the earlier ones committed. Failed, cancelled,
+expired and rolled-back operations leave no items, so they never move the marker.
 
 * Focused: nothing changes for ordinary admin editing. Two admins editing each other's changes
   are still handled by Wagtail's own concurrent-editing notices, exactly as before.
 * Installed through ``base_form_class``, Wagtail's own extension point (the gallery's photograph
   guard uses the same one), so no admin view is overridden.
-* A submission without the marker (an older open tab from before this was deployed, a script) is
-  not refused: the guard can only compare what it was given.
+* A submission without the marker is refused only when Content MCP has changed the object:
+  the real edit forms always render it, and before the first Content MCP change there is nothing
+  it could overwrite (a tab opened before deployment, or while Content MCP was off, still saves).
+* Refusals: a stale form found while validating is shown again with the person's own input and
+  the message. One found at save time (an execution committed in between) rolls the save back,
+  and ``ContentMcpAdminMiddleware`` turns it into the same message on the reloaded edit page
+  instead of a server error. The page edit view runs in one transaction there, so the save-time
+  check holds the row lock until Wagtail has finished saving and publishing.
 """
 from __future__ import annotations
 
 from django import forms
 from django.core.exceptions import ValidationError
 from django.db import transaction
-from django.db.models import Max
 
 FIELD = "content_mcp_marker"
 
@@ -37,18 +50,16 @@ def _boundary(instance):
 
 
 def latest(instance):
-    """(operation pk, reference) of the last executed Content MCP operation on this object."""
+    """(marker, reference): the newest committed Content MCP change to this object, as the id
+    of the item an execution wrote, and the reference of that execution. One query."""
     from .models import ContentOperation, ContentOperationItem
     key = _boundary(instance)
     if key is None or instance.pk is None:
         return 0, None
     last = ContentOperationItem.objects.filter(
-        boundary=key, operation__state=ContentOperation.EXECUTED).aggregate(
-        last=Max("operation_id"))["last"]
-    if not last:
-        return 0, None
-    return last, ContentOperation.objects.filter(pk=last).values_list("reference",
-                                                                       flat=True).first()
+        boundary=key, operation__state=ContentOperation.EXECUTED).order_by("-pk").values_list(
+        "pk", "operation__reference").first()
+    return last if last else (0, None)
 
 
 REFUSAL = ("This item was changed through Content MCP ({reference}) after you opened this form. "
@@ -70,10 +81,8 @@ class ContentMcpGuard:
         if getattr(self.instance, "pk", None) is None or not self.is_bound:
             return cleaned
         submitted = self.data.get(self.add_prefix(FIELD))
-        if submitted in (None, ""):
-            return cleaned
         current, reference = latest(self.instance)
-        if str(current) != str(submitted).strip():
+        if _stale(submitted, current):
             raise ValidationError(REFUSAL.format(reference=reference or "a later operation"),
                                   code="content_mcp_conflict")
         return cleaned
@@ -82,6 +91,14 @@ class ContentMcpGuard:
         if getattr(self.instance, "pk", None) is not None:
             _recheck_under_lock(self)
         return super().save(*args, **kwargs)
+
+
+def _stale(submitted, current) -> bool:
+    if submitted in (None, ""):
+        # No marker: harmless while Content MCP has never changed this object; afterwards the
+        # form cannot show it was opened after the latest change, so it is refused.
+        return bool(current)
+    return str(current) != str(submitted).strip()
 
 
 class StaleAdminForm(RuntimeError):
@@ -96,18 +113,21 @@ def _recheck_under_lock(form):
     inside a transaction, so taking the lock here closes that window: the save waits for the
     execution to commit, sees the new marker and stops, and the transaction rolls back with
     nothing written. Page edits are saved without an enclosing transaction; there the check is
-    repeated in a transaction of its own, which narrows the window but cannot hold the lock
-    through Wagtail's save (documented limitation)."""
+    repeated in a transaction of its own. ``ContentMcpAdminMiddleware`` runs the admin page edit
+    view in one transaction, so there the lock is held until Wagtail has saved and published;
+    only a programmatic page form saved outside a transaction keeps the narrow window."""
     from . import engine
-    submitted = form.data.get(form.add_prefix(FIELD)) if form.is_bound else None
+    if not form.is_bound:
+        return
+    submitted = form.data.get(form.add_prefix(FIELD))
     key = _boundary(form.instance)
-    if submitted in (None, "") or key is None:
+    if key is None:
         return
 
     def check():
         engine.load_boundary(key, lock=True)
         current, reference = latest(form.instance)
-        if str(current) != str(submitted).strip():
+        if _stale(submitted, current):
             raise StaleAdminForm(REFUSAL.format(reference=reference or "a later operation"))
 
     if transaction.get_connection().in_atomic_block:

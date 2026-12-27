@@ -13,12 +13,11 @@ A. A form opened before an MCP publication and saved after it: REFUSED by the fo
 B. An admin draft saved while MCP prepares: DETECTED, the execution is cancelled (the impact
    hash includes the latest revision).
 C. An admin save whose form passed validation *before* an MCP execution committed and whose
-   save lands *after* it: REFUSED for categories, brands and the working hours. The form re-checks
-   the marker when saving, under the execution's own row lock, inside the transaction Wagtail
-   saves snippets and settings in; the save waits, sees the new marker, and rolls back (the user
-   gets an error page, nothing is written). Page edits are saved outside a transaction, so for
-   pages the re-check narrows the window to the moment between the check and Wagtail's save but
-   cannot hold the lock through it (documented residual limitation).
+   save lands *after* it: REFUSED for every guarded model. The form re-checks the marker when
+   saving, under the execution's own row lock, inside the transaction Wagtail saves snippets and
+   settings in, and inside the transaction ContentMcpAdminMiddleware runs the page edit view in;
+   the save waits, sees the new marker, rolls back, and the person is sent back to the current
+   edit form with the explanation (no server error). See test_final_concurrency for pages.
 D. Admin and MCP changing the same catalogue row: the admin save first -> the MCP execution is
    cancelled; the MCP publication first -> the stale admin form is refused (A).
 E. Working hours: as A and D.
@@ -278,19 +277,34 @@ class ThreadedAdminTests(TransactionTestCase):
         opened = form_data(admin.get(url))  # opened before the execution
         opened["lead_en"] = ["Admin publication"]
         opened["action-publish"] = ["action-publish"]
-        real_apply = engine.apply
+        real_apply, real_recheck = engine.apply, admin_guard._recheck_under_lock
+        applied, validated = threading.Event(), threading.Event()
 
-        def slow_apply(*args, **kwargs):
+        def apply_then_hold(*args, **kwargs):
             out = real_apply(*args, **kwargs)
-            time.sleep(1.0)  # MCP holds its row lock a little longer before committing
+            applied.set()  # MCP has written and still holds its row lock, uncommitted
+            validated.wait(timeout=5)  # until the admin form has passed validation
             return out
 
-        with mock.patch.object(engine, "apply", slow_apply):
-            mcp_result, admin_result = race([lambda: self.execute(summary),
-                                             lambda: admin.post(url, opened)],
-                                            stagger=(0, 0.4))
+        def recheck(form):
+            validated.set()  # the form was validated against the old marker...
+            return real_recheck(form)  # ...and its save now waits for MCP's lock
+
+        def admin_save():
+            applied.wait(timeout=5)
+            return admin.post(url, opened)
+
+        with mock.patch.object(engine, "apply", apply_then_hold), \
+                mock.patch.object(admin_guard, "_recheck_under_lock", recheck):
+            mcp_result, admin_result = race([lambda: self.execute(summary), admin_save])
         self.assertNotIsInstance(mcp_result, Exception, mcp_result)
-        self.assertIsInstance(admin_result, admin_guard.StaleAdminForm)
+        # Not a server error: the save was rolled back and the person is sent back to the
+        # current edit form with the explanation.
+        self.assertEqual(admin_result.status_code, 302, admin_result)
+        self.assertEqual(admin_result.url, url)
+        page = admin.get(url)
+        self.assertContains(page, "changed through Content MCP")
+        self.assertContains(page, mcp_result["reference"])
         self.assertIn("MCP", Supply.objects.get(pk=self.supply.pk).specs)
         cat = ProductCategory.objects.get(pk=self.cat.pk)
         self.assertNotEqual(cat.lead_en, "Admin publication")
