@@ -14,7 +14,7 @@ from django.db import transaction
 
 from catalog.models import SOURCE_TYPES
 
-from . import expansion
+from . import evidence_access, expansion
 from .models import ContentChange, TechnicalSource
 from .permissions import (ContentError, ContentNotFound, ContentPermissionRefused,
                           may_see_others, require_expand, require_propose, require_view,
@@ -33,7 +33,11 @@ HONESTY = ("Statuses are recorded as asserted by the account and client that rec
            "external document.")
 
 
-def summary(source: TechnicalSource, *, show_people: bool = True) -> dict:
+def summary(source: TechnicalSource, *, show_people: bool = True, viewer=None) -> dict:
+    superseded = source.supersedes if source.supersedes_id else None
+    if superseded is not None and viewer is not None and \
+            not evidence_access.may_read(viewer, superseded):
+        superseded = None  # never reveal a private reference through what replaced it
     return {
         "source_id": source.reference, "status": source.status,
         "verification_basis": source.verification_basis,
@@ -41,7 +45,10 @@ def summary(source: TechnicalSource, *, show_people: bool = True) -> dict:
                    if source.category_slug else None),
         # Evidence recorded for a proposed relationship before its catalogue entry existed;
         # publication points it at the created entry (linked_supply_id).
-        "for_proposed_relationship": source.supply_id is None and source.category_id is not None,
+        "for_proposed_relationship": evidence_access.kind(source) == evidence_access.PENDING,
+        # entry (the entry's evidence register), pending (private research for a proposed
+        # relationship: its recorder and publishers only) or historical (its entry was deleted).
+        "evidence_kind": evidence_access.kind(source),
         "linked_supply_id": source.supply_id,
         "manufacturer": source.manufacturer, "title": source.title, "url": source.url,
         "document_type": source.document_type, "market": source.market,
@@ -49,7 +56,7 @@ def summary(source: TechnicalSource, *, show_people: bool = True) -> dict:
         "pages": source.pages, "models_covered": source.models_covered,
         "applies_to_field": source.applies_to_field, "claim": source.claim,
         "verified_on": source.verified_on.isoformat() if source.verified_on else None,
-        "supersedes": source.supersedes.reference if source.supersedes_id else None,
+        "supersedes": superseded.reference if superseded is not None else None,
         "recorded_by": source.recorded_by_username if show_people else None,
         "oauth_client": source.oauth_client_name if show_people else None,
         "recorded_at": source.created.isoformat(), "notes": source.notes,
@@ -120,11 +127,15 @@ def record_source(user, *, resource_id, title, status, document_type="unknown", 
     previous = None
     if supersedes:
         previous = TechnicalSource.objects.filter(reference=str(supersedes).strip()).first()
-        if previous is None:
+        if previous is None or not evidence_access.may_use(user, previous):
+            # Someone else's private research reads exactly like a source that does not exist:
+            # a reference is not a key to change another person's evidence.
             raise ContentNotFound(f"No source {supersedes}.")
-        same = (previous.supply_id is None and previous.category_id == category.pk
-                and previous.brand_id == brand.pk) if target else \
-            previous.supply_id == resolved.obj.pk
+        pending_same_cell = (evidence_access.kind(previous) == evidence_access.PENDING
+                             and previous.category_id == category.pk
+                             and previous.brand_id == brand.pk)
+        same = pending_same_cell if target else (
+            previous.supply_id == resolved.obj.pk or pending_same_cell)
         if not same:
             raise ContentError("A source can only supersede a source of the same catalogue entry.")
     changes = []
@@ -170,9 +181,9 @@ def record_source(user, *, resource_id, title, status, document_type="unknown", 
                                    "recorded.")
         from catalog.models import ProductCategory, Supply
         # Lock order shared with executions and the admin form: batch, category, then sources.
-        # The category row is the lock a publication holds while it creates rows in it and
-        # points pending sources at them: taken here, a source for a proposed relationship is
-        # never recorded just after the relationship was created (and left unlinked).
+        # The category row is the lock a publication holds while it creates rows in it: taken
+        # here, the existence check below is exact (a source is recorded against the entry once
+        # it exists), and superseding a source never interleaves with a publication of it.
         ProductCategory.objects.select_for_update().filter(pk=category.pk).first()
         if previous is not None:
             # The superseded row is locked as an execution locks the evidence it rests on: a
@@ -233,31 +244,41 @@ def list_sources(user, *, resource_id="", change_id="", include_superseded=True)
                 raise
             resolved = None
             qs = qs.filter(supply__isnull=True, category=target[0], brand=target[1])
-            if not may_see_others(user):
-                # Like proposals in the matrix: which new relationships others are researching
-                # is not visible to viewers and editors; publishers review everyone's.
-                qs = qs.filter(recorded_by=user)
             legacy = None
         if resolved is not None:
             if resolved.resource_type != "supply":
                 raise ContentError("Sources belong to catalogue entries (supply:<category>/"
                                    "<brand>).")
-            qs = qs.filter(supply=resolved.obj)
+            # The entry's evidence, and research recorded for this category and brand before
+            # the entry existed that no publication linked to it (someone else's proposal may
+            # have created the entry). Research stays its recorder's: the filter below shows it
+            # only to them and to publishers, so it is never lost and never disclosed.
+            from django.db.models import Q
+            obj = resolved.obj
+            qs = qs.filter(Q(supply=obj) | Q(supply__isnull=True, category_id=obj.category_id,
+                                             brand_id=obj.brand_id))
             legacy = {"short_source": resolved.obj.source,
                       "source_type": resolved.obj.source_type}
     elif change_id:
-        if not _is_uuid(change_id):
+        change = ContentChange.objects.filter(uuid=change_id).select_related("batch").first() \
+            if _is_uuid(change_id) else None
+        if change is None or not visible_to(user, change.batch.created_by_id):
+            # A change in a batch this person may not open reads as a change that does not
+            # exist, as the batch itself does (proposals.get_batch).
             raise ContentNotFound(f"No change {change_id}.")
-        qs = qs.filter(changes__uuid=change_id)
+        qs = qs.filter(changes=change)
         legacy = None
     else:
         raise ContentError("Give resource_id or change_id.")
+    # One rule for every path (sitecontent.evidence_access): entry evidence for every viewer,
+    # pending research for its recorder and publishers, historical rows for audit roles.
+    qs = qs.filter(evidence_access.readable(user)).distinct()
     if not include_superseded:
         qs = qs.exclude(status=TechnicalSource.SUPERSEDED)
     total = qs.count()
-    rows = list(qs[:MAX_SOURCES])
+    rows = list(qs.order_by("-created", "-pk")[:MAX_SOURCES])  # newest first, as before
     people = may_see_others(user)
-    return {"sources": [summary(s, show_people=people or s.recorded_by_id == user.pk)
-                        for s in rows],
+    return {"sources": [summary(s, show_people=people or s.recorded_by_id == user.pk,
+                                viewer=user) for s in rows],
             "total": total, "truncated": total > MAX_SOURCES,
             "legacy_short_source": legacy, "note": HONESTY}

@@ -36,7 +36,6 @@ from . import formatting, registry
 from .models import ContentBatch, ContentChange, TechnicalSource
 from .permissions import (ContentError, ContentNotFound, expansion_enabled, expansion_refusal,
                           may_expand, may_see_others, require_expand, require_view)
-from .registry import to_canonical
 
 #: The Supply fields a creation sets. The relationship itself (category, brand) is the target.
 FIELDS = ("models_text", "specs", "pending", "nominal_tons_min", "nominal_tons_max", "source",
@@ -463,13 +462,16 @@ def creation_evidence(change_or_patch, sources) -> tuple[str | None, str | None,
     return None, basis, per_field
 
 
-def _creation_sources(source_ids, category, brand):
+def _creation_sources(source_ids, category, brand, user):
     if not source_ids:
         return []
     if not isinstance(source_ids, list) or not all(isinstance(s, str) for s in source_ids):
         raise ContentError("source_ids must be a list of source references.")
-    found = list(TechnicalSource.objects.filter(reference__in=source_ids))
-    missing = set(source_ids) - {s.reference for s in found}
+    from .evidence_access import usable_sources
+    # Only sources this person may cite (their own research, or anyone's for a publisher);
+    # another editor's private research is "unknown", exactly like a reference that does not
+    # exist.
+    found, missing = usable_sources(user, source_ids)
     if missing:
         raise ContentError(f"Unknown source reference(s): {', '.join(sorted(missing))}.")
     wrong = [s.reference for s in found
@@ -602,7 +604,7 @@ def _add_one(user, batch, entry, categories, brands, existing, validate_only, oa
         return _already_exists(category, brand)
     canonical, intended, analysis = _canonical_creation(entry)
     _probe(category, brand, canonical)
-    sources = _creation_sources(entry.get("source_ids"), category, brand)
+    sources = _creation_sources(entry.get("source_ids"), category, brand, user)
     rationale = str(entry.get("rationale") or "").strip()[:1500]
     note = entry.get("commercial_note")
     if note is not None and not isinstance(note, str):
@@ -632,6 +634,7 @@ def _add_one(user, batch, entry, categories, brands, existing, validate_only, oa
         active = list(batch.changes.select_for_update().filter(
             kind=ContentChange.CREATE, status=ContentChange.PROPOSED, target_key=key))
         previous = active[0] if active else None
+        from .evidence_access import visible_references
         if previous is not None and previous.proposed_value == proposed_value and \
                 previous.rationale == rationale and (
                     not sources or {s.pk for s in sources} == set(
@@ -639,11 +642,13 @@ def _add_one(user, batch, entry, categories, brands, existing, validate_only, oa
             # A retried call (same values, same evidence) is idempotent: same change_id.
             return {**base, "status": "unchanged", "change_id": str(previous.uuid),
                     "identity": _identity(previous, rid),
-                    "source_references": [s.reference for s in previous.sources.all()]}
+                    "source_references": visible_references(user, previous.sources.all())}
         replaced = []
         for old in active:
+            # References of research this person may not read are never echoed (a publisher
+            # may have linked someone else's research to their proposal).
             replaced.append({"change_id": str(old.uuid),
-                             "source_references": [s.reference for s in old.sources.all()]})
+                             "source_references": visible_references(user, old.sources.all())})
             old.status = ContentChange.SUPERSEDED
             old.save(update_fields=["status", "updated"])
         change = ContentChange.objects.create(
@@ -728,37 +733,57 @@ def creation_details(patch, sources) -> dict:
 
 
 def link_sources_to_created(records) -> dict:
-    """After publication created rows: point every source recorded for each new cell -- those
-    linked to the published proposal and any other recorded for exactly that category and brand
-    while it did not exist -- at the created Supply. Runs inside the execution's transaction,
-    with those source rows locked; a rollback undoes it with everything else.
+    """Point the APPROVED evidence at its permanent entry, inside the execution's transaction.
 
-    Returns {created supply pk: [source references]}."""
-    from django.db.models import Q
-    linked = {}
+    Only sources explicitly linked to a published proposal move: for a creation, the pending
+    sources of its category and brand linked to that proposal go to the created Supply; for an
+    ordinary update of an entry, pending research of the entry's category and brand that was
+    deliberately linked to the update (by its recorder, or by a publisher, who may cite anyone's
+    research) goes to that entry and joins its evidence register. Research nobody linked --
+    another editor's, or the same editor's unselected notes -- stays pending and private, never
+    becomes evidence of someone else's publication, and is still found (by its recorder and
+    publishers) under the entry's resource id. The rows were locked by the execution
+    (_lock_evidence); a rollback undoes this with everything else. Linked sources lose their
+    pending identity, so they never turn back into research if the entry is deleted later.
+
+    Returns {created supply pk: [source references]} for the creations."""
+    from catalog.models import Supply
+    targets = {}  # change uuid hex -> (supply pk, (category pk, brand pk) or None, creation?)
     for record in records:
-        if not is_creation(record) or not record.get("object_pk"):
+        if not record.get("change_id") or not record.get("object_pk"):
             continue
-        cat, brand = target_of(record)
-        change_sources = list(ContentChange.objects.filter(
-            uuid=record["change_id"]).values_list("sources__pk", flat=True)) \
-            if record.get("change_id") else []
-        rows = TechnicalSource.objects.select_for_update().filter(
-            Q(pk__in=[p for p in change_sources if p]) |
-            Q(category_id=cat, brand_id=brand), supply__isnull=True).order_by("pk")
-        ids = [s.pk for s in rows]
-        refs = [s.reference for s in rows]
-        # Pointed at the entry; the pending-cell identity is cleared, so a source can never turn
-        # back into "evidence for a proposed relationship" if the entry is deleted later.
-        TechnicalSource.objects.filter(pk__in=ids).update(supply_id=record["object_pk"],
-                                                          category=None, brand=None)
-        stray = TechnicalSource.objects.filter(pk__in=[p for p in change_sources if p]).exclude(
-            supply_id=record["object_pk"])
-        if stray.exists():
+        if is_creation(record):
+            targets[record["change_id"].replace("-", "")] = (
+                record["object_pk"], target_of(record), True)
+        elif record["resource_type"] == "supply":
+            targets[record["change_id"].replace("-", "")] = (record["object_pk"], None, False)
+    if not targets:
+        return {}
+    cells = dict((pk, (cat, brand)) for pk, cat, brand in Supply.objects.filter(
+        pk__in={pk for pk, cell, creation in targets.values() if not creation}).values_list(
+        "pk", "category_id", "brand_id"))
+    through = ContentChange.sources.through
+    links = through.objects.filter(contentchange__uuid__in=list(targets)).values_list(
+        "contentchange__uuid", "technicalsource_id", "technicalsource__supply_id",
+        "technicalsource__category_id", "technicalsource__brand_id",
+        "technicalsource__reference").order_by("technicalsource_id")
+    move, linked = {}, {}
+    for change_uuid, src_pk, supply_id, cat, brand, ref in links:
+        pk, cell, creation = targets[change_uuid.hex]
+        cell = cell if creation else cells.get(pk)
+        if creation:
+            linked.setdefault(pk, []).append(ref)
+        if supply_id == pk:
+            continue
+        if supply_id is None and cell is not None and (cat, brand) == tuple(cell):
+            move.setdefault(pk, []).append(src_pk)
+        elif creation:
             from .permissions import ContentConflict
             raise ContentConflict("Evidence linked to a new catalogue entry belongs to another "
                                   "entry. Nothing was published.")
-        linked[record["object_pk"]] = refs
+    for pk, ids in move.items():
+        TechnicalSource.objects.filter(pk__in=ids, supply__isnull=True).update(
+            supply_id=pk, category=None, brand=None)
     return linked
 
 

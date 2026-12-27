@@ -130,7 +130,7 @@ refused, and no tool accepts a "skip confirmation", "force" or "policy" argument
 | `opal_content_get` | content:read | viewer | One resource: live values, draft state, public locations, pending proposals. |
 | `opal_content_get_catalogue` | content:read | viewer | A category's brand rows, or a brand's categories. |
 | `opal_content_catalogue_matrix` | content:read | viewer | Brand × category relationships (existing / missing / proposed), paginated; never implies commercial availability. |
-| `opal_content_get_sources` | content:read | viewer | Technical sources (with superseded history). |
+| `opal_content_get_sources` | content:read | viewer | Technical sources (with superseded history). Research for a proposed relationship is shown only to its recorder and to publishers (`sitecontent/evidence_access.py`). |
 | `opal_content_get_history` | content:read | viewer | Operation detail, batch detail, a resource's executed changes, or recent activity. |
 | `opal_content_validate` | content:read | viewer | Compile and check values without saving; expected EN/AR rendering. |
 | `opal_content_audit` | content:read | viewer | Deterministic read-only audit; post-publication audit with `operation_id`; `compare_only`. |

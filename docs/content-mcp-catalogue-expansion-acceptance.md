@@ -40,6 +40,39 @@ Two different kinds of acceptance, kept apart on purpose:
 | 24 | Preserve an unrelated administrator draft | passed |
 | 25 | Confirm an old connector retains existing behaviour | passed |
 
+### A2. Multi-agent scenario (review round 2; performed, PostgreSQL 17)
+
+`sitecontent/tests/test_expansion_multiagent.py`, through the real `/mcp` endpoint with real
+local OAuth consent and token exchange: Agent A (editor + expansion, own OAuth client), Agent B
+(editor + expansion, a different OAuth client) and a Manager (publisher + expansion), all
+ordinary non-superuser accounts, fictional data.
+
+| # | Step | Result |
+|---|---|---|
+| 1–2 | Both agents discover the same missing relationship | passed |
+| 3 | Both create private batches | passed |
+| 4–5 | Both propose the same combination, each with separate evidence and private notes | passed |
+| 6 | Neither can read (by resource id or change id), open, cite or supersede the other's evidence; Agent A's second connection (same account) sees A's own research | passed |
+| 7 | Manager reviews Agent A's proposal and its evidence | passed |
+| 8 | Manager prepares the publication | passed |
+| 9 | Agent B keeps researching (a new conflicting note) | passed |
+| 10 | A's confirmation stays valid: it binds only A's approved evidence | passed |
+| 11 | Manager publishes | passed |
+| 12 | Exactly one Supply exists | passed |
+| 13 | Only Agent A's approved evidence is associated | passed |
+| 14 | Agent B's research is preserved, pending, private and still B's to find | passed |
+| 15–16 | B's creation: `already_exists` on proposing, "already listed" on preparing; no duplicate | passed |
+| 17 | B proposes an ordinary update reusing B's own research | passed |
+| 18 | Manager reviews and publishes it | passed |
+| 19 | History attributes A's sources to the creation and B's to the update | passed |
+| 20 | Arabic and English public rendering (LTR model block; no private notes) | passed |
+
+**Isolation guarantees.** Editorial ownership is the Django account. Separate accounts are
+isolated: the private research, batches and proposals of one are invisible to the other (only
+publishers review them). Several OAuth clients of **one** account are one editorial identity:
+they share that account's research and batches. Separate OAuth clients do not create separate
+editorial identities; give each independent agent its own account when isolation is wanted.
+
 ## B. Staging, with a person (NOT VERIFIED — to do after deployment, when Omar decides)
 
 Use fictional or explicitly agreed test data; never real Daikin associations without Omar's
@@ -69,6 +102,17 @@ decision.
       the PUB- reference; a reloaded form saves and keeps the new row.
 - [ ] Turn `OPAL_MCP_CATALOGUE_EXPANSION_ENABLED` back to 0: add tool gone, prepared creations
       refused, created entries stay (remove in the admin if wanted).
+
+Multi-agent (review round 2), with two named test editor accounts and one publisher:
+
+- [ ] Both editors record evidence for the same missing combination; neither sees the other's
+      in `opal_content_get_sources` (by resource id or change id).
+- [ ] The publisher publishes editor A's proposal: only A's linked sources appear on the entry;
+      editor B still finds B's research under the entry's resource id (`evidence_kind: pending`).
+- [ ] Editor B proposing the same relationship gets `already_exists`; B can cite B's own
+      research in an ordinary update of the entry.
+- [ ] A source superseded while a preparation is running: the preparation or the publication is
+      refused, never published on superseded evidence.
 
 ### Claude / ChatGPT specifics (NOT VERIFIED)
 

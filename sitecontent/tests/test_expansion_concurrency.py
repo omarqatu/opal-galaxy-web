@@ -14,7 +14,7 @@ from django.db import IntegrityError
 from django.test import TransactionTestCase, override_settings
 
 from catalog.models import ProductCategory, Supply
-from sitecontent import engine, expansion, operations, proposals, sources
+from sitecontent import engine, expansion, proposals, sources
 from sitecontent.models import ContentChange, ContentOperation, TechnicalSource
 from sitecontent.permissions import ContentError
 from sitecontent.tests.base import CONTENT_ON, Fixture
@@ -105,10 +105,12 @@ class ExpansionRaceTests(ExpansionMixin, TransactionTestCase):
         states = sorted(ContentOperation.objects.filter(
             uuid__in=[s1["operation_id"], s2["operation_id"]]).values_list("state", flat=True))
         self.assertEqual(states, ["cancelled", "executed"])
-        # The loser's proposal is still a proposal; its evidence is not attached to the winner's
-        # row unless it was recorded for the same cell, which it was (same category and brand).
+        # The loser's proposal is still a proposal, and its evidence is NOT attached to the
+        # winner's row (explicit association): it stays the loser's pending research.
         self.assertEqual(ContentChange.objects.filter(status="published").count(), 1)
-        self.assertEqual(TechnicalSource.objects.filter(supply__isnull=True).count(), 0)
+        loser = ContentChange.objects.get(status="proposed", kind="create")
+        self.assertEqual(list(TechnicalSource.objects.filter(supply__isnull=True).values_list(
+            "pk", flat=True)), list(loser.sources.values_list("pk", flat=True)))
 
     def test_admin_creating_the_relationship_while_a_publication_commits(self):
         batch = self.batch()

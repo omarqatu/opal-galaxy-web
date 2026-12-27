@@ -138,9 +138,25 @@ def evidence_problem(change: ContentChange, sources) -> str | None:
 
 def relevant_sources(change, sources):
     """Sources that can speak for this change: recorded for the same catalogue entry (a source
-    whose entry was deleted no longer counts), for this field or for the whole entry."""
-    return [s for s in sources if s.supply_id == change.object_pk
-            and s.applies_to_field in ("", change.field)]
+    whose entry was deleted no longer counts), for this field or for the whole entry. Research
+    recorded for exactly this entry's category and brand before the entry existed counts too
+    when it is linked to the change (its recorder or a publisher reused it deliberately);
+    publication then moves it into the entry's evidence."""
+    out, cell = [], None
+    for s in sources:
+        if s.applies_to_field not in ("", change.field):
+            continue
+        if s.supply_id == change.object_pk:
+            out.append(s)
+        elif s.supply_id is None and s.category_id is not None and s.brand_id is not None \
+                and change.resource_type == "supply" and change.object_pk:
+            if cell is None:  # looked up only when such a source is linked
+                from catalog.models import Supply
+                cell = Supply.objects.filter(pk=change.object_pk).values_list(
+                    "category_id", "brand_id").first() or ()
+            if (s.category_id, s.brand_id) == tuple(cell):
+                out.append(s)
+    return out
 
 
 def evidence_basis(change, sources) -> str | None:
@@ -180,20 +196,43 @@ def _impact(user, oauth_client, operation, patches, state, evidence) -> str:
 
 
 def _evidence_facts(change_ids, patches=()):
-    """What the confirmation is bound to about evidence: each change's linked sources and their
-    statuses, and, for each cell a creation will add, every source recorded for that cell
-    (publication points all of them at the new row, so one recorded after preparation -- of
-    any status -- invalidates the confirmation instead of being attached unseen)."""
+    """What the confirmation is bound to about evidence: exactly the sources linked to each
+    selected change, with their status and what they point at. Publication links only these
+    (explicit association), so research nobody linked -- anyone's -- neither changes what is
+    published nor invalidates a confirmation; a change to the approved evidence does."""
     changes = ContentChange.objects.filter(uuid__in=change_ids).prefetch_related("sources")
-    facts = {str(c.uuid): sorted((s.reference, s.status) for s in c.sources.all())
-             for c in changes}
+    # What each source points at is bound too (a source re-pointed or orphaned since
+    # preparation invalidates the confirmation); execution also re-validates on locked rows.
+    return {str(c.uuid): sorted((s.reference, s.status, s.supply_id, s.category_id, s.brand_id,
+                                 s.applies_to_field) for s in c.sources.all())
+            for c in changes}
+
+
+def _evidence_recheck(patches) -> list[str]:
+    """Re-establish, from the current (locked) rows, that every selected change is still
+    eligible on its evidence, and still on the same basis (verified / partially verified) the
+    preparation found. Returns the problems; a matching fingerprint never stands in for this."""
+    ids = [p["change_id"] for p in patches if p.get("change_id")]
+    if not ids:
+        return []
+    changes = {str(c.uuid): c for c in ContentChange.objects.filter(
+        uuid__in=ids).prefetch_related("sources")}
+    problems = []
     for patch in patches:
-        if expansion.is_creation(patch):
-            cat, brand = expansion.target_of(patch)
-            facts[f"cell:{cat}:{brand}"] = sorted(TechnicalSource.objects.filter(
-                supply__isnull=True, category_id=cat, brand_id=brand).values_list(
-                "reference", "status"))
-    return facts
+        change = changes.get(patch.get("change_id"))
+        if change is None:
+            continue
+        sources = list(change.sources.all())
+        problem = evidence_problem(change, sources)
+        partial = (evidence_basis(change, sources) == TechnicalSource.PARTIAL
+                   and evidence_problem(change, []) is not None)
+        if problem:
+            problems.append(f"{patch['resource_id']} {patch['field']}: the evidence changed and "
+                            f"no longer supports it ({problem})")
+        elif partial != (patch.get("_evidence") == TechnicalSource.PARTIAL):
+            problems.append(f"{patch['resource_id']} {patch['field']}: the evidence basis changed "
+                            "(verified / partially verified) since it was checked")
+    return problems
 
 
 def _resolved(resource_type, object_pk):
@@ -699,7 +738,6 @@ def _create_operation(user, kind, policy, patches, excluded, *, oauth_client, ch
     state, problems = engine.check_patches(user, patches)
     if problems:  # pragma: no cover - _drop_problems removed them a moment ago
         raise ContentConflict(problems[0].message)
-    evidence = _evidence_facts([p["change_id"] for p in patches if p.get("change_id")], patches)
     client_id, client_name = _client(oauth_client)
     with transaction.atomic():
         # One actionable confirmation per workflow: a new preparation of the same batch (or of
@@ -719,6 +757,19 @@ def _create_operation(user, kind, policy, patches, excluded, *, oauth_client, ch
                                   "was prepared; prepare the publication again.")
         earlier = list(_earlier_scope(user, kind, client_id, batch=batch,
                                       restores=restores).order_by("pk"))
+        # The evidence that decided eligibility, the evidence shown, and the evidence bound to
+        # the confirmation are one snapshot: the linked sources are locked (after the parent and
+        # operation rows, the execution's order), eligibility is checked again on them, and the
+        # fingerprint is read from the same locked rows. Linking needs the batch lock (held), and
+        # superseding a source needs its row lock, so nothing can change in between.
+        _lock_evidence(patches)
+        changed = _evidence_recheck(patches)
+        if changed:
+            raise ContentConflict("The evidence of a selected change changed while this was being "
+                                  "prepared: " + "; ".join(changed) + ". Nothing was prepared; "
+                                  "prepare the publication again.")
+        evidence = _evidence_facts([p["change_id"] for p in patches if p.get("change_id")],
+                                   patches)
         operation = ContentOperation.objects.create(
             operation=kind, policy=policy, batch=batch, restores=restores, user=user,
             username=user.get_username(), oauth_client_id=client_id,
@@ -733,7 +784,7 @@ def _create_operation(user, kind, policy, patches, excluded, *, oauth_client, ch
                            "is no longer valid.")
             old.save(update_fields=["state", "failure"])
         _warm_sources([p["change_id"] for p in patches if expansion.is_creation(p)])
-        included = [_describe_patch(p, [r for r, _ in evidence.get(p.get("change_id"), [])])
+        included = [_describe_patch(p, [fact[0] for fact in evidence.get(p.get("change_id"), [])])
                     for p in patches]
         summary = _summarise(operation, included, excluded, state, policy)
         if earlier:
@@ -822,12 +873,17 @@ def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_cli
             _lock_evidence(patches)
             state, problems = engine.check_patches(user, patches, lock=True)
             problems += _forbidden_problems(patches)
+            # Eligibility is validated again on the locked evidence, independently of the
+            # fingerprint below: a matching fingerprint proves nothing changed, not that what
+            # it binds is sufficient.
+            evidence_problems = _evidence_recheck(patches)
             evidence = _evidence_facts([p["change_id"] for p in patches if p.get("change_id")],
                                        patches)
             impact = _impact(user, oauth_client, operation.operation, patches, state, evidence)
-            if problems or impact != operation.impact:
+            if problems or evidence_problems or impact != operation.impact:
                 operation.state = ContentOperation.CANCELLED
-                operation.failure = "; ".join(p.message for p in problems) or (
+                operation.failure = "; ".join(
+                    [p.message for p in problems] + evidence_problems) or (
                     "Something material changed since preparation (a draft, a live value, a "
                     "revision or linked evidence).")
                 operation.save(update_fields=["state", "failure"])
@@ -837,6 +893,7 @@ def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_cli
                 try:
                     with transaction.atomic():
                         records = engine.apply(user, [dict(p) for p in patches])
+                        # Only the evidence linked to the published changes moves.
                         linked = expansion.link_sources_to_created(records)
                         result = _record(user, operation, records, linked)
                 except Exception as problem:  # noqa: BLE001 - any failure leaves nothing applied
@@ -856,18 +913,15 @@ def execute(user, *, operation_id, confirmation_reference_given, kind, oauth_cli
 
 
 def _lock_evidence(patches):
-    """Lock every source the operation's evidence rests on, and every source that a creation
-    will point at its new row, in primary-key order. Called with the boundaries already locked:
-    a pending-cell source can then no longer be recorded for these cells (record_source takes
-    the category lock first), so the set locked here is the set publication links."""
-    from django.db.models import Q
+    """Lock every source linked to the selected changes -- the evidence their eligibility rests
+    on and exactly the sources publication will point at their entries -- in primary-key order.
+    Linking a new source to these changes needs the batch lock, which the caller holds, so the
+    set locked here is complete."""
     ids = [p["change_id"] for p in patches if p.get("change_id")]
-    query = Q(changes__uuid__in=ids) if ids else Q(pk__in=[])
-    for patch in patches:
-        if expansion.is_creation(patch):
-            cat, brand = expansion.target_of(patch)
-            query |= Q(supply__isnull=True, category_id=cat, brand_id=brand)
-    pks = sorted(set(TechnicalSource.objects.filter(query).values_list("pk", flat=True)))
+    if not ids:
+        return
+    pks = sorted(set(TechnicalSource.objects.filter(changes__uuid__in=ids).values_list(
+        "pk", flat=True)))
     if pks:
         list(TechnicalSource.objects.select_for_update().filter(pk__in=pks).order_by(
             "pk").values_list("pk", flat=True))
@@ -1122,7 +1176,7 @@ def history(user, *, operation_id="", batch_id="", resource_id="", page=1, page_
         return {"operation": operation_detail(op, user)}
     if batch_id:
         from .proposals import batch_summary
-        return {"batch": batch_summary(get_batch(user, batch_id))}
+        return {"batch": batch_summary(get_batch(user, batch_id), viewer=user)}
     page, size, offset = _page_bounds(page, page_size)
     if resource_id:
         resolved = resolve(resource_id)

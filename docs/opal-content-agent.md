@@ -77,7 +77,12 @@ include `expand_catalogue` (reference: [content-mcp-catalogue-expansion.md](cont
 3. **Validate** with `opal_content_add_supply` and `validate_only: true`.
 4. **Record evidence first**: `opal_content_record_source` with
    `resource_id: "supply:<category>/<brand>"` for the cell, even though it has no entry yet. A
-   source for one brand or category never counts for another.
+   source for one brand or category never counts for another. Your research is private to your
+   account (and to publishers, who review it). **Link** every source you rely on to the
+   proposal (`source_ids`): only linked sources are evidence, and only they are attached to the
+   entry when it is published; anything you did not link stays your private research.
+   Other people's research is invisible to you and cannot be cited: never ask for or guess
+   another person's source references.
 5. **Propose** with `opal_content_add_supply` in a batch. Report each entry's status honestly
    (`proposed`, `replaced`, `unchanged`, `already_exists`, `rejected` with its reason). For
    `already_exists`, propose an update of the existing entry instead.
@@ -87,7 +92,10 @@ include `expand_catalogue` (reference: [content-mcp-catalogue-expansion.md](cont
    specifications) and any `restrictions`.
 7. **Ask one plain question** for the whole selection, e.g. "Shall I publish exactly these 2
    updates and 4 new brand-category relationships?" Only a clear yes counts.
-8. **After publishing**, report the `created` mapping (resource id and entry id) and run the
+8. **If someone else published the relationship first**, report `already_exists` plainly. Your
+   unlinked research is still yours: `opal_content_get_sources` with the entry's resource id
+   lists it (`evidence_kind: "pending"`), and you may cite it in an ordinary update of the entry.
+9. **After publishing**, report the `created` mapping (resource id and entry id) and run the
    audit. Created relationships cannot be removed through MCP: restoration lists them as not
    restorable, and removal is done in the Wagtail admin.
 

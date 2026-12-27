@@ -13,7 +13,7 @@ from django.core.exceptions import ValidationError
 from django.db import transaction
 
 from . import formatting, registry
-from .models import ContentBatch, ContentChange, TechnicalSource
+from .models import ContentBatch, ContentChange
 from .permissions import (ContentError, ContentNotFound, ContentPermissionRefused, may_publish,
                           visible_to,
                           require_propose, require_view)
@@ -80,13 +80,16 @@ def _uuid(value):
         return None
 
 
-def change_summary(change: ContentChange, *, live=None) -> dict:
+def change_summary(change: ContentChange, *, live=None, viewer=None) -> dict:
+    from .evidence_access import visible_references
+    refs = (visible_references(viewer, change.sources.all()) if viewer is not None
+            else [s.reference for s in change.sources.all()])
     out = {"change_id": str(change.uuid), "kind": change.kind,
            "resource_id": change.resource_id, "resource_type": change.resource_type,
            "field": change.field, "baseline_value": change.baseline_value,
            "proposed_value": change.proposed_value, "status": change.status,
            "rationale": change.rationale,
-           "source_references": [s.reference for s in change.sources.all()]}
+           "source_references": refs}
     if live is not None:
         out["live_value_now"] = live
         out["stale"] = change.kind == ContentChange.SET and live != change.baseline_value
@@ -98,7 +101,7 @@ def change_summary(change: ContentChange, *, live=None) -> dict:
     return out
 
 
-def batch_summary(batch: ContentBatch, *, status="") -> dict:
+def batch_summary(batch: ContentBatch, *, status="", viewer=None) -> dict:
     changes = batch.changes.prefetch_related("sources").order_by("created", "pk")
     if status:
         changes = changes.filter(status=status)
@@ -109,7 +112,8 @@ def batch_summary(batch: ContentBatch, *, status="") -> dict:
     return {"batch_id": str(batch.uuid), "reference": batch.reference, "title": batch.title,
             "status": batch.status, "created_by": batch.created_by_username,
             "created": batch.created.isoformat(), "counts": counts,
-            "changes": [change_summary(c) for c in changes]}
+            # Source references of private research are listed only to whom may read it.
+            "changes": [change_summary(c, viewer=viewer) for c in changes]}
 
 
 # ---------------------------------------------------------------- validation
@@ -335,7 +339,7 @@ def _propose_one(user, batch, entry, oauth_client):
         problems = [i["message"] for part in analysis.values() for i in part["issues"]
                     if i["severity"] == "error"]
         raise ContentError("Formatting errors: " + " ".join(problems))
-    sources = _sources(entry.get("source_ids"), resolved)
+    sources = _sources(entry.get("source_ids"), resolved, user=user)
     created, unchanged, withdrawn = [], [], []
     with transaction.atomic():
         # Serialise writers of one batch: two concurrent proposals for the same field must not
@@ -393,19 +397,31 @@ def _propose_one(user, batch, entry, oauth_client):
             "publication": live["publication"]}
 
 
-def _sources(source_ids, resolved=None):
+def _sources(source_ids, resolved=None, *, user):
     if not source_ids:
         return []
     if not isinstance(source_ids, list):
         raise ContentError("source_ids must be a list of source references.")
-    found = list(TechnicalSource.objects.filter(reference__in=[str(s) for s in source_ids]))
-    missing = set(map(str, source_ids)) - {s.reference for s in found}
+    from .evidence_access import usable_sources
+    # The one evidence-access rule: another editor's private research reads as unknown.
+    found, missing = usable_sources(user, source_ids)
     if missing:
         raise ContentError(f"Unknown source reference(s): {', '.join(sorted(missing))}.")
+    if resolved is None or resolved.resource_type != "supply":
+        # Pending research belongs to a proposed catalogue relationship; it is never evidence
+        # for another kind of change (and must not travel into its operation records).
+        pending = [s.reference for s in found if s.supply_id is None]
+        if pending:
+            raise ContentError(f"Source(s) {', '.join(pending)} are not evidence for this "
+                               "change: they do not belong to an existing catalogue entry.")
     if resolved is not None and resolved.resource_type == "supply":
         obj = resolved.obj
+        # The entry's own evidence, or research recorded for exactly its category and brand
+        # before it existed (deliberately reused by its recorder; publication then moves it into
+        # the entry's evidence). A historical source (its entry deleted) is never evidence.
         wrong = [s.reference for s in found if s.supply_id not in (None, obj.pk)
-                 or (s.supply_id is None and s.category_id is not None
+                 or (s.supply_id is None and (s.category_id is None or s.brand_id is None))
+                 or (s.supply_id is None
                      and (s.category_id, s.brand_id) != (obj.category_id, obj.brand_id))]
         if wrong:
             raise ContentError(f"Source(s) {', '.join(wrong)} belong to another catalogue entry.")
@@ -510,11 +526,12 @@ def review_batch(user, *, batch_id, withdraw_change_ids=None, link_source_ids=No
             # given new evidence, while an execution that includes it is committing.
             ContentBatch.objects.select_for_update().filter(pk=batch.pk).first()
             _review_writes(batch, withdraw_change_ids, link_source_ids, link_to_change_ids,
-                           close)
-    return _review_summary(batch)
+                           close, user=user)
+    return _review_summary(batch, viewer=user)
 
 
-def _review_writes(batch, withdraw_change_ids, link_source_ids, link_to_change_ids, close):
+def _review_writes(batch, withdraw_change_ids, link_source_ids, link_to_change_ids, close, *,
+                   user):
     if withdraw_change_ids:
         ids = [_uuid(c) for c in withdraw_change_ids]
         batch.changes.filter(uuid__in=[i for i in ids if i], status=ContentChange.PROPOSED
@@ -528,11 +545,11 @@ def _review_writes(batch, withdraw_change_ids, link_source_ids, link_to_change_i
         links = []
         for change in targets:  # every link is checked before any is written
             if change.kind == ContentChange.CREATE and change.resource_type == "supply":
-                links.append((change, _creation_link_sources(change, link_source_ids)))
+                links.append((change, _creation_link_sources(change, link_source_ids, user)))
                 continue
             resolved = (resolve_object(change.resource_type, change.object_pk)
                         if change.object_pk else None)
-            found = _sources(link_source_ids, resolved)
+            found = _sources(link_source_ids, resolved, user=user)
             wrong = [src.reference for src in found
                      if src.applies_to_field and src.applies_to_field != change.field]
             if wrong:
@@ -547,7 +564,7 @@ def _review_writes(batch, withdraw_change_ids, link_source_ids, link_to_change_i
         batch.save(update_fields=["status", "updated"])
 
 
-def _creation_link_sources(change, link_source_ids):
+def _creation_link_sources(change, link_source_ids, user):
     from catalog.models import Brand, ProductCategory
 
     from .expansion import _creation_sources, target_of
@@ -557,11 +574,11 @@ def _creation_link_sources(change, link_source_ids):
     if category is None or brand is None:
         raise ContentError(f"The category or brand of proposal {change.uuid} no longer exists. "
                            "Nothing was linked.")
-    return _creation_sources(list(link_source_ids), category, brand)
+    return _creation_sources(list(link_source_ids), category, brand, user)
 
 
-def _review_summary(batch):
-    summary = batch_summary(batch)
+def _review_summary(batch, viewer=None):
+    summary = batch_summary(batch, viewer=viewer)
     _annotate_creations(batch, summary)
     # Live values now, so a reader can see which proposals went stale.
     # One query for the changes and one resolution per object, however many fields it has.

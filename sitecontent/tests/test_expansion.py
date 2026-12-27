@@ -17,7 +17,7 @@ from sitecontent import audit, engine, expansion, operations, proposals, sources
 from sitecontent.models import ContentChange, ContentOperation, TechnicalSource
 from sitecontent.permissions import (ContentDisabled, ContentError, ContentNotFound,
                                      ContentPermissionRefused)
-from sitecontent.tests.base import ALL_CONTENT, perm
+from sitecontent.tests.base import perm
 from sitecontent.tests.expansion_base import ALL_WITH_EXPAND, ExpansionTestCase, entry
 
 
@@ -388,17 +388,21 @@ class EvidenceTests(ExpansionTestCase):
         result = self.execute(self.prepare(batch))
         supply = live_supply("tst-cat0", "zbrand0")
         self.assertEqual(result["created"][0]["supply_id"], supply.pk)
+        # Explicit association (review round 2): only the source linked to the published
+        # proposal moves; research of the same cell nobody linked stays pending and private.
         self.assertEqual(set(supply.technical_sources.values_list("reference", flat=True)),
-                         {linked, unlinked_same_cell})
+                         {linked})
+        unlinked = TechnicalSource.objects.get(reference=unlinked_same_cell)
+        self.assertEqual((unlinked.supply_id, unlinked.category_id is not None), (None, True))
         self.assertIsNone(TechnicalSource.objects.get(reference=other_cell).supply_id)
         # Attribution and the link to the original proposal are preserved.
         src = TechnicalSource.objects.get(reference=linked)
         self.assertEqual(src.recorded_by_username, "xpublisher")
         self.assertIn(change_id, [str(c.uuid) for c in src.changes.all()])
         item = ContentOperation.objects.get(uuid=result["operation_id"]).items.get()
-        self.assertEqual(set(item.source_references), {linked, unlinked_same_cell})
+        self.assertEqual(set(item.source_references), {linked})
         listed = sources.list_sources(self.viewer, resource_id="supply:tst-cat0/zbrand0")
-        self.assertEqual(listed["total"], 2)
+        self.assertEqual([s["source_id"] for s in listed["sources"]], [linked])
 
     def test_failed_publication_leaves_no_row_and_no_linked_evidence(self):
         batch = self.batch()
@@ -1157,14 +1161,19 @@ class ReviewFindingTests(ExpansionTestCase):
                                           supply__brand__slug="zbrand0")
         self.assertEqual((src.category_id, src.brand_id), (None, None))
 
-    def test_a_cell_source_recorded_after_preparation_invalidates_the_confirmation(self):
+    def test_an_unlinked_cell_source_after_preparation_neither_blocks_nor_moves(self):
+        # Superseded by the product decision of review round 2 (explicit evidence association):
+        # research nobody linked to the proposal is not part of what the confirmation binds,
+        # and is not attached to the published entry. A change to the LINKED evidence still
+        # invalidates the confirmation (test_expansion_hardening).
         batch = self.batch()
         self.propose_creation(batch, "tst-cat0", "zbrand0")
         summary = self.prepare(batch)
-        self.source("tst-cat0", "zbrand0", status="conflicting")  # not linked to the proposal
-        with self.assertRaises(ContentError):
-            self.execute(summary)
-        self.assertIsNone(live_supply("tst-cat0", "zbrand0"))
+        stray = self.source("tst-cat0", "zbrand0", status="conflicting")  # not linked
+        self.execute(summary)
+        self.assertIsNotNone(live_supply("tst-cat0", "zbrand0"))
+        src = TechnicalSource.objects.get(reference=stray)
+        self.assertEqual((src.supply_id, src.category_id is not None), (None, True))
 
     def test_identical_retry_with_sources_is_unchanged(self):
         batch = self.batch()

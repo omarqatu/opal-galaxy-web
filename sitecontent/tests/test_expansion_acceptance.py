@@ -267,9 +267,6 @@ class ExpansionAcceptance(ExpansionTestCase):
         """Sequential at the JSON-RPC level; the truly simultaneous version runs on two database
         connections in test_expansion_concurrency (two users, two batches, one row)."""
         other, _ = self.connect(self.xpublisher2, PUBLISH_BOXES)
-        # Both record their evidence first: a source recorded for the cell after a preparation
-        # (by anyone) invalidates that confirmation, because publication links every source of
-        # the cell to the new row.
         refs = [self.ok(access, "opal_content_record_source",
                         resource_id="supply:tst-cat3/zbrand0", title="TEST",
                         status="verified")["source"]["source_id"] for access in (self.pub, other)]
@@ -289,8 +286,13 @@ class ExpansionAcceptance(ExpansionTestCase):
         self.assertIn("already listed", text)
         self.assertEqual(Supply.objects.filter(category__slug="tst-cat3",
                                                brand=self.zbrands[0]).count(), 1)
-        # Every source recorded for that cell now belongs to the one entry.
-        self.assertFalse(TechnicalSource.objects.filter(supply__isnull=True).exists())
+        # Only the winner's linked evidence belongs to the entry; the other publisher's stays
+        # their pending research (explicit association).
+        supply = Supply.objects.get(category__slug="tst-cat3", brand=self.zbrands[0])
+        self.assertEqual(list(supply.technical_sources.values_list("reference", flat=True)),
+                         [refs[0]])
+        self.assertEqual(list(TechnicalSource.objects.filter(supply__isnull=True).values_list(
+            "reference", flat=True)), [refs[1]])
 
     def test_scenario_24_unrelated_administrator_draft_is_preserved(self):
         cat = ProductCategory.objects.get(slug="tst-cat4")
