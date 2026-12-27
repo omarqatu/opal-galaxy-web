@@ -119,6 +119,10 @@ tools behind `OPAL_MCP_ALBUMS_ENABLED`. Those seventeen are specified in
 `opal_gallery_prepare_publication` / `opal_gallery_publish` refuse items of a batch started for
 an album: those reach the site only through their album.
 
+Content MCP adds eighteen `opal_content_*` tools behind `OPAL_MCP_CONTENT_ENABLED` and the
+consent-only `content:*` scopes, for existing website content (catalogue, FAQ, page text,
+working hours). They are specified in [content-mcp.md](content-mcp.md).
+
 | Tool | Scope | Read-only | Flag |
 |---|---|---|---|
 | `opal_gallery_create_batch` | `gallery:write` | no | |
@@ -401,6 +405,8 @@ OPAL_MCP_PUBLICATION_REQUEST_MINUTES=10     # how long a prepared publication OR
 OPAL_MCP_UNPUBLICATION_ENABLED=0            # let MCP clients take photographs off the gallery
 
 OPAL_MCP_ALBUMS_ENABLED=0                   # P3: album management over MCP (docs/mcp-albums.md)
+OPAL_MCP_CONTENT_ENABLED=0                  # Content MCP: existing website content (docs/content-mcp.md)
+OPAL_CONTENT_PUBLISHING_POLICY=bulk_publishing  # only Policy 2 exists; others fail closed
 
 OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED=0        # experimental: accept a chat attachment (ChatGPT)
 OPAL_MCP_ATTACHMENT_HOSTS=                  # exact hosts a download URL may be on; empty = none

@@ -40,37 +40,45 @@ def account(name, *codenames):
 class ScopesAreUnchangedTests(TestCase):
     """What a connector authorised before album management could do, it still can, and nothing
     more. P3 added four ``albums:*`` scopes and fifteen tools, and then ``gallery:feed`` with two
-    feed-visibility tools; these tests were widened to name them explicitly rather than loosened,
-    so anything else added or removed still fails here."""
+    feed-visibility tools; Content MCP then added four ``content:*`` scopes and eighteen
+    ``opal_content_*`` tools. These tests were widened to name them explicitly rather than
+    loosened, so anything else added or removed still fails here."""
 
     GALLERY_SCOPES = {"gallery:read", "gallery:write", "gallery:publish", "gallery:unpublish",
                       "offline_access"}
     ALBUM_SCOPES = {"albums:read", "albums:write", "albums:publish", "albums:unpublish"}
     FEED_SCOPE = "gallery:feed"
+    CONTENT_SCOPES = {"content:read", "content:write", "content:publish", "content:restore"}
 
     def test_the_scopes_are_still_exactly_the_scopes(self):
         # The four gallery capabilities plus offline_access, which is OAuth's own "may I hold a
         # refresh token" and grants nothing about the gallery -- and, since P3, the four album
         # scopes, every one of them consent-only.
         self.assertEqual(set(oauth.SCOPES),
-                         self.GALLERY_SCOPES | self.ALBUM_SCOPES | {self.FEED_SCOPE})
+                         self.GALLERY_SCOPES | self.ALBUM_SCOPES | {self.FEED_SCOPE}
+                         | self.CONTENT_SCOPES)
         self.assertEqual(oauth.DEFAULT_SCOPES, "gallery:read gallery:write")
         self.assertEqual(oauth.REQUESTABLE_SCOPES,
                          "gallery:read gallery:write gallery:publish gallery:unpublish "
                          "albums:read albums:write albums:publish albums:unpublish "
-                         "gallery:feed")
+                         "gallery:feed "
+                         "content:read content:write content:publish content:restore")
         self.assertEqual(set(oauth.CONSENT_ONLY_SCOPES),
                          {oauth.PUBLISH_SCOPE, oauth.UNPUBLISH_SCOPE, self.FEED_SCOPE}
-                         | self.ALBUM_SCOPES)
+                         | self.ALBUM_SCOPES | self.CONTENT_SCOPES)
 
     def test_the_tool_list_is_unchanged(self):
         from sitemcp import tools
         feed = [t["name"] for t in tools.TOOLS if t["scope"] == self.FEED_SCOPE]
         gallery = [t for t in tools.TOOLS
-                   if not t["scope"].startswith("albums:") and t["scope"] != self.FEED_SCOPE]
+                   if not t["scope"].startswith(("albums:", "content:"))
+                   and t["scope"] != self.FEED_SCOPE]
         albums = [t for t in tools.TOOLS if t["scope"].startswith("albums:")]
+        content = [t for t in tools.TOOLS if t["scope"].startswith("content:")]
         self.assertEqual(len(gallery), 16)
         self.assertEqual(len(albums), 15)
+        self.assertEqual(len(content), 18)
+        self.assertTrue(all(t["name"].startswith("opal_content_") for t in content))
         self.assertEqual(sorted(feed), ["opal_gallery_prepare_feed_visibility",
                                         "opal_gallery_set_feed_visibility"])
 
@@ -80,7 +88,7 @@ class ScopesAreUnchangedTests(TestCase):
         before = {t["name"] for t in tools.TOOLS if not t["name"].endswith(
             ("_album", "_albums", "_album_preview", "_media", "_batches", "_album_photos",
              "_album_cover", "_album_publication", "_album_unpublication",
-             "_feed_visibility"))}
+             "_feed_visibility")) and not t["name"].startswith("opal_content_")}
         self.assertEqual(len(before), 16)
         for tool in tools.TOOLS:
             if tool["name"] in before:

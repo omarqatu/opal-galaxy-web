@@ -111,6 +111,15 @@ INSTRUCTIONS = (
     "it: read the prepared summary back, ask plainly, and publish only on a clear yes."
 )
 
+def instructions() -> str:
+    """The gallery instructions, unchanged, plus one paragraph on content when it is switched on."""
+    from sitecontent.permissions import content_enabled
+    if content_enabled():
+        from .content_tools import CONTENT_INSTRUCTIONS
+        return INSTRUCTIONS + CONTENT_INSTRUCTIONS
+    return INSTRUCTIONS
+
+
 def negotiate(asked) -> str:
     """The version this server will use for a session, given what the client asked for.
 
@@ -250,7 +259,7 @@ def _dispatch(request, method, parameters, request_id, *, is_notification, versi
             "protocolVersion": version,
             "capabilities": {"tools": {"listChanged": False}},
             "serverInfo": server_info(),
-            "instructions": INSTRUCTIONS,
+            "instructions": instructions(),
         })
 
     if is_notification:

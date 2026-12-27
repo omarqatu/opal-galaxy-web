@@ -169,6 +169,7 @@ def authorize(request):
     may_offer_album_publish = _album_publication_offerable(request.user)
     may_offer_album_unpublish = _album_unpublication_offerable(request.user)
     may_offer_feed = _feed_offerable(request.user)
+    content_offer = _content_offerable(request.user)
 
     def refuse(code, description):
         return redirect(oauth.redirect_with(redirect_uri, error=code,
@@ -210,6 +211,18 @@ def authorize(request):
         # Feed visibility: its own box, implied by none of the others.
         if may_offer_feed and request.POST.get("grant_feed") == "yes":
             granted = f"{granted} {oauth.FEED_SCOPE}".strip()
+        # Content MCP: one box for reading and proposing, one each for publishing and
+        # restoring. Each scope is added only if the account holds the matching role, so a
+        # viewer ticking the box gets content:read and nothing more.
+        content_granted = content_offer["any"] and request.POST.get("grant_content") == "yes"
+        if content_granted:
+            granted = f"{granted} {oauth.CONTENT_READ_SCOPE}".strip()
+            if content_offer["write"]:
+                granted = f"{granted} {oauth.CONTENT_WRITE_SCOPE}"
+            if content_offer["publish"] and request.POST.get("grant_content_publish") == "yes":
+                granted = f"{granted} {oauth.CONTENT_PUBLISH_SCOPE}"
+            if content_offer["restore"] and request.POST.get("grant_content_restore") == "yes":
+                granted = f"{granted} {oauth.CONTENT_RESTORE_SCOPE}"
         code_record, code = AuthorizationCode.issue(
             client=client, user=request.user, redirect_uri=redirect_uri,
             code_challenge=challenge, scope=granted,
@@ -236,6 +249,13 @@ def authorize(request):
         "album_unpublish_scope": oauth.ALBUMS_UNPUBLISH_SCOPE,
         "may_offer_feed": may_offer_feed,
         "feed_scope": oauth.FEED_SCOPE,
+        "may_offer_content": content_offer["any"],
+        "may_offer_content_publish": content_offer["publish"],
+        "may_offer_content_restore": content_offer["restore"],
+        "content_scopes": (f"{oauth.CONTENT_READ_SCOPE} {oauth.CONTENT_WRITE_SCOPE}"
+                           if content_offer["write"] else oauth.CONTENT_READ_SCOPE),
+        "content_publish_scope": oauth.CONTENT_PUBLISH_SCOPE,
+        "content_restore_scope": oauth.CONTENT_RESTORE_SCOPE,
         "resource": resource or oauth.canonical_resource(),
         "query": request.GET.urlencode(),
         "can_use": _summarise_permissions(request.user),
@@ -306,6 +326,19 @@ def _feed_offerable(user) -> bool:
     from .feed_visibility import feed_tools_enabled
     from .views import can_approve
     return bool(feed_tools_enabled() and can_approve(user))
+
+
+def _content_offerable(user) -> dict:
+    """Which content boxes this page may offer: the flag is on and the account holds the role.
+
+    Offering a box for a capability the account lacks would be theatre; and holding a scope never
+    grants the role, so this is about honesty on the page, not about enforcement.
+    """
+    from sitecontent import permissions as content
+    if not content.content_enabled():
+        return {"any": False, "write": False, "publish": False, "restore": False}
+    return {"any": content.may_view(user), "write": content.may_propose(user),
+            "publish": content.may_publish(user), "restore": content.may_restore(user)}
 
 
 def _summarise_permissions(user) -> list[str]:

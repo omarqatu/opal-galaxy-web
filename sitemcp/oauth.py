@@ -51,6 +51,10 @@ SCOPES = {
     "albums:publish": "Publish albums, approving the photographs in them that you confirm",
     "albums:unpublish": "Take published albums off the website",
     "gallery:feed": "Show or hide approved photographs' own cards in the gallery feed",
+    "content:read": "Read and audit website content (catalogue, pages, FAQ, working hours)",
+    "content:write": "Prepare content change proposals and record technical sources",
+    "content:publish": "Publish content changes you confirm in the conversation",
+    "content:restore": "Restore content from a previous publication that you confirm",
     "offline_access": "Stay signed in",
 }
 
@@ -63,7 +67,8 @@ DEFAULT_SCOPES = "gallery:read gallery:write"
 
 #: Every scope a client may request, default or not.
 REQUESTABLE_SCOPES = ("gallery:read gallery:write gallery:publish gallery:unpublish "
-                      "albums:read albums:write albums:publish albums:unpublish gallery:feed")
+                      "albums:read albums:write albums:publish albums:unpublish gallery:feed "
+                      "content:read content:write content:publish content:restore")
 
 #: Named once, because several places have to withhold exactly this one.
 PUBLISH_SCOPE = "gallery:publish"
@@ -97,8 +102,20 @@ ALBUM_SCOPES = (ALBUMS_READ_SCOPE, ALBUMS_WRITE_SCOPE, ALBUMS_PUBLISH_SCOPE,
 #: albums ever implied it, so no existing token holds it or is given it.
 FEED_SCOPE = "gallery:feed"
 
+#: Content MCP (docs/content-mcp.md). Four scopes, none by default, none ever added to an
+#: existing token, each granted only by a box the person ticks: reading and proposing share one
+#: box (neither changes anything a visitor sees), publishing and restoring have a box each.
+#: Holding a content scope grants no Django permission; the account's own roles still decide.
+CONTENT_READ_SCOPE = "content:read"
+CONTENT_WRITE_SCOPE = "content:write"
+CONTENT_PUBLISH_SCOPE = "content:publish"
+CONTENT_RESTORE_SCOPE = "content:restore"
+CONTENT_SCOPES = (CONTENT_READ_SCOPE, CONTENT_WRITE_SCOPE, CONTENT_PUBLISH_SCOPE,
+                  CONTENT_RESTORE_SCOPE)
+
 #: The scopes the consent page withholds unless the person ticks their box.
-CONSENT_ONLY_SCOPES = (PUBLISH_SCOPE, UNPUBLISH_SCOPE) + ALBUM_SCOPES + (FEED_SCOPE,)
+CONSENT_ONLY_SCOPES = ((PUBLISH_SCOPE, UNPUBLISH_SCOPE) + ALBUM_SCOPES + (FEED_SCOPE,)
+                       + CONTENT_SCOPES)
 
 
 def issuer() -> str:
@@ -166,7 +183,7 @@ class OAuthClient(models.Model):
                                           help_text="Empty for a public client")
     name = models.CharField(max_length=120, blank=True)
     redirect_uris = models.JSONField(default=list)
-    scope = models.CharField(max_length=200, default=DEFAULT_SCOPES)
+    scope = models.CharField(max_length=500, default=DEFAULT_SCOPES)
     dynamically_registered = models.BooleanField(default=False)
     created = models.DateTimeField(default=timezone.now, editable=False)
     last_used = models.DateTimeField(null=True, blank=True, editable=False)
@@ -213,7 +230,7 @@ class AuthorizationCode(models.Model):
     redirect_uri = models.CharField(max_length=500)
     code_challenge = models.CharField(max_length=128)
     code_challenge_method = models.CharField(max_length=10, default="S256")
-    scope = models.CharField(max_length=200, default=DEFAULT_SCOPES)
+    scope = models.CharField(max_length=500, default=DEFAULT_SCOPES)
     resource = models.CharField(max_length=500, blank=True)
     expires = models.DateTimeField()
     used_at = models.DateTimeField(null=True, blank=True, editable=False)
@@ -249,7 +266,7 @@ class AccessToken(models.Model):
     client = models.ForeignKey(OAuthClient, on_delete=models.CASCADE, related_name="tokens")
     user = models.ForeignKey(settings.AUTH_USER_MODEL, on_delete=models.CASCADE,
                              related_name="mcp_tokens")
-    scope = models.CharField(max_length=200, default=DEFAULT_SCOPES)
+    scope = models.CharField(max_length=500, default=DEFAULT_SCOPES)
     #: Who this token was issued for. A token whose audience is not us is refused, always.
     audience = models.CharField(max_length=500)
     expires = models.DateTimeField()

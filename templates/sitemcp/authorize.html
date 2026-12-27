@@ -110,6 +110,48 @@
       </label></p>
     </div>
     {% endif %}
+    {% if may_offer_content %}
+    <div class="help-block help-info">
+      <h2>Website content</h2>
+      <p>You may let this application read and audit the website's existing content (the product
+         catalogue, page texts, frequently asked questions and working hours), prepare proposed
+         changes and record technical sources. Proposals are stored for review and change nothing
+         on the website. Contact numbers, email, address and map links can never be changed this
+         way. Leave this unticked and it cannot see or propose content.</p>
+      <p><label>
+        <input type="checkbox" name="grant_content" value="yes">
+        Allow this application to read content and prepare proposals
+        (<code>{{ content_scopes }}</code>)
+      </label></p>
+    </div>
+    {% if may_offer_content_publish %}
+    <div class="help-block help-warning">
+      <h2>Publishing content</h2>
+      <p>Separately, you may let it publish a prepared selection of content changes after it has
+         read you the summary and you have clearly confirmed it in its conversation. Published
+         changes are visible on the website immediately. This box does nothing unless the content
+         box above is ticked too.</p>
+      <p><label>
+        <input type="checkbox" name="grant_content_publish" value="yes">
+        Allow this application to publish content changes I confirm in its conversation
+        (<code>{{ content_publish_scope }}</code>)
+      </label></p>
+    </div>
+    {% endif %}
+    {% if may_offer_content_restore %}
+    <div class="help-block help-warning">
+      <h2>Restoring content</h2>
+      <p>Separately again, you may let it restore earlier values from a previous publication after
+         you have confirmed the restoration summary. Restoration never overwrites a newer edit.
+         This box does nothing unless the content box above is ticked too.</p>
+      <p><label>
+        <input type="checkbox" name="grant_content_restore" value="yes">
+        Allow this application to restore content I confirm in its conversation
+        (<code>{{ content_restore_scope }}</code>)
+      </label></p>
+    </div>
+    {% endif %}
+    {% endif %}
     <button type="submit" name="decision" value="allow" class="button button-primary">Allow</button>
     <button type="submit" name="decision" value="deny" class="button button-secondary">Decline</button>
   </form>
