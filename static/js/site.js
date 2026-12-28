@@ -104,20 +104,22 @@
   }
 
   // Footer link groups: folded on phones, always open (and not toggles) on wider screens.
-  // Without JavaScript they are simply open everywhere.
-  var groups = document.querySelectorAll('.foot__group');
-  if (groups.length) {
-    var phone = window.matchMedia('(max-width: 640px)');
-    var syncGroups = function () {
-      Array.prototype.forEach.call(groups, function (g) {
-        var sum = g.querySelector('summary');
-        if (phone.matches) { g.removeAttribute('open'); sum.removeAttribute('tabindex'); }
-        else { g.setAttribute('open', ''); sum.setAttribute('tabindex', '-1'); }
+  // Without JavaScript they are simply open everywhere. In its own scope, like the gallery and the
+  // brand video below: they all live in this one function, and a shared name would be one variable.
+  (function () {
+    var footerGroups = document.querySelectorAll('.foot__group');
+    if (!footerGroups.length) return;
+    var footerPhoneQuery = window.matchMedia('(max-width: 640px)');
+    var syncFooterGroups = function () {
+      Array.prototype.forEach.call(footerGroups, function (group) {
+        var summary = group.querySelector('summary');
+        if (footerPhoneQuery.matches) { group.removeAttribute('open'); summary.removeAttribute('tabindex'); }
+        else { group.setAttribute('open', ''); summary.setAttribute('tabindex', '-1'); }
       });
     };
-    syncGroups();
-    if (phone.addEventListener) phone.addEventListener('change', syncGroups);
-  }
+    syncFooterGroups();
+    if (footerPhoneQuery.addEventListener) footerPhoneQuery.addEventListener('change', syncFooterGroups);
+  })();
 
   // Technical panels on brand and category pages: all open by default (and without JavaScript);
   // on phones only the first stays open so a long page is easy to scan.
@@ -133,45 +135,51 @@
   window.addEventListener('hashchange', openTarget); openTarget();
 
   // Gallery viewer. Without JavaScript each photo is a plain link to the larger image.
-  var box = document.getElementById('lightbox'), links = document.querySelectorAll('[data-lightbox]');
-  if (box && links.length && typeof box.showModal === 'function') {
-    var img = box.querySelector('img'), cap = box.querySelector('figcaption'), at = 0, opener = null;
-    var count = box.querySelector('.lightbox__count');
-    var show = function (i) {
-      at = (i + links.length) % links.length;
-      var a = links[at], thumb = a.querySelector('img');
-      img.src = a.href; img.alt = thumb ? thumb.alt : ''; cap.textContent = a.dataset.caption || '';
-      if (count) count.textContent = (at + 1) + ' / ' + links.length;
-      new Image().src = links[(at + 1) % links.length].href;   // warm the next photo
+  (function () {
+    var viewer = document.getElementById('lightbox'), photoLinks = document.querySelectorAll('[data-lightbox]');
+    if (!viewer || !photoLinks.length || typeof viewer.showModal !== 'function') return;
+    var viewerImage = viewer.querySelector('img'), viewerCaption = viewer.querySelector('figcaption');
+    var viewerCount = viewer.querySelector('.lightbox__count');
+    var currentIndex = 0, openedFrom = null;
+    var showPhoto = function (index) {
+      currentIndex = (index + photoLinks.length) % photoLinks.length;
+      var link = photoLinks[currentIndex], thumb = link.querySelector('img');
+      viewerImage.src = link.href; viewerImage.alt = thumb ? thumb.alt : ''; viewerCaption.textContent = link.dataset.caption || '';
+      if (viewerCount) viewerCount.textContent = (currentIndex + 1) + ' / ' + photoLinks.length;
+      new Image().src = photoLinks[(currentIndex + 1) % photoLinks.length].href;   // warm the next photo
     };
-    Array.prototype.forEach.call(links, function (a, i) {
-      a.addEventListener('click', function (e) { e.preventDefault(); opener = a; show(i); box.showModal(); });
+    Array.prototype.forEach.call(photoLinks, function (link, index) {
+      link.addEventListener('click', function (e) { e.preventDefault(); openedFrom = link; showPhoto(index); viewer.showModal(); });
     });
-    box.addEventListener('click', function (e) {
-      var b = e.target.closest('button');
-      if (b && b.dataset.step) show(at + Number(b.dataset.step));
-      else if (b || e.target === box) box.close();
+    viewer.addEventListener('click', function (e) {
+      var button = e.target.closest('button');
+      if (button && button.dataset.step) showPhoto(currentIndex + Number(button.dataset.step));
+      else if (button || e.target === viewer) viewer.close();
     });
-    box.addEventListener('keydown', function (e) {
+    viewer.addEventListener('keydown', function (e) {
       var rtl = document.documentElement.dir === 'rtl';
-      if (e.key === 'ArrowRight') show(at + (rtl ? -1 : 1));
-      if (e.key === 'ArrowLeft') show(at + (rtl ? 1 : -1));
+      if (e.key === 'ArrowRight') showPhoto(currentIndex + (rtl ? -1 : 1));
+      if (e.key === 'ArrowLeft') showPhoto(currentIndex + (rtl ? 1 : -1));
     });
     // Swipe on touch screens: towards the reading direction's end for the next photo.
-    var x0 = null, y0 = 0;
-    box.addEventListener('touchstart', function (e) {
-      x0 = e.touches.length === 1 ? e.touches[0].clientX : null; y0 = e.touches[0].clientY;
+    var swipeStartX = null, swipeStartY = 0;
+    viewer.addEventListener('touchstart', function (e) {
+      swipeStartX = e.touches.length === 1 ? e.touches[0].clientX : null; swipeStartY = e.touches[0].clientY;
     }, { passive: true });
-    box.addEventListener('touchend', function (e) {
-      if (x0 === null) return;
-      var t = e.changedTouches[0], dx = t.clientX - x0, dy = t.clientY - y0;
-      x0 = null;
-      if (links.length < 2 || Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
-      show(at + ((dx < 0) !== (document.documentElement.dir === 'rtl') ? 1 : -1));
+    viewer.addEventListener('touchend', function (e) {
+      if (swipeStartX === null) return;
+      var touch = e.changedTouches[0], dx = touch.clientX - swipeStartX, dy = touch.clientY - swipeStartY;
+      swipeStartX = null;
+      if (photoLinks.length < 2 || Math.abs(dx) < 40 || Math.abs(dx) < Math.abs(dy) * 1.5) return;
+      showPhoto(currentIndex + ((dx < 0) !== (document.documentElement.dir === 'rtl') ? 1 : -1));
     }, { passive: true });
-    box.classList.toggle('is-single', links.length < 2);
-    box.addEventListener('close', function () { img.removeAttribute('src'); if (opener) opener.focus(); });
-  }
+    viewer.classList.toggle('is-single', photoLinks.length < 2);
+    // Focus goes back to the photo that was opened, without scrolling: the visitor stays where they were.
+    viewer.addEventListener('close', function () {
+      viewerImage.removeAttribute('src');
+      if (openedFrom) openedFrom.focus({ preventScroll: true });
+    });
+  })();
 
   // Where the visitor came from, kept for the browser session and never overwritten (first touch):
   // the landing page, the referrer and the campaign parameters. Sent with every logged click.
@@ -287,38 +295,39 @@
   // Brand video on the home page. Nothing is downloaded until the visitor presses play: the file
   // addresses sit in a JSON block, and a <source> is built at that moment and taken away again when
   // the window closes. Without JavaScript the poster stays a plain link to the file.
-  var videoData = document.getElementById('brand-video-data');
-  var videoBox = document.getElementById('brand-video-dialog');
-  var videoOpener = document.querySelector('[data-video-open]');
-  if (videoData && videoBox && videoOpener && typeof videoBox.showModal === 'function') {
+  (function () {
+    var videoData = document.getElementById('brand-video-data');
+    var videoBox = document.getElementById('brand-video-dialog');
+    var videoOpener = document.querySelector('[data-video-open]');
+    if (!videoData || !videoBox || !videoOpener || typeof videoBox.showModal !== 'function') return;
     var cfg = {};
     try { cfg = JSON.parse(videoData.textContent) || {}; } catch (e) { cfg = {}; }
     var player = videoBox.querySelector('[data-video-player]');
     var note = videoBox.querySelector('[data-video-note]');
     var retry = videoBox.querySelector('[data-video-retry]');
     var badge = document.querySelector('[data-video-badge]');
-    var phone = window.matchMedia(cfg.mobileQuery || '(max-width: 640px) and (orientation: portrait)');
-    var variant = null, pageY = 0, marks = {}, open = false;
+    var portraitPhoneQuery = window.matchMedia(cfg.mobileQuery || '(max-width: 640px) and (orientation: portrait)');
+    var variant = null, pageY = 0, marks = {}, playerIsOpen = false;
 
     // A phone held upright gets the portrait cut when there is one; everything else, and a missing
     // file on either side, falls back to whichever cut exists.
     var choose = function () {
-      if (phone.matches && cfg.portrait) return cfg.portrait;
+      if (portraitPhoneQuery.matches && cfg.portrait) return cfg.portrait;
       return cfg.landscape || cfg.portrait || null;
     };
     // The badge follows the file that would actually play — but never changes under an open player,
     // so turning the phone mid-video leaves the picture and the badge alone.
     var syncBadge = function () {
       var next = choose();
-      if (open || !badge || !next) return;
+      if (playerIsOpen || !badge || !next) return;
       badge.textContent = next.badge || '';
       badge.hidden = !next.badge;
     };
-    if (phone.addEventListener) phone.addEventListener('change', syncBadge);
-    else if (phone.addListener) phone.addListener(syncBadge);
+    if (portraitPhoneQuery.addEventListener) portraitPhoneQuery.addEventListener('change', syncBadge);
+    else if (portraitPhoneQuery.addListener) portraitPhoneQuery.addListener(syncBadge);
     syncBadge();
 
-    var event = function (name, extra) {
+    var sendVideoEvent = function (name, extra) {
       var params = {
         language: document.documentElement.lang || '',
         page_path: location.pathname,
@@ -333,7 +342,7 @@
     var failed = function () {
       say(videoBox.getAttribute('data-msg-error'));
       retry.hidden = false;
-      event('brand_video_error');
+      sendVideoEvent('brand_video_error');
     };
     var strip = function () {
       while (player.firstChild) player.removeChild(player.firstChild);
@@ -363,20 +372,20 @@
       // A refused play() is not an error: the controls are there and the visitor can press play.
       if (started && typeof started['catch'] === 'function') started['catch'](function () { say(''); });
     };
-    var show = function () {
+    var openVideo = function () {
       variant = choose();
       if (!variant) return;
-      marks = {}; open = true; pageY = window.pageYOffset || document.documentElement.scrollTop || 0;
+      marks = {}; playerIsOpen = true; pageY = window.pageYOffset || document.documentElement.scrollTop || 0;
       document.documentElement.classList.add('vmodal-open');
       videoBox.showModal();
       start();
-      event('brand_video_play');
+      sendVideoEvent('brand_video_play');
     };
 
     videoOpener.setAttribute('role', 'button');     // it opens a window, so it is announced as a button
-    videoOpener.addEventListener('click', function (e) { e.preventDefault(); show(); });
+    videoOpener.addEventListener('click', function (e) { e.preventDefault(); openVideo(); });
     videoOpener.addEventListener('keydown', function (e) {
-      if (e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); show(); }
+      if (e.key === ' ' || e.key === 'Spacebar') { e.preventDefault(); openVideo(); }
     });
     retry.addEventListener('click', start);
     videoBox.addEventListener('click', function (e) {
@@ -384,9 +393,9 @@
     });
     // Escape and the close button both end here, so everything is put back in one place.
     videoBox.addEventListener('close', function () {
-      event('brand_video_close');
+      sendVideoEvent('brand_video_close');
       player.pause(); strip();
-      open = false;
+      playerIsOpen = false;
       document.documentElement.classList.remove('vmodal-open');
       say(''); retry.hidden = true;
       window.scrollTo(0, pageY);
@@ -402,16 +411,16 @@
       var percent = (player.currentTime / player.duration) * 100;
       [25, 50, 75].forEach(function (mark) {
         // Once per playback: seeking back and forth cannot send the same milestone twice.
-        if (percent >= mark && !marks[mark]) { marks[mark] = 1; event('brand_video_' + mark); }
+        if (percent >= mark && !marks[mark]) { marks[mark] = 1; sendVideoEvent('brand_video_' + mark); }
       });
     });
     player.addEventListener('ended', function () {
       if (marks.end) return;
-      marks.end = 1; event('brand_video_complete');
+      marks.end = 1; sendVideoEvent('brand_video_complete');
     });
     var videoCta = document.querySelector('.brand-video__cta');
-    if (videoCta) videoCta.addEventListener('click', function () { event('brand_video_equipment_click'); });
-  }
+    if (videoCta) videoCta.addEventListener('click', function () { sendVideoEvent('brand_video_equipment_click'); });
+  })();
 
   // Remove ?sent= from the address bar once the notice is shown.
   if (/[?&]sent=/.test(location.search) && history.replaceState) {
