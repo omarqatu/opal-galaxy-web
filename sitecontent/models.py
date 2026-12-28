@@ -91,6 +91,10 @@ class ContentChange(models.Model):
     resource_id = models.CharField(max_length=200)
     #: The publication boundary: the object whose revision is published (``productcategory:3``).
     boundary = models.CharField(max_length=60)
+    #: For a proposed NEW catalogue relationship (kind=create, resource_type=supply): the stable
+    #: identity of the cell it would create, ``productcategory:<pk>/brand:<pk>``. Primary keys,
+    #: so a renamed slug never redirects a proposal to another cell. Empty for everything else.
+    target_key = models.CharField(max_length=80, blank=True, default="")
     field = models.CharField(max_length=60)
     baseline_value = models.JSONField(null=True, blank=True)
     proposed_value = models.JSONField(null=True, blank=True)
@@ -111,7 +115,16 @@ class ContentChange(models.Model):
     class Meta:
         ordering = ["created", "pk"]
         indexes = [models.Index(fields=["boundary", "status"]),
-                   models.Index(fields=["resource_type", "object_pk"])]
+                   models.Index(fields=["resource_type", "object_pk"]),
+                   models.Index(fields=["target_key", "status"], name="contentchange_target_idx")]
+        constraints = [
+            # One active proposal to create a given cell per batch: proposing it again replaces
+            # (supersedes) the earlier one, so a batch never holds two contradictory creations.
+            models.UniqueConstraint(
+                fields=["batch", "target_key"],
+                condition=models.Q(status="proposed", kind="create") & ~models.Q(target_key=""),
+                name="one_active_creation_per_cell_per_batch"),
+        ]
 
     def __str__(self):
         return f"{self.resource_id} {self.field}"
@@ -140,6 +153,13 @@ class TechnicalSource(models.Model):
     reference = models.CharField(max_length=40, unique=True, editable=False)
     supply = models.ForeignKey("catalog.Supply", null=True, blank=True, on_delete=models.SET_NULL,
                                related_name="technical_sources")
+    #: The catalogue cell the evidence is about, by identity. Set for sources recorded for a
+    #: PROPOSED new relationship (``supply`` is then empty until publication creates the row, and
+    #: is set in the same transaction). Empty on sources recorded before catalogue expansion.
+    category = models.ForeignKey("catalog.ProductCategory", null=True, blank=True,
+                                 on_delete=models.SET_NULL, related_name="+")
+    brand = models.ForeignKey("catalog.Brand", null=True, blank=True, on_delete=models.SET_NULL,
+                              related_name="+")
     #: Kept as plain values too, so the record still says what it was about if the row goes.
     category_slug = models.CharField(max_length=60, blank=True)
     brand_slug = models.CharField(max_length=60, blank=True)
@@ -227,6 +247,7 @@ class ContentOperation(models.Model):
             ("propose_content", "Can prepare content proposals and record sources"),
             ("publish_content", "Can publish prepared content changes"),
             ("restore_content", "Can restore content from a previous operation"),
+            ("expand_catalogue", "Can propose and publish new brand-category relationships"),
         ]
 
     def __str__(self):

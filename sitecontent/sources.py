@@ -14,9 +14,11 @@ from django.db import transaction
 
 from catalog.models import SOURCE_TYPES
 
+from . import evidence_access, expansion
 from .models import ContentChange, TechnicalSource
-from .permissions import (ContentError, ContentNotFound, may_see_others, require_propose,
-                          require_view)
+from .permissions import (ContentError, ContentNotFound, ContentPermissionRefused,
+                          may_see_others, require_expand, require_propose, require_view,
+                          visible_to)
 
 MAX_SOURCES = 200
 from .resources import resolve
@@ -31,19 +33,30 @@ HONESTY = ("Statuses are recorded as asserted by the account and client that rec
            "external document.")
 
 
-def summary(source: TechnicalSource, *, show_people: bool = True) -> dict:
+def summary(source: TechnicalSource, *, show_people: bool = True, viewer=None) -> dict:
+    superseded = source.supersedes if source.supersedes_id else None
+    if superseded is not None and viewer is not None and \
+            not evidence_access.may_read(viewer, superseded):
+        superseded = None  # never reveal a private reference through what replaced it
     return {
         "source_id": source.reference, "status": source.status,
         "verification_basis": source.verification_basis,
         "supply": (f"supply:{source.category_slug}/{source.brand_slug}"
                    if source.category_slug else None),
+        # Evidence recorded for a proposed relationship before its catalogue entry existed;
+        # publication points it at the created entry (linked_supply_id).
+        "for_proposed_relationship": evidence_access.kind(source) == evidence_access.PENDING,
+        # entry (the entry's evidence register), pending (private research for a proposed
+        # relationship: its recorder and publishers only) or historical (its entry was deleted).
+        "evidence_kind": evidence_access.kind(source),
+        "linked_supply_id": source.supply_id,
         "manufacturer": source.manufacturer, "title": source.title, "url": source.url,
         "document_type": source.document_type, "market": source.market,
         "publication_year": source.publication_year, "edition": source.edition,
         "pages": source.pages, "models_covered": source.models_covered,
         "applies_to_field": source.applies_to_field, "claim": source.claim,
         "verified_on": source.verified_on.isoformat() if source.verified_on else None,
-        "supersedes": source.supersedes.reference if source.supersedes_id else None,
+        "supersedes": superseded.reference if superseded is not None else None,
         "recorded_by": source.recorded_by_username if show_people else None,
         "oauth_client": source.oauth_client_name if show_people else None,
         "recorded_at": source.created.isoformat(), "notes": source.notes,
@@ -53,12 +66,25 @@ def summary(source: TechnicalSource, *, show_people: bool = True) -> dict:
 def record_source(user, *, resource_id, title, status, document_type="unknown", manufacturer="",
                   url="", market="", publication_year=None, edition="", pages="",
                   models_covered="", applies_to_field="", claim="", verified_on=None, notes="",
-                  supersedes="", change_ids=None, oauth_client=None, channel="mcp") -> dict:
+                  supersedes="", change_ids=None, oauth_client=None, channel="mcp",
+                  expansion_scope=None) -> dict:
     require_propose(user)
-    resolved = resolve(resource_id)
-    if resolved.resource_type != "supply":
+    target = None
+    try:
+        resolved = resolve(resource_id)
+    except ContentNotFound:
+        # Not an existing entry: evidence for a PROPOSED new relationship between an existing
+        # live category and an existing brand, recorded before its row exists (catalogue
+        # expansion). No placeholder row is created; the source names the cell by identity.
+        target = expansion.target_for_resource_id(resource_id)
+        if target is None:
+            raise
+        require_expand(user, expansion_scope)
+        resolved = None
+    if resolved is not None and resolved.resource_type != "supply":
         raise ContentError("Sources are recorded against catalogue entries (supply:<category>/"
                            "<brand>).")
+    category, brand = target if target else (resolved.obj.category, resolved.obj.brand)
     values = {"manufacturer": manufacturer, "title": title, "url": url, "market": market,
               "edition": edition, "pages": pages, "models_covered": models_covered,
               "applies_to_field": applies_to_field, "claim": claim, "notes": notes}
@@ -101,22 +127,43 @@ def record_source(user, *, resource_id, title, status, document_type="unknown", 
     previous = None
     if supersedes:
         previous = TechnicalSource.objects.filter(reference=str(supersedes).strip()).first()
-        if previous is None:
+        if previous is None or not evidence_access.may_use(user, previous):
+            # Someone else's private research reads exactly like a source that does not exist:
+            # a reference is not a key to change another person's evidence.
             raise ContentNotFound(f"No source {supersedes}.")
-        if previous.supply_id != resolved.obj.pk:
+        pending_same_cell = (evidence_access.kind(previous) == evidence_access.PENDING
+                             and previous.category_id == category.pk
+                             and previous.brand_id == brand.pk)
+        same = pending_same_cell if target else (
+            previous.supply_id == resolved.obj.pk or pending_same_cell)
+        if not same:
             raise ContentError("A source can only supersede a source of the same catalogue entry.")
     changes = []
     if change_ids:
         if not isinstance(change_ids, list):
             raise ContentError("change_ids must be a list.")
-        changes = list(ContentChange.objects.filter(
+        wanted = ContentChange.objects.filter(
             uuid__in=[c for c in change_ids if _is_uuid(c)], status=ContentChange.PROPOSED,
-            resource_type="supply", object_pk=resolved.obj.pk))
+            resource_type="supply")
+        wanted = wanted.select_related("batch")
+        changes = list(wanted.filter(kind=ContentChange.CREATE,
+                                     target_key=expansion.target_key(category.pk, brand.pk))
+                       if target else wanted.filter(object_pk=resolved.obj.pk))
+        hidden = [str(c.uuid) for c in changes if not visible_to(user, c.batch.created_by_id)]
+        if hidden:
+            # Evidence is part of a proposal: only its author, or a publisher reviewing it, may
+            # link a source to it (a "conflicting" source would block someone else's work).
+            raise ContentPermissionRefused("change_ids name proposals in another person's batch; "
+                                           "only its author or a publisher can link evidence "
+                                           "to them.")
         if len(changes) != len(change_ids):
             raise ContentError("change_ids must name proposed changes of this same catalogue "
-                               "entry.")
-        other = [str(c.uuid) for c in changes
-                 if values["applies_to_field"] and c.field != values["applies_to_field"]]
+                               "entry" + (" (the creation proposal for this category and brand)"
+                                          if target else "") + ".")
+        # A creation proposal carries every field; a field-specific source is evidence for that
+        # one field of it (the publication checks each claim separately).
+        other = [str(c.uuid) for c in changes if c.kind != ContentChange.CREATE
+                 and values["applies_to_field"] and c.field != values["applies_to_field"]]
         if other:
             raise ContentError(f"This source applies only to {values['applies_to_field']}; it "
                                f"cannot be evidence for changes of other fields ({', '.join(other)}).")
@@ -132,9 +179,32 @@ def record_source(user, *, resource_id, title, status, document_type="unknown", 
                 raise ContentError("A change named in change_ids is no longer proposed (it was "
                                    "published, withdrawn or replaced meanwhile). Nothing was "
                                    "recorded.")
+        from catalog.models import ProductCategory, Supply
+        # Lock order shared with executions and the admin form: batch, category, then sources.
+        # The category row is the lock a publication holds while it creates rows in it: taken
+        # here, the existence check below is exact (a source is recorded against the entry once
+        # it exists), and superseding a source never interleaves with a publication of it.
+        ProductCategory.objects.select_for_update().filter(pk=category.pk).first()
+        if previous is not None:
+            # The superseded row is locked as an execution locks the evidence it rests on: a
+            # source cannot become superseded between a publication's evidence check and its
+            # commit (the publication either committed first, or sees the new status and stops).
+            previous = TechnicalSource.objects.select_for_update().get(pk=previous.pk)
+        if target:
+            from .permissions import ContentConflict
+            if Supply.objects.filter(category=category, brand=brand).exists():
+                raise ContentConflict(f"{brand.name} was added to {category.name_en} meanwhile. "
+                                      "Nothing was recorded; record the source against the "
+                                      f"existing entry supply:{category.slug}/{brand.slug}.")
         source = TechnicalSource.objects.create(
-            supply=resolved.obj, category_slug=resolved.obj.category.slug,
-            brand_slug=resolved.obj.brand.slug, document_type=document_type,
+            # The category/brand identity is stored only for evidence of a PROPOSED relationship
+            # (no entry yet). A source of an existing entry is identified by the entry; if that
+            # entry is ever deleted (SET_NULL), the source must not turn into pending-cell
+            # evidence that nobody with expansion authority recorded.
+            supply=resolved.obj if resolved is not None else None,
+            category=category if target else None, brand=brand if target else None,
+            category_slug=category.slug,
+            brand_slug=brand.slug, document_type=document_type,
             publication_year=year, verified_on=when, status=status, supersedes=previous,
             recorded_by=user, recorded_by_username=user.get_username(), channel=channel,
             oauth_client_id=getattr(oauth_client, "client_id", "") or "",
@@ -145,8 +215,12 @@ def record_source(user, *, resource_id, title, status, document_type="unknown", 
                 status=TechnicalSource.SUPERSEDED)
         for change in changes:
             change.sources.add(source)
-    return {"source": summary(source), "linked_change_ids": [str(c.uuid) for c in changes],
-            "note": HONESTY}
+    out = {"source": summary(source), "linked_change_ids": [str(c.uuid) for c in changes],
+           "note": HONESTY}
+    if target:
+        out["note"] += (" Recorded for a proposed relationship that does not exist yet; it is "
+                        "linked to the catalogue entry when a publication creates it.")
+    return out
 
 
 def _is_uuid(value):
@@ -162,24 +236,49 @@ def list_sources(user, *, resource_id="", change_id="", include_superseded=True)
     require_view(user)
     qs = TechnicalSource.objects.select_related("supersedes")
     if resource_id:
-        resolved = resolve(resource_id)
-        if resolved.resource_type != "supply":
-            raise ContentError("Sources belong to catalogue entries (supply:<category>/<brand>).")
-        qs = qs.filter(supply=resolved.obj)
-        legacy = {"short_source": resolved.obj.source, "source_type": resolved.obj.source_type}
+        try:
+            resolved = resolve(resource_id)
+        except ContentNotFound:
+            target = expansion.target_for_resource_id(resource_id)
+            if target is None:
+                raise
+            resolved = None
+            qs = qs.filter(supply__isnull=True, category=target[0], brand=target[1])
+            legacy = None
+        if resolved is not None:
+            if resolved.resource_type != "supply":
+                raise ContentError("Sources belong to catalogue entries (supply:<category>/"
+                                   "<brand>).")
+            # The entry's evidence, and research recorded for this category and brand before
+            # the entry existed that no publication linked to it (someone else's proposal may
+            # have created the entry). Research stays its recorder's: the filter below shows it
+            # only to them and to publishers, so it is never lost and never disclosed.
+            from django.db.models import Q
+            obj = resolved.obj
+            qs = qs.filter(Q(supply=obj) | Q(supply__isnull=True, category_id=obj.category_id,
+                                             brand_id=obj.brand_id))
+            legacy = {"short_source": resolved.obj.source,
+                      "source_type": resolved.obj.source_type}
     elif change_id:
-        if not _is_uuid(change_id):
+        change = ContentChange.objects.filter(uuid=change_id).select_related("batch").first() \
+            if _is_uuid(change_id) else None
+        if change is None or not visible_to(user, change.batch.created_by_id):
+            # A change in a batch this person may not open reads as a change that does not
+            # exist, as the batch itself does (proposals.get_batch).
             raise ContentNotFound(f"No change {change_id}.")
-        qs = qs.filter(changes__uuid=change_id)
+        qs = qs.filter(changes=change)
         legacy = None
     else:
         raise ContentError("Give resource_id or change_id.")
+    # One rule for every path (sitecontent.evidence_access): entry evidence for every viewer,
+    # pending research for its recorder and publishers, historical rows for audit roles.
+    qs = qs.filter(evidence_access.readable(user)).distinct()
     if not include_superseded:
         qs = qs.exclude(status=TechnicalSource.SUPERSEDED)
     total = qs.count()
-    rows = list(qs[:MAX_SOURCES])
+    rows = list(qs.order_by("-created", "-pk")[:MAX_SOURCES])  # newest first, as before
     people = may_see_others(user)
-    return {"sources": [summary(s, show_people=people or s.recorded_by_id == user.pk)
-                        for s in rows],
+    return {"sources": [summary(s, show_people=people or s.recorded_by_id == user.pk,
+                                viewer=user) for s in rows],
             "total": total, "truncated": total > MAX_SOURCES,
             "legacy_short_source": legacy, "note": HONESTY}

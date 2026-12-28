@@ -65,6 +65,8 @@ behind it already had.
 | `albums:publish` | **only by ticking Publishing albums**, with the Albums box | Prepare and execute an album publication |
 | `albums:unpublish` | **only by ticking Unpublishing albums**, with the Albums box | Prepare and execute an album unpublication |
 | `gallery:feed` | **only by ticking Gallery feed** (P3), offered to accounts with *approve field photos* | Prepare and execute showing or hiding a photograph's own feed card |
+| `content:read` / `content:write` / `content:publish` / `content:restore` | **only by ticking the Website content boxes**, offered to role holders | Content MCP ([content-mcp.md](content-mcp.md)) |
+| `content:expand` | **only by ticking Adding brands to product categories**, with the content box, offered to *Catalogue expanders* | Propose and publish new brand-category relationships ([content-mcp-catalogue-expansion.md](content-mcp-catalogue-expansion.md)) |
 | `offline_access` | on request | Refresh tokens |
 
 `offline_access` is understood but deliberately not listed in the resource's `scopes_supported`,
@@ -119,9 +121,12 @@ tools behind `OPAL_MCP_ALBUMS_ENABLED`. Those seventeen are specified in
 `opal_gallery_prepare_publication` / `opal_gallery_publish` refuse items of a batch started for
 an album: those reach the site only through their album.
 
-Content MCP adds eighteen `opal_content_*` tools behind `OPAL_MCP_CONTENT_ENABLED` and the
+Content MCP adds nineteen `opal_content_*` tools behind `OPAL_MCP_CONTENT_ENABLED` and the
 consent-only `content:*` scopes, for existing website content (catalogue, FAQ, page text,
-working hours). They are specified in [content-mcp.md](content-mcp.md).
+working hours), including the read-only `opal_content_catalogue_matrix`. They are specified in
+[content-mcp.md](content-mcp.md). Catalogue expansion (P4.1) adds a twentieth,
+`opal_content_add_supply`, behind `OPAL_MCP_CATALOGUE_EXPANSION_ENABLED` and `content:expand`
+([content-mcp-catalogue-expansion.md](content-mcp-catalogue-expansion.md)).
 
 | Tool | Scope | Read-only | Flag |
 |---|---|---|---|
@@ -407,6 +412,7 @@ OPAL_MCP_UNPUBLICATION_ENABLED=0            # let MCP clients take photographs o
 OPAL_MCP_ALBUMS_ENABLED=0                   # P3: album management over MCP (docs/mcp-albums.md)
 OPAL_MCP_CONTENT_ENABLED=0                  # Content MCP: existing website content (docs/content-mcp.md)
 OPAL_CONTENT_PUBLISHING_POLICY=bulk_publishing  # only Policy 2 exists; others fail closed
+OPAL_MCP_CATALOGUE_EXPANSION_ENABLED=0      # P4.1: new brand-category relationships (needs content on)
 
 OPAL_MCP_ATTACHMENT_UPLOAD_ENABLED=0        # experimental: accept a chat attachment (ChatGPT)
 OPAL_MCP_ATTACHMENT_HOSTS=                  # exact hosts a download URL may be on; empty = none

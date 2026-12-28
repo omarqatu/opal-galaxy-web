@@ -22,7 +22,10 @@ from sitemcp.oauth import AccessToken, OAuthClient
 CONTENT_NAMES = {t["name"] for t in CONTENT_TOOLS}
 READ_TOOLS = {"opal_content_capabilities", "opal_content_list", "opal_content_get",
               "opal_content_get_catalogue", "opal_content_get_sources",
-              "opal_content_get_history", "opal_content_validate", "opal_content_audit"}
+              "opal_content_get_history", "opal_content_validate", "opal_content_audit",
+              "opal_content_catalogue_matrix"}
+# Listed only with the catalogue expansion flag on (P4.1), which is off here.
+EXPANSION_ONLY = {"opal_content_add_supply"}
 
 
 class FlagTests(ContentTestCase):
@@ -55,7 +58,7 @@ class FlagTests(ContentTestCase):
     def test_flag_on_lists_the_tools_the_token_can_reach(self):
         listed = self.rpc("tools/list", access=self.token(self.publisher)).json()
         names = {t["name"] for t in listed["result"]["tools"]}
-        self.assertEqual(names & CONTENT_NAMES, CONTENT_NAMES)
+        self.assertEqual(names & CONTENT_NAMES, CONTENT_NAMES - EXPANSION_ONLY)
         read_only = self.rpc("tools/list", access=self.token(
             self.viewer, scope="gallery:read content:read")).json()
         names = {t["name"] for t in read_only["result"]["tools"]}
@@ -230,7 +233,8 @@ class ConsentTests(ContentTestCase):
         self.assertEqual(
             set(self.grant(self.restorer, "gallery:read", grant_content="yes",
                            grant_content_publish="yes", grant_content_restore="yes"))
-            & set(oauth.CONTENT_SCOPES), set(oauth.CONTENT_SCOPES))
+            & set(oauth.CONTENT_SCOPES), set(oauth.CONTENT_SCOPES) - {oauth.CONTENT_EXPAND_SCOPE})
+        # content:expand needs its own box and the Catalogue expanders role (P4.1).
 
     def test_publish_needs_its_own_box(self):
         granted = self.grant(self.publisher, "gallery:read", grant_content="yes")

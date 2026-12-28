@@ -13,17 +13,27 @@ from __future__ import annotations
 
 from django.conf import settings
 
-from sitecontent import (audit, operations, permissions, proposals, registry, resources,
-                         sources, validation)
+from catalog.models import SOURCE_TYPES
+
+from sitecontent import (audit, expansion, operations, permissions, proposals, registry,
+                         resources, sources, validation)
 from sitecontent.models import ContentOperation
 
 from . import tools as _tools
-from .oauth import (CONTENT_PUBLISH_SCOPE, CONTENT_READ_SCOPE, CONTENT_RESTORE_SCOPE,
-                    CONTENT_WRITE_SCOPE)
+from .oauth import (CONTENT_EXPAND_SCOPE, CONTENT_PUBLISH_SCOPE, CONTENT_READ_SCOPE,
+                    CONTENT_RESTORE_SCOPE, CONTENT_WRITE_SCOPE)
 
 
 def _client(extra):
     return _tools._client_of(extra)
+
+
+def _expand_scope(extra):
+    """Whether the calling token holds content:expand (None when called without a token, as the
+    services' own tests and a future API with its own authorisation do). Passed to every service
+    that can create or publish a new catalogue relationship, which re-checks it itself."""
+    token = (extra or {}).get("_token")
+    return None if token is None else token.has_scope(CONTENT_EXPAND_SCOPE)
 
 
 def _run(function, *args, **kwargs):
@@ -40,7 +50,12 @@ CONTENT_INSTRUCTIONS = (
     "opal_content_propose_changes), record evidence with opal_content_record_source, then "
     "opal_content_prepare_publication, read the summary back, ask plainly, and call "
     "opal_content_publish only on a clear yes. Never invent model numbers, capacities or "
-    "refrigerants; never derive nominal tons; contact details cannot be changed.")
+    "refrigerants; never derive nominal tons; contact details cannot be changed. Catalogue "
+    "expansion, where enabled: opal_content_catalogue_matrix shows which brands each category "
+    "lists; a missing (not_associated) cell is NOT evidence that the manufacturer offers the "
+    "product or that Opal supplies it, so propose a new relationship with opal_content_add_supply "
+    "only when the person asks for it, with sources, and say plainly in the summary that it adds "
+    "a new commercial catalogue relationship.")
 
 _WORKFLOW = (
     "Workflow: audit -> create batch -> propose -> record sources -> prepare publication -> "
@@ -49,8 +64,9 @@ _WORKFLOW = (
 
 
 # ---------------------------------------------------------------- read and discovery
-def capabilities(user, *, resource_type="", **_):
+def capabilities(user, *, resource_type="", **extra):
     permissions.require_view(user)
+    scope = _expand_scope(extra)
     if resource_type:
         if resource_type not in registry.RESOURCES:
             raise _tools.ToolError(f"Unknown resource_type. One of: {', '.join(registry.RESOURCES)}.")
@@ -63,7 +79,33 @@ def capabilities(user, *, resource_type="", **_):
         "your_permissions": {"view": permissions.may_view(user),
                              "propose": permissions.may_propose(user),
                              "publish": permissions.may_publish(user),
-                             "restore": permissions.may_restore(user)},
+                             "restore": permissions.may_restore(user),
+                             "expand_catalogue": permissions.may_expand(user, scope),
+                             "publish_new_relationships": permissions.may_publish_expansion(
+                                 user, scope)},
+        "catalogue_expansion": {
+            "enabled": permissions.expansion_enabled(),
+            "you_may_propose": permissions.may_expand(user, scope),
+            "restriction": permissions.expansion_refusal(user, scope),
+            "what_it_is": "Proposing and publishing a NEW relationship between an existing brand "
+                          "and an existing published category (a new catalogue entry). Brands, "
+                          "categories, slugs, images and ordering are never created or changed, "
+                          "and no relationship is ever deleted.",
+            "workflow": "opal_content_catalogue_matrix (relationship=missing) -> person decides "
+                        "which to add -> opal_content_record_source for "
+                        "supply:<category>/<brand> -> opal_content_add_supply (source_ids) -> "
+                        "opal_content_review_batch -> opal_content_prepare_publication -> read "
+                        "the NEW relationships back separately -> clear yes -> "
+                        "opal_content_publish.",
+            "commercial_note": expansion.COMMERCIAL_NOTE,
+            "evidence_rule": "Each technical claim of a new entry (models_text always; specs when "
+                             "shown; each tonnage bound set) needs a linked source recorded for "
+                             "exactly that category and brand, with status verified or "
+                             "partially_verified, for that field or the whole entry. "
+                             "pending=true hides specs but never waives the models evidence.",
+            "restoration": "Restoring a publication never deletes a relationship it created; "
+                           "those are reported as non-restorable and stay published.",
+        },
         "catalogue_formatting": {
             "models_text": "One line; items separated by ' · ' (U+0020 U+00B7 U+0020); group "
                            "headings 'Heading: ' (capital A-Z first, 2-41 chars, then colon and "
@@ -98,6 +140,19 @@ def list_content(user, *, resource_type, brand="", category="", search="", missi
 def get_content(user, *, resource_id, **_):
     permissions.require_view(user)
     return _run(lambda: resources.describe(resources.resolve(resource_id)))
+
+
+def catalogue_matrix(user, *, brand="", category="", relationship="all", page=1, page_size=None,
+                     **extra):
+    return _run(expansion.catalogue_matrix, user, brand=brand, category=category,
+                relationship=relationship, page=page, page_size=page_size,
+                scope_granted=_expand_scope(extra))
+
+
+def add_supply(user, *, batch_id="", entries, validate_only=False, **extra):
+    return _run(expansion.add_supply, user, batch_id=batch_id, entries=entries,
+                validate_only=bool(validate_only), oauth_client=_client(extra),
+                scope_granted=_expand_scope(extra))
 
 
 def get_catalogue(user, *, category="", brand="", **_):
@@ -164,7 +219,8 @@ def review_batch(user, *, batch_id, withdraw_change_ids=None, link_source_ids=No
 def record_source(user, *, resource_id, title, status, **kwargs):
     extra = {"_token": kwargs.pop("_token", None)}
     return _run(sources.record_source, user, resource_id=resource_id, title=title,
-                status=status, oauth_client=_client(extra), **kwargs)
+                status=status, oauth_client=_client(extra),
+                expansion_scope=_expand_scope(extra), **kwargs)
 
 
 # ---------------------------------------------------------------- publication and restoration
@@ -174,11 +230,15 @@ def prepare_publication(user, *, batch_id, include_change_ids=None, exclude_chan
     summary = _run(operations.prepare_publication, user, batch_id=batch_id,
                    include_change_ids=include_change_ids, exclude_change_ids=exclude_change_ids,
                    exclude_categories=exclude_categories, exclude_brands=exclude_brands,
-                   exclude_resource_types=exclude_resource_types, oauth_client=_client(extra))
+                   exclude_resource_types=exclude_resource_types, oauth_client=_client(extra),
+                   expansion_scope=_expand_scope(extra))
     summary["next_step"] = (
         "Read this summary back to the person in their language: what will change (before and "
         "after), where it appears, what is excluded and why, and that it is visible immediately. "
-        "Then ask plainly whether to publish exactly this selection. Call opal_content_publish "
+        "If catalogue.B_new_commercial_relationships lists any, read them out SEPARATELY as new "
+        "commercial relationships (brand, category, models, specifications, sources and evidence "
+        "status) and say that publishing them means Opal offers those brands in those "
+        "categories. Then ask plainly whether to publish exactly this selection. Call opal_content_publish "
         "with operation_id and confirmation_reference only after a clear yes. Any change to the "
         "selection needs a fresh preparation and a fresh yes.")
     return summary
@@ -187,7 +247,8 @@ def prepare_publication(user, *, batch_id, include_change_ids=None, exclude_chan
 def publish(user, *, operation_id, confirmation_reference, **extra):
     return _run(operations.execute, user, operation_id=operation_id,
                 confirmation_reference_given=confirmation_reference,
-                kind=ContentOperation.PUBLISH, oauth_client=_client(extra))
+                kind=ContentOperation.PUBLISH, oauth_client=_client(extra),
+                expansion_scope=_expand_scope(extra))
 
 
 def prepare_restoration(user, *, operation_id, resource_ids=None, fields=None, **extra):
@@ -195,7 +256,9 @@ def prepare_restoration(user, *, operation_id, resource_ids=None, fields=None, *
                    resource_ids=resource_ids, fields=fields, oauth_client=_client(extra))
     summary["next_step"] = (
         "Read the restoration summary back: current value, value it would return to, and anything "
-        "excluded because it changed later. Ask plainly; call opal_content_restore only after a "
+        "excluded because it changed later. Say clearly when restoration_scope lists "
+        "non_restorable_creations: those catalogue relationships stay published, so this is not a "
+        "full restoration. Ask plainly; call opal_content_restore only after a "
         "clear yes.")
     return summary
 
@@ -218,6 +281,7 @@ _GROUPS = {"type": "array", "description": "Structured series/models: [{heading,
 _ROWS = {"type": "array", "items": _S,
          "description": "Specification rows, one string per row, no empty rows."}
 _RESOURCE_TYPES = list(registry.RESOURCES)
+_SOURCE_TYPES = [c[0] for c in SOURCE_TYPES]
 
 
 def _guarded(handler):
@@ -229,7 +293,7 @@ def _guarded(handler):
 
 
 def _tool(name, scope, description, properties, required, handler, *, read_only=False,
-          destructive=False):
+          destructive=False, hidden_unless=None):
     return {
         "name": name, "scope": scope, "description": description,
         "inputSchema": {"type": "object", "properties": properties, "required": required,
@@ -237,7 +301,7 @@ def _tool(name, scope, description, properties, required, handler, *, read_only=
         "annotations": {"readOnlyHint": read_only, "destructiveHint": destructive,
                         "openWorldHint": False},
         "handler": _guarded(handler),
-        "hidden_unless": permissions.content_enabled,
+        "hidden_unless": hidden_unless or permissions.content_enabled,
     }
 
 
@@ -265,6 +329,18 @@ CONTENT_TOOLS = [
           "working_hours, working_day:friday): live values, whether its boundary has an "
           "unpublished draft, public locations, and pending proposals. Read-only.",
           {"resource_id": _S}, ["resource_id"], get_content, read_only=True),
+    _tool("opal_content_catalogue_matrix", CONTENT_READ_SCOPE,
+          "Which brands each published product category lists, as a matrix of existing and "
+          "missing relationships, paginated (max 100 cells per page). Filter by brand and/or "
+          "category slug and relationship=all|existing|missing|proposed. Each cell says "
+          "relationship (existing or not_associated), its resource_id or proposed_resource_id, "
+          "public visibility, publication boundary, and -- for missing cells -- "
+          "commercial_availability: not_verified and requires_commercial_confirmation: true, plus "
+          "any unpublished creation proposals you may see. A missing cell is a fact about the "
+          "website only: NEVER describe it as a product the manufacturer makes or Opal supplies. "
+          "Read-only.",
+          {"brand": _S, "category": _S, "relationship": {"type": "string", "enum": list(
+              expansion.RELATIONSHIPS)}, **_PAGE}, [], catalogue_matrix, read_only=True),
     _tool("opal_content_get_catalogue", CONTENT_READ_SCOPE,
           "The catalogue from one side: category=<slug> lists its brand rows; brand=<slug> lists "
           "its product categories. Includes models_text, specs, pending, tonnage, short source "
@@ -327,6 +403,32 @@ CONTENT_TOOLS = [
                   "specification_rows": _ROWS, "source_ids": _LIST, "rationale": _S},
               "required": ["resource_id"]}}},
           ["batch_id", "changes"], propose_changes),
+    _tool("opal_content_add_supply", CONTENT_EXPAND_SCOPE,
+          "Propose NEW catalogue relationships (an existing brand in an existing published "
+          "category) in a batch, up to 50 per call: entries [{category, brand, model_groups "
+          "(preferred) or models_text, specification_rows or specs, pending, nominal_tons_min, "
+          "nominal_tons_max, source, source_type, source_ids, rationale, commercial_note}]. "
+          "Copy model names, capacities and refrigerants exactly as the manufacturer writes them; "
+          "never invent or derive them; pending=true when exact specifications are confirmed on "
+          "the quote. batch_id is required unless validate_only=true. One entry per category "
+          "and brand per call. Per-entry results: proposed, replaced (same cell proposed again "
+          "in this batch), unchanged (identical retry), already_exists (the brand is already "
+          "listed: update it with opal_content_propose_changes instead), rejected, or valid "
+          "(validate_only). validate_only=true checks and previews (expected English/Arabic "
+          "rendering) without saving. Nothing is public and no "
+          "catalogue entry exists until a publication is prepared, read back, confirmed and "
+          "executed; the change_id is the proposal's identity until then. Withdraw with "
+          "opal_content_review_batch. Only when the person asked to add these relationships.",
+          {"batch_id": _S, "validate_only": {"type": "boolean"}, "entries": {
+              "type": "array", "items": {"type": "object", "properties": {
+                  "category": _S, "brand": _S, "model_groups": _GROUPS, "models_text": _S,
+                  "specification_rows": _ROWS, "specs": _S, "pending": {"type": "boolean"},
+                  "nominal_tons_min": {"type": ["number", "string", "null"]},
+                  "nominal_tons_max": {"type": ["number", "string", "null"]},
+                  "source": _S, "source_type": {"type": "string", "enum": _SOURCE_TYPES},
+                  "source_ids": _LIST, "rationale": _S, "commercial_note": _S},
+                  "required": ["category", "brand"], "additionalProperties": False}}},
+          ["entries"], add_supply, hidden_unless=permissions.expansion_enabled),
     _tool("opal_content_add_faq", CONTENT_WRITE_SCOPE,
           "Propose a new FAQ in the existing collection (added last). Give question and answer in "
           "English and formal Modern Standard Arabic. featured defaults to false: it will appear "
@@ -348,7 +450,10 @@ CONTENT_TOOLS = [
            "link_to_change_ids": _LIST, "close": {"type": "boolean"}}, ["batch_id"],
           review_batch),
     _tool("opal_content_record_source", CONTENT_WRITE_SCOPE,
-          "Record technical evidence for a catalogue entry (supply:<category>/<brand>): title, "
+          "Record technical evidence for a catalogue entry (supply:<category>/<brand>) -- also "
+          "for a PROPOSED new relationship that does not exist yet (catalogue expansion; then "
+          "change_ids may name its creation proposal, and the source is linked to the entry when "
+          "publication creates it): title, "
           "url, document_type (manufacturer_catalogue, official_site, distributor, unknown), "
           "manufacturer, market/region, publication_year, edition, pages, models_covered, "
           "applies_to_field, claim, verified_on, status (verified, partially_verified, "

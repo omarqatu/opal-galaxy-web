@@ -33,6 +33,9 @@ VIEW = "sitecontent.view_content"
 PROPOSE = "sitecontent.propose_content"
 PUBLISH = "sitecontent.publish_content"
 RESTORE = "sitecontent.restore_content"
+#: Proposing and publishing NEW brand x category relationships (catalogue expansion). Its own
+#: permission: editing existing relationships never implied adding commercial ones.
+EXPAND = "sitecontent.expand_catalogue"
 
 
 class ContentError(Exception):
@@ -57,6 +60,12 @@ class ContentConflict(ContentError):
 
 def content_enabled() -> bool:
     return bool(getattr(settings, "OPAL_MCP_CONTENT_ENABLED", False))
+
+
+def expansion_enabled() -> bool:
+    """Catalogue expansion is on only when Content MCP itself is on as well."""
+    return content_enabled() and bool(getattr(settings, "OPAL_MCP_CATALOGUE_EXPANSION_ENABLED",
+                                              False))
 
 
 def require_enabled():
@@ -84,6 +93,51 @@ def may_publish(user) -> bool:
 
 def may_restore(user) -> bool:
     return _has(user, RESTORE)
+
+
+def may_expand(user, scope_granted=None) -> bool:
+    """May this account, through this connection, propose new catalogue relationships?
+
+    Four things, none implying another: the two flags, the account's own expand_catalogue and
+    propose_content permissions, and -- when the call came through an OAuth token -- the
+    consent-only content:expand scope on that token (``scope_granted``; None for a direct service
+    call that has no token, as in the admin or a future API with its own authorisation)."""
+    return (expansion_enabled() and _has(user, EXPAND) and _has(user, PROPOSE)
+            and scope_granted is not False)
+
+
+def may_publish_expansion(user, scope_granted=None) -> bool:
+    """Publishing a new relationship needs publication authority AND expansion authority."""
+    return may_expand(user, scope_granted) and may_publish(user)
+
+
+def expansion_refusal(user, scope_granted=None) -> str | None:
+    """Why this account/connection may not expand the catalogue, or None. Phrased for a person."""
+    if not content_enabled():
+        return ("Content management through MCP is switched off on this site "
+                "(OPAL_MCP_CONTENT_ENABLED).")
+    if not expansion_enabled():
+        return ("Catalogue expansion (adding a new brand to a product category) is switched off "
+                "on this site (OPAL_MCP_CATALOGUE_EXPANSION_ENABLED). Existing catalogue entries "
+                "can still be updated.")
+    if scope_granted is False:
+        return ("This connection was not authorised for catalogue expansion (the content:expand "
+                "scope). Reconnect the connector and tick the catalogue expansion box.")
+    if not _has(user, PROPOSE):
+        return ("This account cannot prepare content changes. It needs the 'Content editors' "
+                "role (sitecontent.propose_content).")
+    if not _has(user, EXPAND):
+        return ("This account cannot add new brand-category relationships. It needs the "
+                "'Catalogue expanders' group (sitecontent.expand_catalogue), granted "
+                "individually by an administrator.")
+    return None
+
+
+def require_expand(user, scope_granted=None):
+    require_enabled()
+    problem = expansion_refusal(user, scope_granted)
+    if problem:
+        raise (ContentDisabled if not expansion_enabled() else ContentPermissionRefused)(problem)
 
 
 def may_see_others(user) -> bool:
@@ -143,6 +197,7 @@ def native_publish_allowed(user, boundary_obj) -> bool:
 VIEWERS = "Content viewers"
 EDITORS = "Content editors"
 PUBLISHERS = "Content publishers"
+EXPANDERS = "Catalogue expanders"
 
 
 @dataclass(frozen=True)
@@ -171,6 +226,13 @@ ROLES = (
          "need the account's existing Wagtail page publish permission, catalog.change_brand or "
          "core.change_contactnumbers, which this role does not grant. Restoring needs "
          "restore_content, granted individually."),
+    # Catalogue expansion is a group of its own holding exactly one permission, so that no
+    # existing group (and so no existing account) gains it when this command is run. It is useful
+    # only together with Content editors (to propose) or Content publishers (to publish).
+    Role(EXPANDERS, (("sitecontent", "expand_catalogue"),), (),
+         "Adds new brand-category relationships (catalogue expansion). Only together with "
+         "Content editors (propose) or Content publishers (publish). Nobody is added to it by "
+         "this command."),
 )
 
 #: Never granted by the command; listed so the omission reads as a decision.

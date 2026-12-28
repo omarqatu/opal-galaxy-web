@@ -405,7 +405,9 @@ def audit_publication(user, *, operation_id="", render=True) -> dict:
             results.append(entry)
             ok = False
             continue
-        if item.kind == "create":
+        if item.kind == "create" and item.resource_type == "supply":
+            ok = _audit_created_supply(entry, item, resolved) and ok
+        elif item.kind == "create":
             entry["persisted"] = True
             entry["current_value"] = {n: to_canonical(registry.model_field("faq", n),
                                                       getattr(resolved.obj, n))
@@ -463,6 +465,37 @@ def audit_publication(user, *, operation_id="", render=True) -> dict:
                                    "in English and Arabic inside the application. NOT verified: "
                                    "the externally served website, caches or any CDN."),
             "read_only": True, "limitation": LIMITATION}
+
+
+def _audit_created_supply(entry, item, resolved) -> bool:
+    """A catalogue relationship created by publication: still there, in the right category and
+    brand, once, with the approved values and its evidence pointed at it. Returns whether every
+    check passed (a later edit is reported as changed_after_publication, not as a failure)."""
+    from catalog.models import Supply
+
+    from .expansion import FIELDS, public_locations_for
+    obj = resolved.obj
+    intended = {k: v for k, v in (item.after_value or {}).items() if k in FIELDS}
+    now = {n: to_canonical(registry.model_field("supply", n), getattr(obj, n)) for n in FIELDS}
+    identity = (obj.brand_id == (item.after_value or {}).get("brand")
+                and f"productcategory:{obj.category_id}" == item.boundary)
+    rows = Supply.objects.filter(category_id=obj.category_id, brand_id=obj.brand_id).count()
+    linked = set(obj.technical_sources.values_list("reference", flat=True))
+    entry.update({
+        "current_value": now, "persisted": True, "changed_since": now != intended,
+        "new_commercial_relationship": True, "supply_id": obj.pk,
+        "identity_verified": identity, "duplicate_rows": rows - 1,
+        "sources_linked_to_entry": sorted(linked),
+        "sources_verified": set(item.source_references or []) <= linked,
+        "public_locations": public_locations_for(obj.category, obj.brand),
+        "editorial_findings": ([{
+            "code": "category_capacity_range_review", "severity": "info",
+            "explanation": f"The {obj.category.name_en} category's capacity range "
+                           f"({obj.category.capacity_range!r}) was not changed when "
+                           f"{obj.brand.name} was added. Check it still describes the category.",
+            "human_review_required": True}] if obj.category.capacity_range else []),
+    })
+    return identity and rows == 1 and entry["sources_verified"]
 
 
 def compare(user, *, operation_id) -> dict:

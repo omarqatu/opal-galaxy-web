@@ -237,6 +237,15 @@ OPAL_CONTENT_FORBIDDEN_TERMS = [t.strip() for t in os.environ.get(
 # reserved "manual_review" and "autonomous_publishing", or a typo -- refuses every publication.
 OPAL_CONTENT_PUBLISHING_POLICY = os.environ.get("OPAL_CONTENT_PUBLISHING_POLICY",
                                                 "bulk_publishing")
+# Catalogue expansion (docs/content-mcp-catalogue-expansion.md): proposing and publishing NEW
+# brand x category relationships (Supply rows) between an existing brand and an existing, live
+# product category. Off by default, and effective only together with OPAL_MCP_CONTENT_ENABLED.
+# With it off, opal_content_add_supply is neither listed nor callable, no creation proposal is
+# accepted, creations are excluded from preparations and a prepared creation is refused at
+# execution. Read-only matrix discovery stays available under content:read. Turning it on grants
+# nothing by itself: it also needs the consent-only content:expand scope and the
+# sitecontent.expand_catalogue permission.
+OPAL_MCP_CATALOGUE_EXPANSION_ENABLED = env_bool("OPAL_MCP_CATALOGUE_EXPANSION_ENABLED", False)
 
 # The commit this image was built from, set by the Dockerfile at build time. Empty in a checkout
 # that was never built into an image, which is the honest answer there.
