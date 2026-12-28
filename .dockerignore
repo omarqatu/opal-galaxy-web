@@ -12,3 +12,10 @@ staticfiles/
 *.pyc
 .env
 review/screenshots/
+
+# Benchmark harness: measurement tooling, never part of the running site.
+# COPY . . would otherwise put it in the image, along with numpy and the
+# evaluation data, none of which the application imports.
+benchmark/
+review/mcp-phase0-report.md
+review/mcp-phase0-addendum.md
