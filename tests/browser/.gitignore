@@ -1,0 +1,5 @@
+# Real video files used by fixture.py stay outside Git (see README.md).
+*.mp4
+*.webm
+*.mov
+*.m4v
