@@ -1,0 +1,23 @@
+flowchart TB
+  subgraph Model["core: album = placement, never an asset"]
+    AP[(GalleryAlbumPage<br/>Wagtail page, drafts + revisions)] --> AI[(GalleryAlbumItem<br/>photo, sort_order, is_cover)]
+    AI --> PH[(FieldPhoto<br/>approved_for_publication, show_in_feed, archived_at)]
+    VIS["core.visibility<br/>album_is_public = flag on ∧ live ∧ no view restriction ∧ has eligible items"]
+  end
+  subgraph Admin["Wagtail admin"]
+    ED[album editor, chooser, bulk upload]
+    ROLES["gallery_permissions command<br/>Gallery editors / Gallery publishers"]
+  end
+  subgraph MCP["sitemcp album tools (OPAL_MCP_ALBUMS_ENABLED)"]
+    L[list_albums / get_album] --> W[create_album / update_album / add_album_photos / remove / reorder / set_cover<br/>album_version optimistic check]
+    W --> PP[prepare_album_publication<br/>approve_photo_ids] --> PA[publish_album]
+    W --> PUP[prepare_album_unpublication] --> UA[unpublish_album]
+  end
+  ED & W --> AP
+  PA & UA --> VIS
+  T1["core.test_albums · 117"] -.-> Model
+  T2["core.test_album_admin · 177"] -.-> Admin
+  T3["test_albums_service 43 · test_albums_mcp 30"] -.-> L & W
+  T4["test_album_publication 35"] -.-> PP & PA & PUP & UA
+  T5["test_albums_compat 71 · test_albums_final_review 33"] -.-> VIS
+  T6["test_albums_acceptance · 21 (15 business scenarios)"] -.-> MCP

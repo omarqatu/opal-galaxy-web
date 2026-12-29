@@ -1,0 +1,22 @@
+flowchart LR
+  R["read: opal_content_list / get / catalogue_matrix / audit / validate<br/>scope content:read + sitecontent.view_content"]
+  B[opal_content_create_batch] --> P["opal_content_propose_changes<br/>add_supply (expansion flag + content:expand)"]
+  P --> SRC[opal_content_record_source<br/>evidence, pending-source privacy]
+  P & SRC --> PR["opal_content_prepare_publication<br/>confirmation bound to changes + evidence"]
+  PR --> PB["opal_content_publish<br/>policy bulk_publishing only, forbidden terms,<br/>field-level isolation, draft preservation, atomic"]
+  PB --> OP[(ContentOperation / ContentChange<br/>history)]
+  OP --> RS[opal_content_prepare_restoration → opal_content_restore]
+  ADM["Wagtail admin edits<br/>ContentMcpAdminMiddleware / admin_guard"] <-->|"races, stale versions"| PB
+  subgraph Tests["sitecontent.tests · 412"]
+    T1["test_mcp 35 · test_formatting_audit 23"]
+    T2["test_publication 64 · test_hardening 54"]
+    T3["test_transactions 7 · test_admin_concurrency 9 · test_final_concurrency 31"]
+    T4["test_expansion 87 · _hardening 35 · _concurrency 12 · _hardening_concurrency 9"]
+    T5["test_acceptance 25 · test_expansion_acceptance 7 · multiagent 1"]
+    T6["test_performance 3 · test_expansion_performance 2 · test_migrations 8"]
+  end
+  T1 -.-> R
+  T2 -.-> PR & PB & OP
+  T3 -.-> ADM
+  T4 -.-> P & SRC
+  T5 -.-> B & PB & RS

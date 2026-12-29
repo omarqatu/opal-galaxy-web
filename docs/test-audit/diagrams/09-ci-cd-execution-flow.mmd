@@ -1,0 +1,13 @@
+flowchart LR
+  PR[pull_request<br/>any branch, any path] --> T
+  WD[workflow_dispatch<br/>input deploy=true] --> T
+  subgraph T["job: test (ubuntu-latest) — 92 % of workflow time"]
+    direction TB
+    S1[service postgres:17-alpine ≈14 s] --> S2[checkout + setup-python 3.12 ≈5 s]
+    S2 --> S3[pip install -r requirements.txt ≈11 s, cache hit]
+    S3 --> S4[makemigrations --check ≈2 s]
+    S4 --> S5["manage.py test --noinput<br/>2,090 tests, serial, 1,239–1,899 s"]
+  end
+  T -->|dispatch only| B[job: build<br/>buildx → GHCR, GHA cache ≈41 s]
+  B -->|deploy input| D[job: deploy<br/>Coolify webhook ≈5 s]
+  D --> ST[(staging new.opal-galaxy.com)]

@@ -1,0 +1,23 @@
+sequenceDiagram
+  participant R as DiscoverRunner
+  participant PG as PostgreSQL 17 (test_opal)
+  participant TC as TestCase class
+  participant TT as TransactionTestCase
+  R->>PG: CREATE DATABASE + run every migration (once per run, no --keepdb)
+  loop each TestCase class (1,948 tests in 285 classes)
+    R->>TC: setUpClass → BEGIN (class atomic)
+    TC->>PG: setUpTestData() rows (once per class)
+    loop each test
+      TC->>PG: SAVEPOINT
+      TC->>PG: setUp() rows (once per TEST — users are hashed here)
+      TC->>PG: test body
+      TC->>PG: ROLLBACK TO SAVEPOINT
+    end
+    R->>PG: ROLLBACK (class atomic)
+  end
+  loop each TransactionTestCase test (119)
+    TT->>PG: setUp(): rebuild what the last flush removed (roots, seed, users)
+    TT->>PG: test body in autocommit, extra connections per thread
+    TT->>PG: TRUNCATE all tables + post_migrate (flush)
+  end
+  R->>PG: DROP DATABASE

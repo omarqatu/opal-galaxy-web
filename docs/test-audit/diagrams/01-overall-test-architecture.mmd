@@ -1,0 +1,24 @@
+flowchart TB
+  subgraph Runner["python manage.py test --noinput (django DiscoverRunner, serial, one process)"]
+    direction TB
+    D["Discovery: 47 test modules, 4 apps<br/>317 test classes + 16 abstract bases, 2,090 tests"]
+    DB[(test_opal on PostgreSQL 17<br/>created by full migrate each run)]
+    D --> G1 & G2 & G3
+    G1["django.test.TestCase<br/>1,948 tests<br/>class atomic + per-test savepoint"]
+    G2["SimpleTestCase<br/>23 tests, no database"]
+    G3["TransactionTestCase (run last)<br/>119 tests: 39 migration, 64 threaded, 16 commit/autocommit<br/>TRUNCATE flush after every test"]
+    G1 --> DB
+    G3 --> DB
+  end
+  subgraph Apps["Test code by application"]
+    C[core: 820 tests / 11 modules<br/>site, leads, albums, visibility, contact]
+    M[sitemcp: 828 tests / 17 modules<br/>OAuth, MCP tools, batches, publication]
+    S[sitecontent: 412 tests / 17 modules<br/>Content MCP, catalogue expansion]
+    K[catalog: 30 tests / 2 modules]
+  end
+  Apps --> D
+  FS[/"DATA_DIR on disk<br/>media/, private/batches/<br/>never cleaned"/]
+  G1 --> FS
+  G3 --> FS
+  B["tests/browser/homepage_dialogs.js<br/>Playwright, 1 script<br/>NOT run by CI"]:::off
+  classDef off fill:#fff3cd,stroke:#c9a227

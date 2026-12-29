@@ -1,0 +1,17 @@
+flowchart TB
+  subgraph Flow["Production code path under test"]
+    REG["/mcp/register/<br/>dynamic client registration"] --> AUTHZ["consent page<br/>(signed-in Wagtail user, scopes ticked)"]
+    AUTHZ --> CODE["authorization code<br/>PKCE S256, single use, expires"]
+    CODE --> TOK["/mcp/token/<br/>access + refresh, audience = SITE_BASE_URL/mcp, rotation"]
+    TOK --> EP["POST /mcp<br/>Bearer → oauth.authenticate()"]
+    EP --> SC{"token.has_scope?"}
+    SC --> FL{"feature flag on?<br/>OPAL_MCP_*_ENABLED"}
+    FL --> PM{"Django / Wagtail permission<br/>user.has_perm, collection, page"}
+    PM --> OBJ{"object belongs to caller?<br/>batch, request, proposal"}
+    OBJ --> TOOL[tool executes]
+  end
+  T1["sitemcp.tests.test_oauth · 63<br/>discovery, registration, PKCE, audience, rotation"] -.-> REG & CODE & TOK
+  T2["sitemcp.tests.test_mcp · 62<br/>transport, 401/403, scopes"] -.-> EP & SC
+  T3["sitemcp.tests.test_permissions · 32<br/>ordinary accounts, no superuser"] -.-> PM & OBJ
+  T4["sitecontent.tests.test_mcp · 35<br/>flag, scopes, roles, consent, old tokens"] -.-> SC & FL & PM
+  T5["*_acceptance modules · 53<br/>real consent + token exchange end to end"] -.-> AUTHZ & TOK & TOOL

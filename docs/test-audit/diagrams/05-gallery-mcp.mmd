@@ -1,0 +1,23 @@
+flowchart LR
+  CB[opal_gallery_create_batch] --> UP["upload page (browser)<br/>privacy confirmation box"]
+  UP --> ITEM[(PhotoBatchItem<br/>private file under DATA_DIR/private/batches)]
+  CB --> ATT["opal_gallery_upload_attachment<br/>(flag, host allow-list, SSRF checks)"] --> ITEM
+  ITEM --> MD["opal_gallery_update_metadata<br/>bulk_update_metadata (version check)"]
+  MD --> PREP["opal_gallery_prepare_publication<br/>PublicationRequest: ids, file hashes, text fingerprints, expiry"]
+  PREP --> PUB["opal_gallery_publish<br/>confirmation_reference, single use, row lock"]
+  MD --> REV["review page (browser) two-step approve"]
+  PUB & REV --> FP[(FieldPhoto + PublicationRecord audit row)]
+  FP --> LP[opal_gallery_list_published / get_published_preview]
+  LP --> PU[opal_gallery_prepare_unpublication] --> UN[opal_gallery_unpublish]
+  subgraph Tests
+    A["test_batches 46 · test_ai_and_commands 27"]
+    B["test_attachments 40"]
+    C["test_publication 84 · test_review_findings 103"]
+    D["test_unpublication 111"]
+    E["test_visibility_compat 19 · core.test_visibility 50"]
+  end
+  A -.-> UP & ITEM & MD
+  B -.-> ATT
+  C -.-> PREP & PUB & REV
+  D -.-> LP & PU & UN
+  E -.-> FP

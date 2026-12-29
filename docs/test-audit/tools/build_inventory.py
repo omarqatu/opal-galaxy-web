@@ -30,6 +30,7 @@ SHA = args.sha
 os.makedirs(args.out, exist_ok=True)
 
 S = {t["id"]: t for t in static["tests"]}
+def truthy(v): return str(v).lower() in ("true", "yes", "1")
 C = {c["class_id"]: c for c in static["classes"]}
 ids = sorted(t["id"] for t in disc["tests"])
 assert set(ids) == set(S), "static and runtime discovery disagree"
@@ -122,10 +123,12 @@ for n, (kind, members) in enumerate(groups):
 def isolation_status(i):
     if not iso:
         return "Not Measured", ""
-    bad = [label for label, run in iso.items() if i in run.get("failed", [])]
-    ran = [label for label, run in iso.items() if run.get("ran")]
+    runs_ = {k: v for k, v in iso.items() if not k.startswith("_")}
+    bad = [label for label, run in runs_.items() if i in run.get("failed", [])]
+    ran = [label for label, run in runs_.items() if run.get("ran")]
     if bad:
-        return "Failed in: " + ", ".join(bad), ", ".join(bad)
+        cause = iso.get("_root_causes", {}).get(i)
+        return "Failed in: " + ", ".join(bad) + ((" — root cause confirmed: " + cause) if cause else ""), ", ".join(bad)
     return "Passed in every order tried (%s)" % ", ".join(ran), ""
 
 
@@ -181,7 +184,7 @@ for i in ids:
     via_asserts = [a for a in f["asserts"] if a.startswith("[via")]
     desc = t["doc"] or humanize(t["method"]) + "."
     if t["pre_comment"]:
-        desc += " [comment] " + t["pre_comment"][:200]
+        desc += " [comment] " + re.sub(r"[-=#*]{3,}", "", t["pre_comment"]).strip()[:200]
     elif t["inline_comments"] and not t["doc"]:
         desc += " [comment] " + t["inline_comments"][0][:160]
     if t["inherited"]:
@@ -256,6 +259,8 @@ for i in ids:
         par = "Parallel safe with isolation changes (shared MEDIA_ROOT/DATA_DIR on disk)"
     else:
         par = "Parallel safe"
+    if iso_bad:
+        par = ("Parallel safe with isolation changes (order-dependent: %s)" % iso["_root_causes"][i]) if i in iso.get("_root_causes", {}) else "Requires further investigation (failed in %s)" % iso_bad
 
     # --- optimisation
     opp, act, save, risk = [], [], 0.0, "Low"
@@ -463,9 +468,29 @@ with open(os.path.join(args.out, "duplicate-groups.csv"), "w", newline="", encod
         asserts = join([a for a in S[members[0]]["facts"]["asserts"]][:4], 400, " | ")
         if kind.startswith("Inherited"):
             shared = "One test function (%s.%s) executed once per subclass" % (S[members[0]]["owner_class"].split(".")[-1], S[members[0]]["method"])
-            unique = "Each execution runs against a different class fixture/settings: " + ", ".join(classes)[:300]
-            cons, cov_imp, risk, rec, conf = ("None unless the subclasses' fixtures are proven equivalent for this method", "Removing an execution removes that fixture variant's coverage",
-                                             "Medium", "Keep. Deliberate fixture matrix; review only if a subclass does not change what this method observes", "High (structural fact)")
+            # A subclass changes what an inherited method observes only if it changes the fixture chain,
+            # the class-level settings overrides, or a class attribute the method reads.
+            CL = {c["class_id"]: c for c in static["classes"]}
+            base = next((m for m in members if not truthy(S[m]["inherited"])), members[0])
+            sig = lambda m: (str(S[m]["setup_chain"]), str(S[m]["class_overrides"]))
+            body = S[base]["body_norm"]
+            differing = []
+            for m in members:
+                cid = S[m]["module"] + "." + S[m]["class"]
+                attrs = [a for a in CL.get(cid, {}).get("class_attrs", []) if ("self." + str(a)) in body or ("cls." + str(a)) in body]
+                if m != base and (sig(m) != sig(base) or attrs):
+                    differing.append(S[m]["class"])
+            if not differing:
+                unique = ("None found: every subclass (%s) runs the method with the same setUp/setUpTestData chain and the same class-level "
+                          "settings overrides as the defining class, and defines no class attribute the method reads" % ", ".join(classes)[:300])
+                cons, cov_imp, risk, rec, conf = ("Move the shared helpers/fixture into a test-less base or mixin so the method runs once (R-23)",
+                                                 "None expected: same code, same fixture, same settings; the defining class keeps the execution",
+                                                 "Low", "Consolidate: keep the test in its defining class, stop re-running it through subclasses. Executed-test count drops by the number of inherited members; distinct test functions unchanged",
+                                                 "High (structural fact; fixture chain and overrides compared)")
+            else:
+                unique = "Fixture chain or settings differ in: " + ", ".join(differing)[:300]
+                cons, cov_imp, risk, rec, conf = ("None unless the differing fixture is proven irrelevant to this method", "Removing an execution removes that fixture variant's coverage",
+                                                 "Medium", "Keep. Fixture matrix; review individually", "High (structural fact)")
         elif kind.startswith("Exact"):
             shared = "Byte-identical test bodies in different classes/methods"
             unique = "Differs only by class fixture or settings: " + ", ".join(classes)[:300]
