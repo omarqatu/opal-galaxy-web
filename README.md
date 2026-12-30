@@ -205,11 +205,27 @@ Manual steps on the server and in Cloudflare:
 
 ## Local run
 ```bash
-pip install -r requirements.txt
+pip install -r requirements-test.txt     # the application requirements plus what only the tests need
 export DEBUG=1 DATABASE_URL=postgres://opal:opal@localhost:5432/opal
 python manage.py migrate && python manage.py seed_site && python manage.py runserver
-python manage.py test        # every page in both languages, quote form, noindex, sitemap, drafts, import
 ```
+
+## Tests
+```bash
+python manage.py test --noinput --parallel auto    # the whole suite, one worker per CPU (what CI runs)
+python manage.py test --noinput                    # the whole suite in one process
+python manage.py test --noinput core.test_leads    # one module; add --parallel 1 to debug with pdb
+```
+- PostgreSQL 17 only (see `CLAUDE.md`). The suite is the gate in front of build and deploy and always runs whole.
+- `manage.py test` loads `opal/test_settings.py`: the same settings with a fast password hasher, and a test
+  runner that starts every test with no language activated. Nothing else loads that module; production keeps
+  PBKDF2 (`core/test_password_hashing.py` checks it).
+- Under `--parallel` each worker has its own database (`test_opal_1`, …) and its own `test-worker-<n>`
+  directories under `DATA_DIR` and `MEDIA_ROOT`. `tblib` (in `requirements-test.txt`, not in the image) is what
+  lets a worker report a failure.
+- A test must not depend on what ran before it: name the language you assert in
+  (`translation.override("ar")`), and do not rely on files or cache entries left by another test.
+- Measurements and their history: `docs/test-optimization/phase-1-results.md`.
 
 ## Catalogue import
 ```bash
