@@ -22,6 +22,7 @@
 'use strict';
 const { chromium, devices } = require('playwright');
 const { instrument, ANALYTICS } = require('./instrument');
+const { waitForPlaybackStart, decidePlayback } = require('./playback');
 
 const BASE = (process.env.OPAL_BASE_URL || 'http://127.0.0.1:8000').replace(/\/$/, '');
 const LOCAL = /^https?:\/\/(127\.0\.0\.1|localhost|\[::1\])(:\d+)?$/.test(BASE);
@@ -417,18 +418,23 @@ async function milestones(h, label, expectVariant) {
   await page.locator('[data-video-open]').scrollIntoViewIfNeeded();
   await page.click('[data-video-open]');
   await dialogOpen(page, 'brand-video-dialog', true);
-  let playing = true;
-  try {
-    await page.waitForFunction(() => document.querySelector('[data-video-player]').currentTime > 0, null, { timeout: 8000 });
-  } catch (e) { playing = false; }
-  if (!playing) {
-    skip(label, 'milestones: real playback', 'the video does not play here (stand-in files?): set OPAL_BROWSER_VIDEO_LANDSCAPE/PORTRAIT for fixture.py');
+  // Not caught here: an unexpected exception fails the scenario instead of becoming a SKIP.
+  const started = await waitForPlaybackStart(page, 8000);
+  const decision = decidePlayback({ ...started, local: LOCAL });
+  if (decision.verdict === 'skip') skip(label, 'milestones: real playback', decision.reason);
+  else check(label, 'milestones: the video starts playing', decision.verdict === 'play', decision.reason);
+  if (decision.verdict !== 'play') {
     await pressClose(page, 'video', 'escape');
     return;
   }
   const duration = await page.evaluate(() => { const p = document.querySelector('[data-video-player]'); p.playbackRate = 4; return p.duration; });
   await page.waitForFunction(() => document.querySelector('[data-video-player]').ended, null, { timeout: Math.ceil(duration / 4 * 1000) + 15000 });
   await pressClose(page, 'video', 'escape');
+  // dialog.open turns false at once, but the site sends brand_video_close from the 'close' event,
+  // which the browser dispatches a moment later. Wait for it; a timeout leaves the check below to
+  // report what is missing, and any other exception propagates.
+  await page.waitForFunction(() => window.__events.some((e) => e.name === 'brand_video_close'), null, { timeout: 3000 })
+    .catch((e) => { if (e.name !== 'TimeoutError') throw e; });
   const sent = await page.evaluate(() => window.__events.filter((e) => e.name.indexOf('brand_video_') === 0));
   const names = sent.map((e) => e.name);
   const expected = ['brand_video_play', 'brand_video_25', 'brand_video_50', 'brand_video_75', 'brand_video_complete', 'brand_video_close'];

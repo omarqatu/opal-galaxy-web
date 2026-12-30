@@ -8,6 +8,8 @@ tracked separately in omarqatu/opal-galaxy-web#71.
 |---|---|
 | `homepage_dialogs.js` | The run. It prints PASS, FAIL or SKIP for each scenario and exits with 1 if any check fails. |
 | `instrument.js` | In-page recorder, installed before the site's scripts (described below). |
+| `playback.js` | Decides whether the brand video started, and whether a failure to start is a FAIL or an allowed SKIP. |
+| `playback.test.js` | Regression tests for `playback.js`. They need Chromium but no site and no database. |
 | `fixture.py` | Local test content: the brand video switched on and four home-page photos. |
 | `.gitignore` | Keeps real video files out of Git. |
 
@@ -24,7 +26,7 @@ link groups. The run is split into groups. Choose them with `OPAL_BROWSER_ONLY`,
 | `repeated` | Three rounds of video, then gallery. The video is opened with a click and with Space. |
 | `timing` | A photo opened 0, 50, 100, 250, 500 or 1000 ms after the video closes. The video is closed with the close button, Escape or the backdrop. Navigation is a real mouse wheel and a click at the photo's coordinates. Checks:<br>• the video closing makes no scroll call after the next interaction has begun;<br>• the page behind the viewer does not move;<br>• the position is kept and focus returns to the photo. |
 | `keyboard` | Tab to a photo, then press Enter once the focus scroll has finished. Same checks as `timing`. |
-| `milestones` | Needs real, playable video files. It plays the video at 4× speed and checks that `brand_video_play`, `_25`, `_50`, `_75`, `_complete` and `_close` are each sent once and in order. Each event must carry the right variant, duration, language and path. With the stand-in files the group reports SKIP, not PASS. |
+| `milestones` | Needs real, playable video files. It plays the video at 4× speed and checks that `brand_video_play`, `_25`, `_50`, `_75`, `_complete` and `_close` are each sent once and in order. Each event must carry the right variant, duration, language and path. When playback does not start, see *When playback may be skipped* below. |
 | `footer` | Resizing and rotating on `/`, `/ar/` and `/about/` (the control page, which has no video). The groups are open with `tabindex="-1"` above 640 px and folded at 640 px or below. It also checks that the video's duration badge follows the orientation, where the page shows one. |
 
 Every gallery interaction also checks four things:
@@ -67,6 +69,29 @@ This is a **plausible explanation, not a proven cause**: the script used for tha
 seen. The `timing` and `keyboard` groups now check the expected behaviour itself, so a real
 regression of this kind would fail them.
 
+### When playback may be skipped
+
+`milestones` needs a video that really plays. Only one case reports SKIP: a **local** run (`127.0.0.1`,
+`localhost` or `[::1]`) where the file the player loaded is one of `fixture.py`'s stand-ins. The
+check is by file name: stand-ins are uploaded as `opal-browser-placeholder-landscape.mp4` and
+`…-portrait.mp4` (`PLACEHOLDER_PREFIX` in both files), and a real file given to the fixture may not be
+named like one.
+
+Everything else is a **FAIL**, with the reason:
+
+- a real video that errors: a media error, or no `<source>` could be loaded;
+- a real video that does not start within 8 s;
+- any video at all on a remote run, production included, even one that happens to carry the placeholder name.
+
+A timeout or an error code alone never leads to a SKIP. An unexpected exception (from Playwright, a
+page that closed, a missing player) is not caught: it fails the scenario as `scenario ran to the end`.
+
+Run the regression tests for these rules with:
+
+```bash
+node --test tests/browser/playback.test.js
+```
+
 ## Known gap: Safari on iPhone
 
 Only Chromium is available where this run was developed. Two things are untested in WebKit:
@@ -100,8 +125,9 @@ revision and adds photographs, so it is for local test databases only.
 
 ### Real video files (optional)
 
-By default `fixture.py` uploads tiny stand-in files. They are enough for the request checks but do
-not play, so `milestones` reports SKIP. To check playback, make two short files **outside the
+By default `fixture.py` uploads tiny stand-in files named `opal-browser-placeholder-*.mp4`. They
+are enough for the request checks but do not play, so on a local run `milestones` reports SKIP.
+To check playback, make two short files **outside the
 repository** and point the fixture at them:
 
 ```bash
@@ -133,4 +159,4 @@ OPAL_BASE_URL=https://opalgalaxy.ae OPAL_BROWSER_ALLOW_REMOTE=1 node tests/brows
   The `gtag` stub records events locally instead. The run fails if any such request completes (`run: no analytics or write request left the browser`). The run also fails if the stub was ever replaced by a real tag.
 - **Lighter by default:** remote runs use `report` (close button only), `timing` (0 and 1000 ms), `keyboard`, `milestones` (desktop only) and `footer`. Each video open downloads part of the real file from the site, so keep remote runs occasional.
 - **Still visible to the server:** the site's server and Cloudflare's own request logs still see the page and file requests. They are ordinary visits; only analytics is suppressed.
-- **No fixture is needed:** the run reads whatever the live site shows. A check that the live page cannot support reports SKIP with the reason. For example, production prints no duration badge, so the badge check is skipped there.
+- **No fixture is needed:** the run reads whatever the live site shows. A check that the live page cannot support reports SKIP with the reason, but never video playback: a video that does not play on a remote site is a FAIL. For example, production prints no duration badge, so the badge check is skipped there.
