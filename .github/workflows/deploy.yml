@@ -32,6 +32,17 @@ jobs:
       - uses: actions/setup-python@v5
         with: { python-version: "3.12", cache: pip, cache-dependency-path: "requirements*.txt" }
       - run: pip install -r requirements-test.txt
+      - name: Runner hardware
+        # Test duration depends on the machine GitHub happens to assign, so each run records it.
+        # Hardware and image facts only: no environment dump, no secrets.
+        run: |
+          echo "CPU model      : $(grep -m1 'model name' /proc/cpuinfo | cut -d: -f2- | xargs)"
+          echo "Logical CPUs   : $(nproc --all) (usable by this job: $(nproc))"
+          echo "CPU quota      : $(cat /sys/fs/cgroup/cpu.max 2>/dev/null || echo 'no cgroup v2 limit file')"
+          echo "Memory         : $(awk '/MemTotal/ {printf "%.1f GiB", $2/1048576}' /proc/meminfo) total, $(awk '/MemAvailable/ {printf "%.1f GiB", $2/1048576}' /proc/meminfo) available"
+          echo "Runner image   : ${ImageOS:-unknown} ${ImageVersion:-unknown} (${RUNNER_OS:-?} ${RUNNER_ARCH:-?})"
+          echo "Python         : $(python --version 2>&1)"
+          echo "Test workers   : $(python -c 'import os; print(os.cpu_count())') (--parallel auto)"
       - run: python manage.py makemigrations --check --dry-run
       # The whole suite, every time: nothing is selected, skipped or retried. One worker process per CPU,
       # each with its own database and directories (opal/test_runner.py).
