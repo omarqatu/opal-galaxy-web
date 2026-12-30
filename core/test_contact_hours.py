@@ -11,7 +11,7 @@ import re
 from django.core.exceptions import ValidationError
 from django.core.management import call_command
 from django.test import Client, TestCase, override_settings
-from django.utils import timezone
+from django.utils import timezone, translation
 
 from core.models import ContactNumbers, WorkingHours
 
@@ -71,9 +71,14 @@ class WorkingHoursValidationTests(TestCase):
         self.row(is_closed=True).full_clean(exclude=["settings"])
 
     def test_every_weekday_is_offered_saturday_first(self):
-        self.assertEqual([label for _value, label in WorkingHours._meta.get_field("weekday").choices][0],
-                         "Saturday")
-        self.assertEqual(len(WorkingHours._meta.get_field("weekday").choices), 7)
+        # The labels are translated lazily, so each language is named here: read without one, the
+        # label came out in whatever language the previous test's last request had left active.
+        choices = WorkingHours._meta.get_field("weekday").choices
+        with translation.override("en"):
+            self.assertEqual([str(label) for _value, label in choices][0], "Saturday")
+        with translation.override("ar"):
+            self.assertEqual([str(label) for _value, label in choices][0], "السبت")
+        self.assertEqual(len(choices), 7)
 
 
 class WeekdayUniquenessTests(TestCase):

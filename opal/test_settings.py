@@ -23,3 +23,6 @@ if "test" not in sys.argv:
 from .settings import *  # noqa: E402,F401,F403
 
 PASSWORD_HASHERS = ["django.contrib.auth.hashers.MD5PasswordHasher"]
+
+# Every test starts with no language activated, whatever ran before it. See opal/test_runner.py.
+TEST_RUNNER = "opal.test_runner.OpalTestRunner"
