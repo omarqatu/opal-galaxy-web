@@ -29,16 +29,18 @@ docker run -d --name opal-pg -p 5432:5432 \
   -e POSTGRES_USER=opal -e POSTGRES_PASSWORD=opal -e POSTGRES_DB=opal \
   postgres:17-alpine
 until docker exec opal-pg pg_isready -U opal; do sleep 1; done
-pip install -r requirements.txt
+pip install -r requirements-test.txt
 ```
+`requirements-test.txt` is `requirements.txt` plus what only the tests need (`tblib`). The Docker image installs `requirements.txt` only.
 If Docker is unavailable, install `postgresql-17` from `apt.postgresql.org` instead. Do not use other PostgreSQL distributions (npm packages, embedded binaries).
 
 Then:
 ```bash
 export DEBUG=1 DATA_DIR=/tmp/data DATABASE_URL=postgres://opal:opal@localhost:5432/opal
-python manage.py test --noinput
+python manage.py test --noinput --parallel auto
 python manage.py makemigrations --check --dry-run
 ```
+`--parallel auto` runs the complete suite with one worker per CPU, each with its own database and directories; it is what CI runs. Leave `--parallel` out to run in one process (slower, same result). `manage.py test` loads `opal/test_settings.py` (fast password hashing, language reset between tests); never point anything else at that module, and never weaken the hasher in `opal/settings.py`.
 Confirm the version through Django's own connection (`SELECT version()`), which must report 17.x. If PostgreSQL 17 cannot be installed in the session, **stop and tell Omar**; do not fall back to SQLite. The PR's GitHub Actions run (the `test` job in `deploy.yml`, PostgreSQL 17) must also be green before the PR is ready.
 
 ## Rules
