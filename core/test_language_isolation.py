@@ -46,15 +46,15 @@ class ConfirmedFailureTests(TestCase):
         self.assertIsNotNone(activated())
 
     def test_the_weekday_test_passes_straight_after_an_arabic_request(self):
-        # The exact order that failed, with a plain unittest result: nothing resets the language
-        # between the request and the test, so this passes only because the test names its language.
+        # The exact order that failed. Nothing resets the language between the request and the
+        # assertions, so this passes only because the test names the language it asserts in.
+        # Its body is called directly: running that TestCase as a nested suite would close this
+        # class's database connection when the nested class is torn down.
         self.client.get("/ar/")
         self.assertEqual(translation.get_language(), "ar")
-        result = unittest.TestResult()
-        unittest.TestSuite(
-            [test_contact_hours.WorkingHoursValidationTests("test_every_weekday_is_offered_saturday_first")]).run(result)
-        self.assertEqual(result.testsRun, 1)
-        self.assertEqual((result.failures, result.errors), ([], []))
+        victim = test_contact_hours.WorkingHoursValidationTests("test_every_weekday_is_offered_saturday_first")
+        victim.test_every_weekday_is_offered_saturday_first()
+        self.assertEqual(translation.get_language(), "ar")   # and it put back what it found
 
     def test_the_weekday_labels_are_still_read_in_both_languages(self):
         from core.models import WorkingHours
