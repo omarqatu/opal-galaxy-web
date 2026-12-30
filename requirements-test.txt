@@ -1,0 +1,6 @@
+# What the test run needs on top of the application. Installed in CI and in development sessions,
+# never in the Docker image (the Dockerfile installs requirements.txt only).
+-r requirements.txt
+# Lets `manage.py test --parallel` report a failure from a worker process: without it a failing test
+# surfaces as "TypeError: cannot pickle 'traceback' object". 3.2.2 is from 12 November 2025.
+tblib==3.2.2
