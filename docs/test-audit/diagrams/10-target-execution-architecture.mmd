@@ -1,0 +1,26 @@
+flowchart TB
+  DEV["Developer / Claude Code session<br/>targeted labels, PostgreSQL 17, fast hasher, --parallel"] -->|push branch| PR
+  subgraph PR["pull_request — blocking"]
+    direction LR
+    M0[makemigrations --check]
+    T1["Full regression suite<br/>all tests, PostgreSQL 17<br/>--parallel 4 in one job<br/>(or 3–4 shards, later)"]
+    BR["Browser check (Playwright)<br/>informational first"]
+    M0 --> T1
+  end
+  PR -->|Omar reviews and merges| MAIN[main]
+  MAIN -->|Actions → Run workflow| DEP
+  subgraph DEP["workflow_dispatch — blocking"]
+    direction LR
+    T2["Full regression suite<br/>same command as PR"] --> B[build image → GHCR] --> D[deploy → Coolify]
+  end
+  subgraph WK["schedule: weekly — informational, alerts"]
+    direction LR
+    W1["Serial run, default order"]
+    W2["--shuffle, rotating seed<br/>--reverse"]
+    W3["Coverage ≥ baseline"]
+    W4["Mutation sample"]
+    W5["Count budgets:<br/>hashes, SQL per test,<br/>fixture builds, test count"]
+  end
+  MAIN -.-> WK
+  classDef gate fill:#e7ecf5,stroke:#1f2a44
+  class T1,T2 gate

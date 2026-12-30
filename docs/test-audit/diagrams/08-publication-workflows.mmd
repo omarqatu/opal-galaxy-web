@@ -1,0 +1,13 @@
+stateDiagram-v2
+  [*] --> Draft: upload / propose / edit (nothing public)
+  Draft --> Prepared: prepare_* (summary shown to the person)
+  note right of Prepared
+    Bound to: item ids, file hashes, text fingerprints,
+    user, OAuth client, expiry (OPAL_MCP_PUBLICATION_REQUEST_MINUTES)
+  end note
+  Prepared --> Refused: expired · fingerprint changed · wrong user · wrong reference · flag off · permission gone
+  Prepared --> Consumed: publish / unpublish with confirmation_reference (row lock, single use)
+  Consumed --> Consumed: retry → idempotent replay of stored result
+  Consumed --> Public: FieldPhoto approved / album live / content revision published + audit record
+  Public --> Prepared: prepare_unpublication / prepare_restoration
+  Refused --> [*]

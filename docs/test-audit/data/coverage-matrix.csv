@@ -1,0 +1,94 @@
+Row type,Key,Name,Statements,Missing statements,Statement coverage %,Branches,Missing branches,Partial branches,Branch coverage %,Tests executing it (measured),Functional areas executing it,Main functional area,Tests,Unit,Component,Integration,System,Positive,Negative,Edge,P0,P1,P2,P3,Security Critical,Security High,Total duration s,Assertion-free tests,Single-assertion tests,Evidence
+Source file,catalog/importer.py,catalog/importer.py,265,21,92.1,138,17,17,87.7,21,1,F10,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,catalog/management/commands/import_catalogue.py,catalog/management/commands/import_catalogue.py,26,0,100.0,4,0,0,100.0,21,1,F10,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,catalog/models.py,catalog/models.py,98,1,99.0,0,0,0,,482,14,F01,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,catalog/preview.py,catalog/preview.py,6,0,100.0,0,0,0,,7,3,F02,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,catalog/wagtail_hooks.py,catalog/wagtail_hooks.py,21,0,100.0,0,0,0,,0,0,,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/albums.py,core/albums.py,136,9,93.4,44,5,5,88.6,511,15,F18,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/choosers.py,core/choosers.py,150,7,95.3,12,1,1,91.7,51,1,F09,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/clientip.py,core/clientip.py,24,0,100.0,10,0,0,100.0,45,4,F03,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/context_processors.py,core/context_processors.py,29,0,100.0,4,0,0,100.0,421,18,F01,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/forms.py,core/forms.py,110,0,100.0,24,0,0,100.0,278,12,F01,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/i18n.py,core/i18n.py,19,0,100.0,4,0,0,100.0,436,14,F01,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/image_protection.py,core/image_protection.py,15,1,93.3,4,0,0,100.0,6,1,F07,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/indexing.py,core/indexing.py,21,3,85.7,4,1,1,75.0,1053,20,F15,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/leads.py,core/leads.py,59,0,100.0,12,1,1,91.7,35,3,F03,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/management/commands/gallery_permissions.py,core/management/commands/gallery_permissions.py,88,4,95.5,34,1,1,97.1,14,1,F09,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/management/commands/resend_unnotified_leads.py,core/management/commands/resend_unnotified_leads.py,13,0,100.0,2,0,0,100.0,5,2,F03,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/management/commands/seed_site.py,core/management/commands/seed_site.py,123,3,97.6,56,5,5,91.1,16,4,F21,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/middleware.py,core/middleware.py,18,0,100.0,4,0,0,100.0,1053,20,F15,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/models.py,core/models.py,898,19,97.9,152,8,8,94.7,1155,21,F18,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/panels.py,core/panels.py,12,0,100.0,0,0,0,,9,2,F09,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/permissions.py,core/permissions.py,28,5,82.1,8,5,1,37.5,488,17,F18,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/photo_guard.py,core/photo_guard.py,32,3,90.6,14,3,3,78.6,19,3,F09,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/replacement.py,core/replacement.py,78,9,88.5,26,4,4,84.6,37,4,F07,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/templatetags/opal.py,core/templatetags/opal.py,187,4,97.9,52,4,4,92.3,478,14,F01,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/usage.py,core/usage.py,80,22,72.5,26,12,4,53.8,18,3,F07,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/video.py,core/video.py,157,7,95.5,72,6,6,91.7,50,1,F06,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/views.py,core/views.py,168,4,97.6,40,3,3,92.5,77,9,F03,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/visibility.py,core/visibility.py,95,3,96.8,26,1,1,96.2,660,16,F18,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,core/wagtail_hooks.py,core/wagtail_hooks.py,280,3,98.9,14,0,0,100.0,203,16,F09,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,opal/settings.py,opal/settings.py,89,5,94.4,10,5,5,50.0,0,0,,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,opal/urls.py,opal/urls.py,12,0,100.0,0,0,0,,0,0,,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,opal/wsgi.py,opal/wsgi.py,4,4,0.0,0,0,0,,0,0,,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/admin_guard.py,sitecontent/admin_guard.py,72,9,87.5,26,8,8,69.2,40,7,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/apps.py,sitecontent/apps.py,7,0,100.0,0,0,0,,0,0,,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/audit.py,sitecontent/audit.py,289,51,82.4,150,35,27,76.7,124,2,F20,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/engine.py,sitecontent/engine.py,463,41,91.1,246,33,31,86.6,243,4,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/evidence_access.py,sitecontent/evidence_access.py,45,1,97.8,12,1,1,91.7,159,2,F20,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/expansion.py,sitecontent/expansion.py,420,35,91.7,174,26,22,85.1,295,2,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/formatting.py,sitecontent/formatting.py,186,19,89.8,106,16,16,84.9,297,2,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/management/commands/content_permissions.py,sitecontent/management/commands/content_permissions.py,55,2,96.4,28,1,1,96.4,4,2,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/middleware.py,sitecontent/middleware.py,27,2,92.6,4,0,0,100.0,1053,20,F15,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/models.py,sitecontent/models.py,172,5,97.1,6,1,1,83.3,298,2,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/operations.py,sitecontent/operations.py,631,35,94.5,264,20,18,92.4,246,2,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/permissions.py,sitecontent/permissions.py,96,2,97.9,24,2,2,91.7,443,8,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/proposals.py,sitecontent/proposals.py,409,46,88.8,210,38,36,81.9,302,2,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/registry.py,sitecontent/registry.py,114,4,96.5,50,2,2,96.0,302,2,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/resources.py,sitecontent/resources.py,404,75,81.4,232,65,45,72.0,330,7,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/sources.py,sitecontent/sources.py,153,21,86.3,78,17,13,78.2,156,2,F20,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/validation.py,sitecontent/validation.py,38,1,97.4,8,1,1,87.5,4,1,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitecontent/wagtail_hooks.py,sitecontent/wagtail_hooks.py,50,0,100.0,0,0,0,,134,15,F15,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/ai.py,sitemcp/ai.py,101,18,82.2,24,4,2,83.3,32,2,F11,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/album_publication.py,sitemcp/album_publication.py,432,26,94.0,146,19,19,87.0,65,1,F18,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/album_tools.py,sitemcp/album_tools.py,119,16,86.6,18,6,6,66.7,54,1,F18,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/albums.py,sitemcp/albums.py,893,106,88.1,354,82,66,76.8,232,8,F18,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/content_tools.py,sitemcp/content_tools.py,90,5,94.4,6,3,1,50.0,54,2,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/feed_visibility.py,sitemcp/feed_visibility.py,177,14,92.1,64,10,10,84.4,104,8,F13,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/fetching.py,sitemcp/fetching.py,85,9,89.4,40,3,3,92.5,28,2,F17,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/i18n.py,sitemcp/i18n.py,24,0,100.0,4,0,0,100.0,97,5,F15,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/management/commands/cleanup_photo_batches.py,sitemcp/management/commands/cleanup_photo_batches.py,29,0,100.0,10,1,1,90.0,6,1,F11,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/management/commands/process_photo_batches.py,sitemcp/management/commands/process_photo_batches.py,52,1,98.1,12,1,1,91.7,13,2,F11,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/models.py,sitemcp/models.py,626,18,97.1,130,11,11,91.5,407,9,F15,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/oauth.py,sitemcp/oauth.py,177,1,99.4,26,1,1,96.2,728,18,F18,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/oauth_views.py,sitemcp/oauth_views.py,239,10,95.8,96,12,12,87.5,86,8,F13,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/preview.py,sitemcp/preview.py,50,4,92.0,8,2,2,75.0,38,5,F16,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/privacy.py,sitemcp/privacy.py,15,0,100.0,0,0,0,,80,7,F18,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/publication.py,sitemcp/publication.py,170,9,94.7,66,6,6,90.9,442,9,F19,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/server.py,sitemcp/server.py,140,8,94.3,48,6,6,87.5,425,9,F16,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/storage.py,sitemcp/storage.py,77,6,92.2,16,3,3,81.2,254,8,F15,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/tools.py,sitemcp/tools.py,315,19,94.0,64,7,7,89.1,359,9,F16,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/unpublication.py,sitemcp/unpublication.py,419,15,96.4,166,8,8,95.2,222,4,F18,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/views.py,sitemcp/views.py,259,32,87.6,108,22,12,79.6,602,17,F18,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Source file,sitemcp/wagtail_hooks.py,sitemcp/wagtail_hooks.py,87,2,97.7,2,0,0,100.0,134,15,F15,,,,,,,,,,,,,,,,,,MEASURED coverage.py branch run on PostgreSQL 17 (run COV)
+Functional area,F01,"F01 Public website pages, navigation and design system",,,,,,,,,,,143,0,24,119,0,107,33,3,0,48,80,15,19,10,52.7,0,11,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F02,"F02 Search-engine indexing control (INDEXABLE_HOSTS, robots, canonical)",,,,,,,,,,,21,0,3,18,0,12,8,1,21,0,0,0,0,16,32.4,0,2,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F03,"F03 Quote form and lead capture (validation, spam rules, Turnstile, n8n webhook)",,,,,,,,,,,62,7,17,38,0,27,27,8,43,18,0,1,2,17,15.0,0,7,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F04,"F04 Contact settings, working hours, WhatsApp/call click log",,,,,,,,,,,91,5,52,34,0,53,28,10,12,79,0,0,2,6,14.8,1,24,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F05,"F05 Analytics tags (GA4, Cloudflare) and their privacy limits",,,,,,,,,,,17,0,6,11,0,10,7,0,0,4,13,0,1,3,20.1,0,3,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F06,"F06 Home-page brand video (rendering, editor switch, delivery endpoint)",,,,,,,,,,,59,0,19,40,0,35,18,6,0,19,40,0,12,5,18.9,2,20,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F07,F07 Gallery visibility rule and published-image immutability,,,,,,,,,,,114,0,58,56,0,67,42,5,39,61,14,0,33,16,111.5,1,18,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F08,"F08 Gallery albums: models, rules, public album pages",,,,,,,,,,,115,0,79,36,0,57,49,9,15,100,0,0,1,11,63.6,1,39,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F09,F09 Album editor in the Wagtail admin and the two gallery roles,,,,,,,,,,,177,0,31,146,0,53,95,29,90,87,0,0,69,14,94.6,0,82,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F10,"F10 Catalogue models, drafts and catalogue import",,,,,,,,,,,32,0,11,21,0,18,11,3,2,30,0,0,0,2,3.3,0,9,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F11,"F11 Photo batch upload pipeline, privacy confirmation, AI metadata, retention",,,,,,,,,,,73,0,32,41,0,33,36,4,30,43,0,0,21,9,42.6,0,28,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F12,F12 MCP endpoint transport and gallery tools,,,,,,,,,,,62,0,6,56,0,22,38,2,19,43,0,0,12,7,44.5,0,12,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F13,"F13 OAuth 2.1 authorization server (discovery, registration, PKCE, tokens)",,,,,,,,,,,63,0,9,54,0,19,38,6,63,0,0,0,63,0,33.6,0,27,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F14,F14 MCP permissions and role boundaries for ordinary accounts,,,,,,,,,,,32,0,9,23,0,11,18,3,32,0,0,0,32,0,40.4,0,14,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F15,F15 Gallery publication (browser review page and MCP two-step publication),,,,,,,,,,,187,0,34,153,0,76,92,19,170,0,15,2,30,10,152.8,0,39,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F16,F16 Gallery unpublication and published-gallery browsing over MCP,,,,,,,,,,,111,0,8,103,0,53,52,6,111,0,0,0,28,4,204.3,0,14,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F17,F17 MCP direct attachment upload (experimental),,,,,,,,,,,40,0,4,36,0,9,29,2,14,26,0,0,7,6,31.4,0,17,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F18,"F18 Album management over MCP (service, tools, publication, compatibility)",,,,,,,,,,,233,0,154,35,44,135,80,18,82,151,0,0,39,22,142.4,1,59,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F19,"F19 Content MCP (proposals, audits, bulk publication, restoration)",,,,,,,,,,,251,11,142,73,25,117,118,16,95,153,0,3,41,15,131.4,0,36,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F20,F20 Content MCP catalogue expansion (new brand x category rows),,,,,,,,,,,153,0,112,33,8,73,66,14,63,88,0,2,35,12,128.0,0,17,VERIFIED static inventory + MEASURED profile run P1
+Functional area,F21,F21 Schema and data migrations on populated databases,,,,,,,,,,,54,0,7,47,0,27,14,13,54,0,0,0,7,0,329.5,0,11,VERIFIED static inventory + MEASURED profile run P1

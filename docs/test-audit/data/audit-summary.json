@@ -1,0 +1,93 @@
+{
+ "audited_commit": "f6ad043d0689fee9da74cea8b01e01e81e7be346",
+ "audit_date": "2026-12-29",
+ "version": "1.0",
+ "postgres": "PostgreSQL 17.12 (postgres:17-alpine)",
+ "dashboard": [
+  [
+   "Tests discovered / executed",
+   "2,090 / 2,090",
+   "static = runtime; 0 skipped"
+  ],
+  [
+   "Test classes / modules / applications",
+   "317 / 47 / 4",
+   "+16 abstract base classes"
+  ],
+  [
+   "Baseline duration (serial, mean of 3)",
+   "1958.0 s (32.6 min)",
+   "CV 1.39 %; all runs OK"
+  ],
+  [
+   "GitHub Actions, same tests",
+   "1,239–1,899 s",
+   "job 21–32 min; test step 91.7 % of workflow"
+  ],
+  [
+   "Password hashing share",
+   "30.4 % (615.5 s)",
+   "3,654 PBKDF2 hashes at 1,000,000 iterations"
+  ],
+  [
+   "Fixture construction share",
+   "52 % (1,043.6 s)",
+   "setUp 731.8 s + class fixtures 311.8 s"
+  ],
+  [
+   "TransactionTestCase share",
+   "33.0 % of per-test time",
+   "119 tests (5.7 %)"
+  ],
+  [
+   "Fast hasher (EXP-A)",
+   "-28.4 %",
+   "measured, paired; 2,090 tests OK"
+  ],
+  [
+   "--parallel 4 (EXP-I)",
+   "518 s (3.78×)",
+   "measured; one order-dependent test fails (FND-18)"
+  ],
+  [
+   "Fast hasher + --parallel 4 (EXP-A+I)",
+   "393 s (6.5 min)",
+   "measured; 5.0× faster than baseline"
+  ],
+  [
+   "Coverage",
+   "93.0 % statements / 85.5 % branches",
+   "11,548 statements, 3,822 branches"
+  ],
+  [
+   "Mutation sample",
+   "15 of 20 killed",
+   "5 survived: 1 redundant pair + 3 genuine gaps (R-13)"
+  ],
+  [
+   "Protected tests",
+   "1,324 (63.3 %)",
+   "18 protection categories"
+  ],
+  [
+   "Duplication candidate groups",
+   "70",
+   "57 inherited re-run groups (98 executions, 82.4 s)"
+  ],
+  [
+   "Parallel readiness (classes)",
+   "101 safe / 206 with isolation changes / 10 serialized",
+   "0 need investigation"
+  ],
+  [
+   "Recommendations",
+   "26",
+   "six phases; none implemented"
+  ],
+  [
+   "Realistic PR gate target",
+   "6–10 min",
+   "from 21–32 min; 5 min stretch; 3 min not achievable for the full suite"
+  ]
+ ]
+}

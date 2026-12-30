@@ -1,0 +1,858 @@
+{
+ "profile_run": "P1",
+ "baseline_runs": [
+  {
+   "label": "base1",
+   "started_utc": "2026-12-28T21:24:50.111045+00:00",
+   "wall_s": 1964.553,
+   "tests": 2090,
+   "unittest_s": 1947.289,
+   "verdict": "OK",
+   "db_setup_s": 14.529,
+   "db_teardown_s": 0.66,
+   "django_total_s": 1962.996,
+   "user_cpu_s": 1477.508,
+   "sys_cpu_s": 40.487,
+   "cpu_over_wall": 0.773,
+   "peak_rss_mb": 476.8,
+   "block_out": 1079256,
+   "block_in": 12232,
+   "data_dir_files_after": "",
+   "data_dir_kb_after": "",
+   "sampled_cpu": null
+  },
+  {
+   "label": "base2",
+   "started_utc": "2026-12-28T21:57:39.139473+00:00",
+   "wall_s": 1947.5,
+   "tests": 2090,
+   "unittest_s": 1931.227,
+   "verdict": "OK",
+   "db_setup_s": 13.846,
+   "db_teardown_s": 0.592,
+   "django_total_s": 1945.905,
+   "user_cpu_s": 1460.005,
+   "sys_cpu_s": 40.189,
+   "cpu_over_wall": 0.77,
+   "peak_rss_mb": 478.6,
+   "block_out": 1070912,
+   "block_in": 40,
+   "data_dir_files_after": "12000",
+   "data_dir_kb_after": "499396",
+   "sampled_cpu": {
+    "sampled_seconds": 1790.0,
+    "test_process_cpu_share": 0.762,
+    "postgres_cpu_share": 0.038,
+    "max_load1": 1.18,
+    "min_mem_available_mb": 14959
+   }
+  },
+  {
+   "label": "base3",
+   "started_utc": "2026-12-28T22:30:06.706197+00:00",
+   "wall_s": 2012.527,
+   "tests": 2090,
+   "unittest_s": 1995.341,
+   "verdict": "OK",
+   "db_setup_s": 14.775,
+   "db_teardown_s": 0.611,
+   "django_total_s": 2010.982,
+   "user_cpu_s": 1483.247,
+   "sys_cpu_s": 41.799,
+   "cpu_over_wall": 0.758,
+   "peak_rss_mb": 477.0,
+   "block_out": 1071208,
+   "block_in": 56,
+   "data_dir_files_after": "12000",
+   "data_dir_kb_after": "499400",
+   "sampled_cpu": {
+    "sampled_seconds": 2020.0,
+    "test_process_cpu_share": 0.746,
+    "postgres_cpu_share": 0.043,
+    "max_load1": 1.41,
+    "min_mem_available_mb": 15017
+   }
+  }
+ ],
+ "baseline_stats": {
+  "n": 3,
+  "mean_s": 1957.952,
+  "min_s": 1931.227,
+  "max_s": 1995.341,
+  "stdev_s": 27.239,
+  "cv_pct": 1.39,
+  "spread_pct": 3.27
+ },
+ "stages_s": {
+  "discovery": 0.139,
+  "setup_databases": 15.812,
+  "system_checks": 0.133,
+  "run_suite": 2023.109,
+  "teardown_databases": 0.524
+ },
+ "total_wall_s": 2039.775,
+ "phase_totals": {
+  "django_pre": {
+   "sql_n": 1948.0,
+   "sql_t": 0.5706,
+   "t": 1.1722
+  },
+  "setUp": {
+   "t": 731.8453,
+   "sql_n": 198715.0,
+   "sql_t": 126.0271,
+   "hash_n": 2797.0,
+   "hash_t": 467.8713,
+   "pil_new_n": 276.0,
+   "pil_save_n": 276.0,
+   "pil_save_t": 0.344,
+   "pil_open_n": 4605.0,
+   "fs_save_n": 2598.0,
+   "fs_save_t": 0.4745
+  },
+  "body": {
+   "sql_n": 243459.0,
+   "sql_t": 249.3068,
+   "t": 828.2336,
+   "pil_open_n": 16034.0,
+   "pil_save_n": 6814.0,
+   "pil_save_t": 68.9768,
+   "rend_n": 3201.0,
+   "rend_t": 86.5014,
+   "fs_save_n": 5835.0,
+   "fs_save_t": 0.8559,
+   "hash_n": 285.0,
+   "hash_t": 49.1848,
+   "pil_new_n": 3617.0,
+   "thread_n": 1365.0,
+   "fs_del_n": 69.0
+  },
+  "tearDown": {
+   "t": 10.8281,
+   "sql_n": 783.0,
+   "sql_t": 0.8305
+  },
+  "cleanups": {
+   "t": 85.5775,
+   "fs_del_n": 36.0,
+   "sql_n": 4419.0,
+   "sql_t": 5.8359
+  },
+  "django_post": {
+   "sql_n": 22189.0,
+   "sql_t": 35.3854,
+   "t": 50.0653
+  },
+  "class_setup": {
+   "t": 2.9785
+  },
+  "setUpTestData": {
+   "sql_n": 141121.0,
+   "sql_t": 100.4794,
+   "pil_open_n": 5222.0,
+   "pil_new_n": 2.0,
+   "fs_save_n": 2901.0,
+   "fs_save_t": 0.5767,
+   "t": 311.7846,
+   "hash_n": 572.0,
+   "hash_t": 98.4695,
+   "pil_save_n": 1.0,
+   "pil_save_t": 0.0004
+  },
+  "class_teardown": {
+   "t": 0.5126
+  }
+ },
+ "reconciliation": {
+  "run_suite_stage_s": 2023.109,
+  "sum_test_phases_s": 1707.722,
+  "sum_class_phases_s": 315.276,
+  "runner_overhead_between_tests_s": 0.111,
+  "unexplained_s": -0.0,
+  "note": "run_suite = test phases + class phases + runner time between tests; phases are exclusive"
+ },
+ "sub_measurements_total": {
+  "sql_n": 614356.0,
+  "sql_t": 521.146,
+  "hash_n": 3654.0,
+  "hash_t": 615.526,
+  "pil_new_n": 3895.0,
+  "pil_save_n": 7091.0,
+  "pil_save_t": 69.321,
+  "pil_open_n": 25861.0,
+  "rend_n": 3201.0,
+  "rend_t": 86.501,
+  "fs_save_n": 11334.0,
+  "fs_save_t": 1.907,
+  "fs_del_n": 105.0,
+  "thread_n": 1365.0,
+  "net_n": 0.0
+ },
+ "sub_measurements_by_phase": {
+  "hash_n": {
+   "setUp": 2797.0,
+   "body": 285.0,
+   "setUpTestData": 572.0
+  },
+  "hash_t": {
+   "setUp": 467.871,
+   "body": 49.185,
+   "setUpTestData": 98.469
+  },
+  "sql_n": {
+   "django_pre": 1948.0,
+   "setUp": 198715.0,
+   "body": 243459.0,
+   "tearDown": 783.0,
+   "cleanups": 4419.0,
+   "django_post": 22189.0,
+   "setUpTestData": 141121.0
+  },
+  "sql_t": {
+   "django_pre": 0.571,
+   "setUp": 126.027,
+   "body": 249.307,
+   "tearDown": 0.83,
+   "cleanups": 5.836,
+   "django_post": 35.385,
+   "setUpTestData": 100.479
+  },
+  "pil_save_n": {
+   "setUp": 276.0,
+   "body": 6814.0,
+   "setUpTestData": 1.0
+  },
+  "pil_save_t": {
+   "setUp": 0.344,
+   "body": 68.977,
+   "setUpTestData": 0.0
+  },
+  "rend_n": {
+   "body": 3201.0
+  },
+  "rend_t": {
+   "body": 86.501
+  },
+  "fs_save_n": {
+   "setUp": 2598.0,
+   "body": 5835.0,
+   "setUpTestData": 2901.0
+  },
+  "fs_save_t": {
+   "setUp": 0.474,
+   "body": 0.856,
+   "setUpTestData": 0.577
+  }
+ },
+ "bottleneck_attribution": {
+  "basis": "share of the run_suite stage; rendition time includes its own image encodes and storage saves, so pil/fs inside renditions are subtracted below",
+  "password_hashing_s": 615.526,
+  "password_hashing_pct": 30.4,
+  "sql_roundtrips_s": 521.146,
+  "sql_roundtrips_pct": 25.8,
+  "image_encode_s": 69.321,
+  "rendition_s": 86.501,
+  "storage_save_s": 1.907,
+  "media_upper_bound_pct": 7.8,
+  "remaining_python_and_framework_s_lower_bound": 728.708,
+  "remaining_pct_lower_bound": 36.0,
+  "mean_hash_ms": 168.5,
+  "mean_sql_ms": 0.848
+ },
+ "sql_verbs": {
+  "SELECT": {
+   "n": 390490,
+   "t": 345.805
+  },
+  "INSERT": {
+   "n": 108449,
+   "t": 75.597
+  },
+  "UPDATE": {
+   "n": 50209,
+   "t": 39.123
+  },
+  "TRUNCATE": {
+   "n": 119,
+   "t": 15.447
+  },
+  "SET": {
+   "n": 4144,
+   "t": 9.398
+  },
+  "ALTER": {
+   "n": 5982,
+   "t": 7.324
+  },
+  "SAVEPOINT": {
+   "n": 21298,
+   "t": 6.654
+  },
+  "RELEASE": {
+   "n": 21298,
+   "t": 6.273
+  },
+  "SELECT\n": {
+   "n": 1283,
+   "t": 4.451
+  },
+  "DELETE": {
+   "n": 5403,
+   "t": 3.584
+  },
+  "CREATE": {
+   "n": 2238,
+   "t": 3.237
+  },
+  "DROP": {
+   "n": 506,
+   "t": 2.468
+  },
+  "ROLLBACK": {
+   "n": 2397,
+   "t": 0.9
+  },
+  "(SELECT": {
+   "n": 540,
+   "t": 0.885
+  }
+ },
+ "peak_rss_mb": 504.6,
+ "network_hosts_contacted": {},
+ "outcomes": {
+  "success": 2090
+ },
+ "tests_run": 2090,
+ "per_test_distribution_s": {
+  "n": 2090,
+  "sum": 1707.725,
+  "mean": 0.8171,
+  "median": 0.3851,
+  "p90": 1.8656,
+  "p95": 3.1371,
+  "p99": 8.079,
+  "max": 18.6876,
+  "min": 0.0001
+ },
+ "pareto": {
+  "tests_for_50pct_of_test_time": 198,
+  "tests_for_80pct": 681,
+  "tests_for_90pct": 958,
+  "pct_of_tests_for_80pct": 32.6
+ },
+ "duration_histogram": [
+  {
+   "from_s": 0,
+   "to_s": 0.05,
+   "tests": 360,
+   "seconds": 5.735
+  },
+  {
+   "from_s": 0.05,
+   "to_s": 0.1,
+   "tests": 158,
+   "seconds": 11.841
+  },
+  {
+   "from_s": 0.1,
+   "to_s": 0.25,
+   "tests": 335,
+   "seconds": 56.516
+  },
+  {
+   "from_s": 0.25,
+   "to_s": 0.5,
+   "tests": 321,
+   "seconds": 116.823
+  },
+  {
+   "from_s": 0.5,
+   "to_s": 1,
+   "tests": 533,
+   "seconds": 389.176
+  },
+  {
+   "from_s": 1,
+   "to_s": 2,
+   "tests": 226,
+   "seconds": 352.615
+  },
+  {
+   "from_s": 2,
+   "to_s": 5,
+   "tests": 98,
+   "seconds": 286.925
+  },
+  {
+   "from_s": 5,
+   "to_s": 10,
+   "tests": 41,
+   "seconds": 253.273
+  },
+  {
+   "from_s": 10,
+   "to_s": null,
+   "tests": 18,
+   "seconds": 234.82
+  }
+ ],
+ "by_kind": {
+  "TestCase": {
+   "tests": 1948,
+   "pct_tests": 93.2,
+   "seconds": 1144.374,
+   "pct_seconds": 67.0
+  },
+  "TransactionTestCase": {
+   "tests": 119,
+   "pct_tests": 5.7,
+   "seconds": 563.335,
+   "pct_seconds": 33.0
+  },
+  "SimpleTestCase": {
+   "tests": 23,
+   "pct_tests": 1.1,
+   "seconds": 0.016,
+   "pct_seconds": 0.0
+  }
+ },
+ "by_level": {
+  "Integration": {
+   "tests": 1173,
+   "pct_tests": 56.1,
+   "seconds": 1377.572,
+   "pct_seconds": 80.7
+  },
+  "Component": {
+   "tests": 817,
+   "pct_tests": 39.1,
+   "seconds": 266.521,
+   "pct_seconds": 15.6
+  },
+  "System": {
+   "tests": 77,
+   "pct_tests": 3.7,
+   "seconds": 63.616,
+   "pct_seconds": 3.7
+  },
+  "Unit": {
+   "tests": 23,
+   "pct_tests": 1.1,
+   "seconds": 0.016,
+   "pct_seconds": 0.0
+  }
+ },
+ "by_primary_purpose": {
+  "Functional": {
+   "tests": 308,
+   "pct_tests": 14.7,
+   "seconds": 168.859,
+   "pct_seconds": 9.9
+  },
+  "Validation": {
+   "tests": 290,
+   "pct_tests": 13.9,
+   "seconds": 132.174,
+   "pct_seconds": 7.7
+  },
+  "Authorization": {
+   "tests": 239,
+   "pct_tests": 11.4,
+   "seconds": 138.738,
+   "pct_seconds": 8.1
+  },
+  "Security": {
+   "tests": 238,
+   "pct_tests": 11.4,
+   "seconds": 137.777,
+   "pct_seconds": 8.1
+  },
+  "Data integrity": {
+   "tests": 180,
+   "pct_tests": 8.6,
+   "seconds": 80.114,
+   "pct_seconds": 4.7
+  },
+  "Error handling": {
+   "tests": 170,
+   "pct_tests": 8.1,
+   "seconds": 117.056,
+   "pct_seconds": 6.9
+  },
+  "Authentication": {
+   "tests": 134,
+   "pct_tests": 6.4,
+   "seconds": 103.305,
+   "pct_seconds": 6.0
+  },
+  "Concurrency": {
+   "tests": 114,
+   "pct_tests": 5.5,
+   "seconds": 239.301,
+   "pct_seconds": 14.0
+  },
+  "Rendering": {
+   "tests": 89,
+   "pct_tests": 4.3,
+   "seconds": 40.595,
+   "pct_seconds": 2.4
+  },
+  "Localization": {
+   "tests": 88,
+   "pct_tests": 4.2,
+   "seconds": 55.184,
+   "pct_seconds": 3.2
+  },
+  "Migration": {
+   "tests": 58,
+   "pct_tests": 2.8,
+   "seconds": 351.797,
+   "pct_seconds": 20.6
+  },
+  "Regression": {
+   "tests": 52,
+   "pct_tests": 2.5,
+   "seconds": 24.089,
+   "pct_seconds": 1.4
+  },
+  "Compatibility": {
+   "tests": 48,
+   "pct_tests": 2.3,
+   "seconds": 16.455,
+   "pct_seconds": 1.0
+  },
+  "Performance": {
+   "tests": 33,
+   "pct_tests": 1.6,
+   "seconds": 57.213,
+   "pct_seconds": 3.4
+  },
+  "Database integrity": {
+   "tests": 28,
+   "pct_tests": 1.3,
+   "seconds": 29.973,
+   "pct_seconds": 1.8
+  },
+  "Accessibility": {
+   "tests": 21,
+   "pct_tests": 1.0,
+   "seconds": 15.094,
+   "pct_seconds": 0.9
+  }
+ },
+ "by_business_criticality": {
+  "P0": {
+   "tests": 955,
+   "pct_tests": 45.7,
+   "seconds": 1195.999,
+   "pct_seconds": 70.0
+  },
+  "P1": {
+   "tests": 950,
+   "pct_tests": 45.5,
+   "seconds": 393.041,
+   "pct_seconds": 23.0
+  },
+  "P2": {
+   "tests": 162,
+   "pct_tests": 7.8,
+   "seconds": 102.972,
+   "pct_seconds": 6.0
+  },
+  "P3": {
+   "tests": 23,
+   "pct_tests": 1.1,
+   "seconds": 15.713,
+   "pct_seconds": 0.9
+  }
+ },
+ "by_security_criticality": {
+  "Low": {
+   "tests": 947,
+   "pct_tests": 45.3,
+   "seconds": 537.597,
+   "pct_seconds": 31.5
+  },
+  "Medium": {
+   "tests": 504,
+   "pct_tests": 24.1,
+   "seconds": 703.902,
+   "pct_seconds": 41.2
+  },
+  "Critical": {
+   "tests": 454,
+   "pct_tests": 21.7,
+   "seconds": 306.971,
+   "pct_seconds": 18.0
+  },
+  "High": {
+   "tests": 185,
+   "pct_tests": 8.9,
+   "seconds": 159.256,
+   "pct_seconds": 9.3
+  }
+ },
+ "by_polarity": {
+  "Positive": {
+   "tests": 1014,
+   "pct_tests": 48.5,
+   "seconds": 832.796,
+   "pct_seconds": 48.8
+  },
+  "Negative": {
+   "tests": 899,
+   "pct_tests": 43.0,
+   "seconds": 664.101,
+   "pct_seconds": 38.9
+  },
+  "Edge case": {
+   "tests": 177,
+   "pct_tests": 8.5,
+   "seconds": 210.827,
+   "pct_seconds": 12.3
+  }
+ },
+ "by_application": {
+  "sitemcp": {
+   "tests": 828,
+   "pct_tests": 39.6,
+   "seconds": 726.485,
+   "pct_seconds": 42.5
+  },
+  "core": {
+   "tests": 820,
+   "pct_tests": 39.2,
+   "seconds": 666.432,
+   "pct_seconds": 39.0
+  },
+  "sitecontent": {
+   "tests": 412,
+   "pct_tests": 19.7,
+   "seconds": 292.964,
+   "pct_seconds": 17.2
+  },
+  "catalog": {
+   "tests": 30,
+   "pct_tests": 1.4,
+   "seconds": 21.844,
+   "pct_seconds": 1.3
+  }
+ },
+ "by_functional_area": {
+  "F19 Content MCP (proposals, audits, bulk publication, restoration)": {
+   "tests": 251,
+   "pct_tests": 12.0,
+   "seconds": 131.403,
+   "pct_seconds": 7.7
+  },
+  "F18 Album management over MCP (service, tools, publication, compatibility)": {
+   "tests": 233,
+   "pct_tests": 11.1,
+   "seconds": 142.426,
+   "pct_seconds": 8.3
+  },
+  "F15 Gallery publication (browser review page and MCP two-step publication)": {
+   "tests": 187,
+   "pct_tests": 8.9,
+   "seconds": 152.786,
+   "pct_seconds": 8.9
+  },
+  "F09 Album editor in the Wagtail admin and the two gallery roles": {
+   "tests": 177,
+   "pct_tests": 8.5,
+   "seconds": 94.557,
+   "pct_seconds": 5.5
+  },
+  "F20 Content MCP catalogue expansion (new brand x category rows)": {
+   "tests": 153,
+   "pct_tests": 7.3,
+   "seconds": 127.994,
+   "pct_seconds": 7.5
+  },
+  "F01 Public website pages, navigation and design system": {
+   "tests": 143,
+   "pct_tests": 6.8,
+   "seconds": 52.711,
+   "pct_seconds": 3.1
+  },
+  "F08 Gallery albums: models, rules, public album pages": {
+   "tests": 115,
+   "pct_tests": 5.5,
+   "seconds": 63.598,
+   "pct_seconds": 3.7
+  },
+  "F07 Gallery visibility rule and published-image immutability": {
+   "tests": 114,
+   "pct_tests": 5.5,
+   "seconds": 111.453,
+   "pct_seconds": 6.5
+  },
+  "F16 Gallery unpublication and published-gallery browsing over MCP": {
+   "tests": 111,
+   "pct_tests": 5.3,
+   "seconds": 204.345,
+   "pct_seconds": 12.0
+  },
+  "F04 Contact settings, working hours, WhatsApp/call click log": {
+   "tests": 91,
+   "pct_tests": 4.4,
+   "seconds": 14.821,
+   "pct_seconds": 0.9
+  },
+  "F11 Photo batch upload pipeline, privacy confirmation, AI metadata, retention": {
+   "tests": 73,
+   "pct_tests": 3.5,
+   "seconds": 42.592,
+   "pct_seconds": 2.5
+  },
+  "F13 OAuth 2.1 authorization server (discovery, registration, PKCE, tokens)": {
+   "tests": 63,
+   "pct_tests": 3.0,
+   "seconds": 33.623,
+   "pct_seconds": 2.0
+  },
+  "F03 Quote form and lead capture (validation, spam rules, Turnstile, n8n webhook)": {
+   "tests": 62,
+   "pct_tests": 3.0,
+   "seconds": 15.007,
+   "pct_seconds": 0.9
+  },
+  "F12 MCP endpoint transport and gallery tools": {
+   "tests": 62,
+   "pct_tests": 3.0,
+   "seconds": 44.451,
+   "pct_seconds": 2.6
+  },
+  "F06 Home-page brand video (rendering, editor switch, delivery endpoint)": {
+   "tests": 59,
+   "pct_tests": 2.8,
+   "seconds": 18.892,
+   "pct_seconds": 1.1
+  },
+  "F21 Schema and data migrations on populated databases": {
+   "tests": 54,
+   "pct_tests": 2.6,
+   "seconds": 329.482,
+   "pct_seconds": 19.3
+  },
+  "F17 MCP direct attachment upload (experimental)": {
+   "tests": 40,
+   "pct_tests": 1.9,
+   "seconds": 31.402,
+   "pct_seconds": 1.8
+  },
+  "F10 Catalogue models, drafts and catalogue import": {
+   "tests": 32,
+   "pct_tests": 1.5,
+   "seconds": 3.348,
+   "pct_seconds": 0.2
+  },
+  "F14 MCP permissions and role boundaries for ordinary accounts": {
+   "tests": 32,
+   "pct_tests": 1.5,
+   "seconds": 40.382,
+   "pct_seconds": 2.4
+  },
+  "F02 Search-engine indexing control (INDEXABLE_HOSTS, robots, canonical)": {
+   "tests": 21,
+   "pct_tests": 1.0,
+   "seconds": 32.381,
+   "pct_seconds": 1.9
+  },
+  "F05 Analytics tags (GA4, Cloudflare) and their privacy limits": {
+   "tests": 17,
+   "pct_tests": 0.8,
+   "seconds": 20.072,
+   "pct_seconds": 1.2
+  }
+ },
+ "by_parallel_class": {
+  "Parallel safe with isolation changes (shared MEDIA_ROOT/DATA_DIR on disk)": {
+   "tests": 1044,
+   "pct_tests": 50.0,
+   "seconds": 864.681,
+   "pct_seconds": 50.6
+  },
+  "Parallel safe": {
+   "tests": 924,
+   "pct_tests": 44.2,
+   "seconds": 258.196,
+   "pct_seconds": 15.1
+  },
+  "Parallel safe with isolation changes (own worker database; flush is per database)": {
+   "tests": 80,
+   "pct_tests": 3.8,
+   "seconds": 242.984,
+   "pct_seconds": 14.2
+  },
+  "Requires serialization (migrates the shared schema)": {
+   "tests": 41,
+   "pct_tests": 2.0,
+   "seconds": 341.86,
+   "pct_seconds": 20.0
+  },
+  "Parallel safe with isolation changes (order-dependent: reads a lazily translated label without activating English; fails when the previous test in the same process ended on an Arabic request (reproduced serially with two tests))": {
+   "tests": 1,
+   "pct_tests": 0.0,
+   "seconds": 0.005,
+   "pct_seconds": 0.0
+  }
+ },
+ "by_regression_value": {
+  "High": {
+   "tests": 1797,
+   "pct_tests": 86.0,
+   "seconds": 1556.656,
+   "pct_seconds": 91.2
+  },
+  "Medium": {
+   "tests": 288,
+   "pct_tests": 13.8,
+   "seconds": 150.213,
+   "pct_seconds": 8.8
+  },
+  "Low": {
+   "tests": 5,
+   "pct_tests": 0.2,
+   "seconds": 0.855,
+   "pct_seconds": 0.1
+  }
+ },
+ "purpose_tags_multi": {
+  "Error handling": 653,
+  "Validation": 587,
+  "Data integrity": 332,
+  "Rendering": 323,
+  "Regression": 320,
+  "Functional": 308,
+  "Security": 302,
+  "Authorization": 292,
+  "Localization": 182,
+  "Compatibility": 179,
+  "Authentication": 144,
+  "Concurrency": 114,
+  "Accessibility": 108,
+  "Database integrity": 65,
+  "Migration": 58,
+  "Performance": 34
+ },
+ "assertions": {
+  "tests_without_any_assertion_call": 6,
+  "tests_with_exactly_one": 489,
+  "own_assertion_calls_total": 6080,
+  "inherited_tests": 98
+ },
+ "top100_share_pct": 37.3,
+ "setup_total_s": 731.845,
+ "sql_distinct_shapes": 47477,
+ "per_test_variability": {
+  "second_run": "P2_reverse",
+  "tests_compared": 2090,
+  "tests_at_least_200ms": 1307,
+  "median_relative_difference_pct": 8.0,
+  "p95_relative_difference_pct": 41.1,
+  "sum_first_s": 1707.722,
+  "sum_second_s": 1663.478,
+  "outcome_differences": []
+ }
+}

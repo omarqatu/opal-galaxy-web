@@ -1,0 +1,46 @@
+flowchart LR
+  subgraph P1["Phase 1 — quick wins"]
+    R26["R-26 fix order-dependent test"]
+    R01["R-01 fast hasher (measured −28 %)"]
+    R02["R-02 guard test: production keeps PBKDF2"]
+    R17["R-17 cancel superseded PR runs"]
+    R19["R-19 record runner CPU"]
+  end
+  subgraph P2["Phase 2 — fixtures"]
+    R03["R-03 accounts once per class"]
+    R23["R-23 stop 98 inherited re-runs"]
+    R06["R-06 fewer fixture rebuilds"]
+    R04["R-04 other setUp work"]
+    R05["R-05 cheaper image work"]
+    R07["R-07 TransactionTestCase review"]
+  end
+  subgraph P3["Phase 3 — parallel readiness"]
+    R09["R-09 per-worker DATA_DIR + cleanup"]
+    R10["R-10 --parallel + tblib (measured 3.8×)"]
+    R08["R-08 migration group isolated"]
+    R12["R-12 weekly serial + shuffled run"]
+  end
+  subgraph P4["Phase 4 — test architecture"]
+    R13["R-13 missing test for surviving mutant"]
+    R14["R-14 unit level for new logic"]
+    R15["R-15 Playwright job"]
+  end
+  subgraph P5["Phase 5 — CI infrastructure"]
+    R16["R-16 full suite stays the gate"]
+    R11["R-11 sharding (optional)"]
+    R21["R-21 lock dependencies"]
+    R18["R-18 docs-only paths"]
+  end
+  subgraph P6["Phase 6 — governance"]
+    R20["R-20 budgets on counts"]
+    R25["R-25 conventions in CLAUDE.md"]
+  end
+  R01 --> R02
+  R26 --> R10
+  R09 --> R10
+  R01 --> R03
+  R06 --> R05
+  R10 --> R11
+  R10 --> R12
+  R01 --> R20
+  P1 --> P2 --> P3 --> P4 --> P5 --> P6

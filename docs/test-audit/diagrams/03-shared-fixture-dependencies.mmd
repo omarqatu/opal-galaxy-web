@@ -1,0 +1,27 @@
+flowchart LR
+  BT["BatchTestCase.setUp<br/>3× create_user + group + perms + batch<br/>per TEST · 512 tests / 63 classes"]:::hot
+  MT["McpTestCase.setUp<br/>+ OAuth client/token · 326 tests"]:::hot
+  PT[PublicationTestCase · 83]
+  UT[UnpublicationTestCase · 109]
+  RT[RoleTestCase · 32]
+  AT[AttachmentTestCase · 36]
+  BT --> MT --> PT & UT & RT & AT
+  BT --> RF[test_review_findings · 103]
+  BT --> OA[test_oauth · 63]
+  BT --> AI[test_ai_and_commands · 27]
+
+  SEED[["seed_site command<br/>seed/opal.json + 20 images"]]:::fx
+  ABT["AlbumsTestCase.setUpTestData<br/>seed_site + gallery_permissions + 4 users<br/>per CLASS · 156 tests / 40 classes"]:::fx
+  AMT["AlbumMcpTestCase.setUp · 66"]
+  SC["Scenario (acceptance) · 43 tests / 18 classes"]
+  SEED --> ABT --> AMT --> SC
+  ALB["core.test_albums.AlbumTestCase<br/>setUpTestData + setUp · 291 tests / 32 classes"]:::fx
+  SEED --> ALB --> ADM[core.test_album_admin · 177]
+
+  FX[["sitecontent Fixture.build<br/>pages + catalogue + 6 users + 2 OAuth clients"]]:::fx
+  CT["ContentTestCase.setUpTestData<br/>per CLASS · 342 tests / 48 classes"]:::fx
+  ET["ExpansionTestCase · 130 tests / 17 classes"]
+  FX --> CT --> ET --> HB[HardeningBase · 35]
+  FX --> TX["TransactionTestCase users of Fixture.build<br/>rebuilt per TEST after each flush"]:::hot
+  classDef hot fill:#f8d7da,stroke:#b5483a
+  classDef fx fill:#e7ecf5,stroke:#1f2a44

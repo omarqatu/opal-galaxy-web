@@ -1,0 +1,114 @@
+{
+ "categories": [
+  {
+   "id": "PC01",
+   "name": "Authentication",
+   "impact": "Unauthenticated access to admin, review pages or /mcp",
+   "tests": 50
+  },
+  {
+   "id": "PC02",
+   "name": "OAuth 2.1",
+   "impact": "Token theft, client impersonation, authorization-code interception",
+   "tests": 115
+  },
+  {
+   "id": "PC03",
+   "name": "Authorization and scopes",
+   "impact": "A connector acts beyond what a person consented to",
+   "tests": 147
+  },
+  {
+   "id": "PC04",
+   "name": "Privilege boundaries",
+   "impact": "An ordinary account gains editor/publisher/superuser capability",
+   "tests": 32
+  },
+  {
+   "id": "PC05",
+   "name": "Object-level permissions",
+   "impact": "One user reads or changes another user's batch, album or proposal",
+   "tests": 63
+  },
+  {
+   "id": "PC06",
+   "name": "Privacy acknowledgements",
+   "impact": "Photographs accepted or published without the person's privacy confirmation",
+   "tests": 67
+  },
+  {
+   "id": "PC07",
+   "name": "Publication approval",
+   "impact": "Content reaches the public site without a person's explicit approval",
+   "tests": 244
+  },
+  {
+   "id": "PC08",
+   "name": "Unpublication",
+   "impact": "Photographs or albums removed from (or left on) the public site incorrectly",
+   "tests": 261
+  },
+  {
+   "id": "PC09",
+   "name": "Album visibility",
+   "impact": "Draft or disabled albums, or unapproved photographs inside albums, become public",
+   "tests": 240
+  },
+  {
+   "id": "PC10",
+   "name": "Content management permissions",
+   "impact": "Website content changed or published by an account without the role",
+   "tests": 88
+  },
+  {
+   "id": "PC11",
+   "name": "Audit trails",
+   "impact": "A publication, unpublication or content change leaves no attributable record",
+   "tests": 166
+  },
+  {
+   "id": "PC12",
+   "name": "Transaction integrity",
+   "impact": "A partial write survives a failure (half-published batch, half-applied change)",
+   "tests": 110
+  },
+  {
+   "id": "PC13",
+   "name": "Request expiration",
+   "impact": "A stale prepared decision is executed after its validity window",
+   "tests": 72
+  },
+  {
+   "id": "PC14",
+   "name": "Fingerprint validation",
+   "impact": "What is executed differs from what the person was shown and confirmed",
+   "tests": 94
+  },
+  {
+   "id": "PC15",
+   "name": "Replay prevention",
+   "impact": "One confirmation or code is used more than once",
+   "tests": 56
+  },
+  {
+   "id": "PC16",
+   "name": "Concurrent modifications",
+   "impact": "Simultaneous actors corrupt state or both succeed where one must lose",
+   "tests": 169
+  },
+  {
+   "id": "PC17",
+   "name": "Data loss prevention",
+   "impact": "Production rows or files are lost or silently rewritten (migrations, restores, replacements)",
+   "tests": 176
+  },
+  {
+   "id": "PC18",
+   "name": "Production configuration",
+   "impact": "Indexing, debug, cookie, feature-flag or spam-control configuration fails open",
+   "tests": 147
+  }
+ ],
+ "protected_tests": 1324,
+ "total_tests": 2090
+}
