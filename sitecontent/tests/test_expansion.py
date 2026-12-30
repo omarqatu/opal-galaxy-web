@@ -512,7 +512,9 @@ class PublicationTests(ExpansionTestCase):
     def test_bulk_mixed_publication(self):
         before = {s.pk: (s.category_id, s.brand_id, s.sort_order, s.models_text)
                   for s in Supply.objects.all()}
-        know = list(KnowItem.objects.values_list("pk", "title_en", "text_en"))
+        # By pk: the fixture's two items have no sort_order, so the model's own ordering leaves
+        # their relative order to PostgreSQL, and it changed with the physical layout of the table.
+        know = list(KnowItem.objects.order_by("pk").values_list("pk", "title_en", "text_en"))
         brand_order = list(Brand.objects.values_list("slug", "sort_order"))
         batch, ids = self.mixed_batch()
         summary = self.prepare(batch)
@@ -545,7 +547,7 @@ class PublicationTests(ExpansionTestCase):
             row = Supply.objects.get(pk=pk)
             self.assertEqual((row.category_id, row.brand_id, row.sort_order, row.models_text),
                              (cat_id, brand_id, order, models))
-        self.assertEqual(list(KnowItem.objects.values_list("pk", "title_en", "text_en")), know)
+        self.assertEqual(list(KnowItem.objects.order_by("pk").values_list("pk", "title_en", "text_en")), know)
         self.assertEqual(list(Brand.objects.values_list("slug", "sort_order")), brand_order)
         self.assertEqual(Supply.objects.count(), len(before) + 3)
         op = ContentOperation.objects.get(uuid=result["operation_id"])
