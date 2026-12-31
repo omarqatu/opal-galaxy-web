@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% load i18n opal wagtailimages_tags %}
-{% block title %}{% if lang == 'ar' %}{{ category|tr:"name" }} — Opal Galaxy، دبي{% else %}{{ category.name_en }} — Opal Galaxy, Dubai{% endif %}{% endblock %}
+{% block title %}{% if category|tr_exact:"seo_title" %}{{ category|tr_exact:"seo_title" }}{% else %}{% if lang == 'ar' %}{{ category|tr:"name" }} — Opal Galaxy، دبي{% else %}{{ category.name_en }} — Opal Galaxy, Dubai{% endif %}{% endif %}{% endblock %}
 {% block description %}{{ category|tr:"lead" }}{% endblock %}
 {% block content %}
 {% with s=settings.core.CompanySettings t=settings.core.SiteCopy %}
@@ -33,7 +33,7 @@
 {# 3 — confirmed series, models and specifications, one panel per brand #}
 <section class="section section--white"><div class="container">
   <div class="tech-list">{% for sp in supplies %}
-    {% include "catalog/includes/tech_panel.html" with row=sp anchor="brand-"|add:sp.brand.slug head=sp.brand.name head_url=sp.brand.get_url sub="" pending_text=t|tr:"cat_pending" link_label=t|tr:"cat_brand_link"|fmt:sp.brand.name logo=sp.brand.logo %}
+    {% include "catalog/includes/tech_panel.html" with row=sp anchor="brand-"|add:sp.brand.slug head=sp.brand.name head_url=sp.brand.get_url pending_text=t|tr:"cat_pending" link_label=t|tr:"cat_brand_link"|fmt:sp.brand.name logo=sp.brand.logo %}
   {% empty %}<div class="empty-state"><p>{{ t|tr:"cat_pending" }}</p></div>{% endfor %}</div>
 </div></section>
 

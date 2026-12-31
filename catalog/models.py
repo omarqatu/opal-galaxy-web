@@ -29,6 +29,14 @@ class Brand(index.Indexed, models.Model):
     line_ar = models.CharField("Positioning line (AR)", max_length=200, blank=True)
     about_en = models.TextField(blank=True)
     about_ar = models.TextField(blank=True)
+    # The complete <title> of the page in that language; empty keeps the automatic title. The two
+    # languages are independent. db_default: the previous release can still insert rows.
+    seo_title_en = models.CharField("SEO title (EN)", max_length=160, blank=True, default="", db_default="",
+                                    help_text="Optional. The complete browser and search title of the English "
+                                              "page; nothing is added to it. Empty: the automatic title.")
+    seo_title_ar = models.CharField("SEO title (AR)", max_length=160, blank=True, default="", db_default="",
+                                    help_text="Optional. The complete browser and search title of the Arabic "
+                                              "page; nothing is added to it. Empty: the automatic title.")
     logo = models.ForeignKey("wagtailimages.Image", null=True, blank=True, on_delete=models.SET_NULL,
                              related_name="+", help_text="Approved logo file only. Empty: the name is shown in type.")
     sort_order = models.PositiveIntegerField(default=0)
@@ -36,6 +44,7 @@ class Brand(index.Indexed, models.Model):
     panels = [
         FieldRowPanel([FieldPanel("name"), FieldPanel("slug"), FieldPanel("sort_order")]),
         bi("line"), bi("about"), FieldPanel("logo"),
+        MultiFieldPanel([bi("seo_title")], heading="Bilingual SEO"),
     ]
     search_fields = [index.SearchField("name"), index.AutocompleteField("name")]
 
@@ -70,6 +79,14 @@ class ProductCategory(PreviewableMixin, DraftStateMixin, RevisionMixin, index.In
     capacity_range = models.CharField(max_length=80, blank=True, help_text="e.g. 9,000 – 36,000 BTU")
     lead_en = models.TextField(blank=True)
     lead_ar = models.TextField(blank=True)
+    # The complete <title> of the page in that language; empty keeps the automatic title. The two
+    # languages are independent. db_default: the previous release can still insert rows.
+    seo_title_en = models.CharField("SEO title (EN)", max_length=160, blank=True, default="", db_default="",
+                                    help_text="Optional. The complete browser and search title of the English "
+                                              "page; nothing is added to it. Empty: the automatic title.")
+    seo_title_ar = models.CharField("SEO title (AR)", max_length=160, blank=True, default="", db_default="",
+                                    help_text="Optional. The complete browser and search title of the Arabic "
+                                              "page; nothing is added to it. Empty: the automatic title.")
     image = models.ForeignKey("wagtailimages.Image", null=True, blank=True,
                               on_delete=models.SET_NULL, related_name="+")
     icon = models.CharField(max_length=20, blank=True, choices=ICON_CHOICES,
@@ -80,6 +97,7 @@ class ProductCategory(PreviewableMixin, DraftStateMixin, RevisionMixin, index.In
         FieldRowPanel([FieldPanel("slug"), FieldPanel("capacity_range"), FieldPanel("sort_order")]),
         bi("name"), bi("lead"),
         FieldRowPanel([FieldPanel("image"), FieldPanel("icon")]),
+        MultiFieldPanel([bi("seo_title")], heading="Bilingual SEO"),
         InlinePanel("know_items", heading="Good to know before you order", label="Point"),
         InlinePanel("supplies", heading="Brands that supply this product", label="Brand"),
     ]

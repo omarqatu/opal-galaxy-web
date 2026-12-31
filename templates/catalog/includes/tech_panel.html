@@ -1,8 +1,7 @@
-{% load i18n opal wagtailimages_tags %}{# One catalogue row as a readable sheet. Models and specifications are printed exactly as stored. #}
+{% load i18n opal wagtailimages_tags %}{# One catalogue row as a readable sheet. Models and specifications are printed exactly as stored. #}{# No category capacity here: that range is shared by every brand. #}
 <details class="tech" id="{{ anchor }}" open>
   <summary class="tech__head">
     <span class="tech__title">{% if logo %}{% image logo max-240x80 format-webp as lg %}<img src="{{ lg.url }}" alt="{{ head }}" width="{{ lg.width }}" height="{{ lg.height }}" loading="lazy">{% else %}{{ head }}{% endif %}</span>
-    {% if sub %}<span class="tech__sub"><span class="tech__label">{% translate "Capacity" %}</span><span class="ltr">{{ sub }}</span></span>{% endif %}
     <span class="tech__toggle" aria-hidden="true">{% include "includes/icons/chevron.svg" %}</span>
   </summary>
   <div class="tech__body">

@@ -127,6 +127,16 @@ def _bilingual(resource_id, obj, fields) -> list[dict]:
     pairs = sorted({f[:-3] for f in fields if f.endswith("_en") and f"{f[:-3]}_ar" in fields})
     for base in pairs:
         en, ar = getattr(obj, f"{base}_en") or "", getattr(obj, f"{base}_ar") or ""
+        if registry.languages_independent(obj._meta.label, base):
+            # Both empty is the normal state. One alone is worth a look, but nothing falls back
+            # to the other language: the empty side shows its automatic title.
+            if bool(en.strip()) != bool(ar.strip()):
+                empty = "ar" if en.strip() else "en"
+                out.append(_finding("info", resource_id, f"{base}_{empty}", "seo_title_one_language",
+                                    "missing", "Only one language has its own SEO title; the other "
+                                               "page keeps its automatic title.",
+                                    "Propose the other language's title, or leave it empty."))
+            continue
         if en.strip() and not ar.strip():
             out.append(_finding("warning", resource_id, f"{base}_ar", "translation_missing",
                                 "missing", "The English text has no Arabic version; the Arabic "
@@ -340,7 +350,7 @@ def render_supply(supply, lang: str) -> str:
     with translation.override(lang):
         return render_to_string("catalog/includes/tech_panel.html", {
             "row": supply, "anchor": f"brand-{supply.brand.slug}", "head": supply.brand.name,
-            "head_url": supply.brand.get_url(lang), "sub": "",
+            "head_url": supply.brand.get_url(lang),
             "pending_text": tr(copy, "cat_pending", lang), "link_label": "", "logo": None,
             "lang": lang})
 

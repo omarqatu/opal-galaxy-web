@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% load i18n opal %}
-{% block title %}{{ page|tr:"title" }} — Opal Galaxy{% if lang == 'ar' %}، دبي{% else %}, Dubai{% endif %}{% endblock %}
+{% block title %}{% if page|tr_exact:"seo_title" %}{{ page|tr_exact:"seo_title" }}{% else %}{{ page|tr:"title" }} — Opal Galaxy{% if lang == 'ar' %}، دبي{% else %}, Dubai{% endif %}{% endif %}{% endblock %}
 {% block description %}{{ page|tr:"lead" }}{% endblock %}
 {% block content %}
 {% include "includes/crumbs.html" with current_label=page|tr:"title" %}
