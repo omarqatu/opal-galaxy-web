@@ -518,7 +518,7 @@ SITE_COPY = [
     ("Product pages", "cat_brand_link", "All {name} products", "جميع منتجات {name}"),
     ("Product pages", "cat_other", "Other equipment categories", "فئات معدات أخرى"),
     ("Brand pages", "brand_title", "{name} from Opal Galaxy", "{name} من Opal Galaxy"),
-    ("Brand pages", "brand_cta", "Request a {name} quote", "طلب عرض سعر لمنتجات {name}"),
+    ("Brand pages", "brand_cta", "Request a quote for {name}", "طلب عرض سعر لمنتجات {name}"),
     ("Brand pages", "brand_supply_title", "What we supply from {name}", "ما نورّده من {name}"),
     ("Brand pages", "brand_pending", "Models and capacities are confirmed on the quote.",
      "الطرازات والسعات تؤكَّد في عرض السعر."),
@@ -1188,6 +1188,14 @@ class ServicePage(Page):
     title_ar = models.CharField(max_length=160, blank=True)
     lead_en = models.TextField(blank=True)
     lead_ar = models.TextField(blank=True)
+    # The complete <title> of the page in that language; empty keeps the automatic title. The two
+    # languages are independent. db_default: the previous release can still insert rows.
+    seo_title_en = models.CharField("SEO title (EN)", max_length=160, blank=True, default="", db_default="",
+                                    help_text="Optional. The complete browser and search title of the English "
+                                              "page; nothing is added to it. Empty: the automatic title.")
+    seo_title_ar = models.CharField("SEO title (AR)", max_length=160, blank=True, default="", db_default="",
+                                    help_text="Optional. The complete browser and search title of the Arabic "
+                                              "page; nothing is added to it. Empty: the automatic title.")
     cta_en = models.CharField(max_length=120, blank=True)
     cta_ar = models.CharField(max_length=120, blank=True)
     list_title_en = models.CharField(max_length=120, blank=True)
@@ -1210,6 +1218,7 @@ class ServicePage(Page):
         FieldRowPanel([FieldPanel("hero_image"), FieldPanel("icon")]),
         InlinePanel("items", heading="What is covered", label="Item"),
     ]
+    promote_panels = Page.promote_panels + [MultiFieldPanel([bi("seo_title")], heading="Bilingual SEO")]
 
     def get_context(self, request, *args, **kwargs):
         ctx = super().get_context(request, *args, **kwargs)

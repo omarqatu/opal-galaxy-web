@@ -176,7 +176,7 @@ def forbidden_term(text) -> str | None:
     return None
 
 
-def _language_warnings(values, live=None):
+def _language_warnings(values, live=None, model_label=""):
     """Warnings about language and bilingual pairs. ``live`` is the resource's current values,
     when known, so a cleared or one-sided edit can be noticed."""
     warnings = []
@@ -189,7 +189,9 @@ def _language_warnings(values, live=None):
                 if not value and (live.get(other) or "").strip():
                     warnings.append(f"{name} would be emptied while {other} keeps its text; the "
                                     f"{'Arabic' if lang == 'ar' else 'English'} page would then "
-                                    "show a fallback.")
+                                    + ("use its automatic title."
+                                       if registry.languages_independent(model_label, base)
+                                       else "show a fallback."))
                 elif value and (live.get(other) or "").strip():
                     warnings.append(f"Only {name} changes; check that {other} still says the same "
                                     "thing and propose it too if not.")
@@ -245,7 +247,7 @@ def validate_resource_values(resolved, values, *, intended_groups=None):
         canonical[name] = _parse_value(spec.name, name, value)
     live_text = {n: getattr(resolved.obj, n, None) for n in spec.fields
                  if n.endswith(("_en", "_ar"))}
-    warnings = _language_warnings(canonical, live_text)
+    warnings = _language_warnings(canonical, live_text, spec.model)
     analysis = {}
     if spec.name == "supply":
         live = {n: to_canonical(registry.model_field("supply", n), getattr(resolved.obj, n))

@@ -20,6 +20,13 @@ def tr(obj, field):
 
 
 @register.filter
+def tr_exact(obj, field):
+    """{{ obj|tr_exact:"seo_title" }} → obj.seo_title_<lang>, or "": unlike ``tr`` it never shows the
+    English text on an Arabic page, so an empty Arabic SEO title keeps the automatic Arabic one."""
+    return (getattr(obj, f"{field}_{i18n.current_lang()}", "") or "").strip()
+
+
+@register.filter
 def split_words(text):
     """{% for name in "a b c"|split_words %}"""
     return text.split()
@@ -66,7 +73,7 @@ def slugpath(slug):
 
 @register.filter
 def fmt(text, name):
-    """'Request a {name} quote'|fmt:brand.name — fills the {name} placeholder of a site text."""
+    """'Request a quote for {name}'|fmt:brand.name — fills the {name} placeholder of a site text."""
     return str(text).replace("{name}", str(name))
 
 

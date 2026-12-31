@@ -1,5 +1,5 @@
 {% extends "base.html" %}{% load i18n opal wagtailimages_tags %}
-{% block title %}{% if lang == 'ar' %}مكيفات {{ brand.name }} من Opal Galaxy، دبي{% else %}{{ brand.name }} air conditioning from Opal Galaxy, Dubai{% endif %}{% endblock %}
+{% block title %}{% if brand|tr_exact:"seo_title" %}{{ brand|tr_exact:"seo_title" }}{% else %}{% if lang == 'ar' %}مكيفات {{ brand.name }} من Opal Galaxy، دبي{% else %}{{ brand.name }} air conditioning from Opal Galaxy, Dubai{% endif %}{% endif %}{% endblock %}
 {% block description %}{{ brand|tr:"about"|default:brand.name }}{% endblock %}
 {% block content %}
 {% with s=settings.core.CompanySettings t=settings.core.SiteCopy %}
@@ -38,7 +38,7 @@
 <section class="section section--white"><div class="container">
   <div class="section-head"><div><h2>{{ t|tr:"brand_supply_title"|fmt:brand.name }}</h2><p class="lead">{{ t|tr:"brand_note" }}</p></div></div>
   <div class="tech-list">{% for sp in supplies %}
-    {% include "catalog/includes/tech_panel.html" with row=sp anchor="cat-"|add:sp.category.slug head=sp.category|tr:"name" head_url=sp.category.get_url sub=sp.category|card_range pending_text=t|tr:"brand_pending" link_label=t|tr:"brand_cat_link" logo=None %}
+    {% include "catalog/includes/tech_panel.html" with row=sp anchor="cat-"|add:sp.category.slug head=sp.category|tr:"name" head_url=sp.category.get_url pending_text=t|tr:"brand_pending" link_label=t|tr:"brand_cat_link" logo=None %}
   {% endfor %}</div>
 </div></section>
 {% else %}

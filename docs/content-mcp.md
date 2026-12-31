@@ -95,18 +95,22 @@ snapshot of every other field and every other working-day row is compared before
 
 | Resource type | Resource id | Editable fields | Add | Delete | Public locations |
 |---|---|---|---|---|---|
-| `category` | `category:<slug>` | name_en/ar, capacity_range, lead_en/ar | no | no | /products/<slug>/, home cards, menus |
+| `category` | `category:<slug>` | name_en/ar, capacity_range, lead_en/ar, seo_title_en/ar | no | no | /products/<slug>/, home cards, menus |
 | `supply` | `supply:<category>/<brand>` | models_text, specs, pending, nominal_tons_min/max, source, source_type | **only with catalogue expansion** (`opal_content_add_supply`; existing brand × existing live category) | **no** | category page, brand page (EN/AR) |
 | `know_item` | `know_item:<id>` | title_en/ar, text_en/ar | no | no | category page |
-| `brand` | `brand:<slug>` | line_en/ar, about_en/ar | no | no | /brands/<slug>/ |
+| `brand` | `brand:<slug>` | line_en/ar, about_en/ar, seo_title_en/ar | no | no | /brands/<slug>/ |
 | `page_home` | `page:<id>` | SEO title/description and section titles/leads (EN/AR) | no | no | home page |
-| `page_service` | `page:<id>` | title, lead, list title (EN/AR) | no | no | the service page |
+| `page_service` | `page:<id>` | title, lead, list title, SEO title (EN/AR) | no | no | the service page |
 | `service_item` | `service_item:<id>` | title, text (EN/AR) | no | no | the service page |
 | `page_content` | `page:<id>` (privacy excluded) | title, lead (EN/AR) | no | no | the page |
 | `content_section` | `content_section:<id>` | heading, body (EN/AR) | no | no | the page |
 | `faq` | `faq:<id>` | question/answer (EN/AR), featured, order | **yes** (`opal_content_add_faq`) | **no** | FAQ page; home page when featured |
 | `working_hours` | `working_hours` | hours_short_en/ar, working_hours_note_en/ar | no | no | footer, contact page |
 | `working_day` | `working_day:<saturday…friday>` | is_closed, opens_at, closes_at, opens_at_2, closes_at_2 | no | no | contact schedule, open-now, structured data |
+
+**SEO titles:** on `brand`, `category` and `page_service`, `seo_title_*` is the complete `<title>` of
+that language's page, with no suffix. Empty keeps the automatic title. The languages are independent: an
+English SEO title is never shown on the Arabic page (the home page's own pair does fall back to English).
 
 **Never editable:** telephone, WhatsApp, email, address, map link, slugs and URLs, navigation,
 images, logos, icons, brand names, brand/category creation or deletion, deleting, moving or

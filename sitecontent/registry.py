@@ -65,16 +65,29 @@ class ResourceType:
 
 
 _BI_NOTE = "Every *_en field has an *_ar twin; English is the default and both should be filled."
+_SEO_NOTE = ("seo_title is the complete <title> of its language's page, with no suffix added; empty "
+             "keeps the automatic title. The two languages are independent.")
+
+#: Models whose seo_title pair has no English fallback (the home page's has one).
+_INDEPENDENT_SEO_TITLE = ("catalog.Brand", "catalog.ProductCategory", "core.ServicePage")
+
+
+def languages_independent(model_label: str, base: str) -> bool:
+    """True when an empty *_ar (or *_en) of this pair never shows the other language's text."""
+    return base == "seo_title" and model_label in _INDEPENDENT_SEO_TITLE
+
 
 RESOURCES = {
     "category": ResourceType(
         name="category", model="catalog.ProductCategory",
         description="A product category (e.g. Cassette). Draft/revision/publish boundary for its "
                     "brand rows and 'good to know' points.",
-        fields=("name_en", "name_ar", "capacity_range", "lead_en", "lead_ar"),
+        fields=("name_en", "name_ar", "capacity_range", "lead_en", "lead_ar", "seo_title_en",
+                "seo_title_ar"),
         boundary_kind="revisioned_snippet", id_format="category:<slug>",
-        public_locations="/products/<slug>/ and /ar/products/<slug>/; name and capacity also on "
-                         "home-page category cards, menus and brand pages.",
+        public_locations="/products/<slug>/ and /ar/products/<slug>/; name also on home-page "
+                         "category cards, menus and brand pages; capacity also on category cards, "
+                         "never on brand pages. " + _SEO_NOTE,
         shared_impact="Name changes appear on every brand page that lists this category.",
         language_note=_BI_NOTE),
     "supply": ResourceType(
@@ -100,9 +113,9 @@ RESOURCES = {
     "brand": ResourceType(
         name="brand", model="catalog.Brand",
         description="A brand's editorial text. Name, slug, logo and ordering are not editable.",
-        fields=("line_en", "line_ar", "about_en", "about_ar"),
+        fields=("line_en", "line_ar", "about_en", "about_ar", "seo_title_en", "seo_title_ar"),
         boundary_kind="plain", id_format="brand:<slug>",
-        public_locations="/brands/<slug>/ (about is also the page description).",
+        public_locations="/brands/<slug>/ (about is also the page description). " + _SEO_NOTE,
         shared_impact="Brands have no drafts: a published change is live immediately.",
         language_note=_BI_NOTE),
     "page_home": ResourceType(
@@ -131,10 +144,12 @@ RESOURCES = {
                                  "linked pages"]}),
     "page_service": ResourceType(
         name="page_service", model="core.ServicePage",
-        description="A service page's heading, lead and list title.",
-        fields=("title_en", "title_ar", "lead_en", "lead_ar", "list_title_en", "list_title_ar"),
+        description="A service page's heading, lead, list title and SEO title.",
+        fields=("title_en", "title_ar", "lead_en", "lead_ar", "list_title_en", "list_title_ar",
+                "seo_title_en", "seo_title_ar"),
         boundary_kind="page", id_format="page:<id>",
-        public_locations="/<slug>/ and /ar/<slug>/ (title is also the <title>, lead the description).",
+        public_locations="/<slug>/ and /ar/<slug>/ (lead is also the description). "
+                         + _SEO_NOTE,
         language_note=_BI_NOTE),
     "service_item": ResourceType(
         name="service_item", model="core.ServiceItem", parent="page_service", relation="items",
