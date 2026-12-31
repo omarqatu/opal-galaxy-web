@@ -22,7 +22,7 @@ from __future__ import annotations
 import uuid
 
 from django.conf import settings
-from django.db import models
+from django.db import IntegrityError, models, transaction
 from django.utils import timezone
 
 from catalog.models import SOURCE_TYPES
@@ -33,7 +33,49 @@ def _reference(prefix: str) -> str:
     return f"{prefix}-{timezone.now():%Y%m%d}-{uuid.uuid4().hex[:4].upper()}"
 
 
-class ContentBatch(models.Model):
+#: How many references are drawn before giving up. One draw collides with an existing row with
+#: probability (rows recorded that day) / 65,536, so even a very busy day needs a second draw
+#: rarely and a third almost never; running out means something else is wrong.
+REFERENCE_ATTEMPTS = 8
+
+
+def _is_reference_collision(error: IntegrityError) -> bool:
+    """Whether the database refused the row because its ``reference`` is already taken."""
+    constraint = getattr(getattr(error.__cause__, "diag", None), "constraint_name", None) or ""
+    return constraint.endswith("_reference_key") or "(reference)=" in str(error)
+
+
+class ReferencedModel(models.Model):
+    """A record that names itself with a short reference the first time it is saved.
+
+    The reference has four random hexadecimal digits after the date: 65,536 values a day, on a
+    unique column. Two records of one day therefore sometimes draw the same value. When that
+    happens the insert is tried again with a fresh reference instead of failing the person's
+    action. Each try is its own savepoint, so a collision leaves the surrounding transaction
+    usable, and any other integrity error is raised unchanged.
+    """
+
+    class Meta:
+        abstract = True
+
+    def reference_prefix(self) -> str:
+        raise NotImplementedError
+
+    def save(self, *args, **kwargs):
+        if self.reference:
+            return super().save(*args, **kwargs)
+        for attempt in range(1, REFERENCE_ATTEMPTS + 1):
+            self.reference = _reference(self.reference_prefix())
+            try:
+                with transaction.atomic():
+                    return super().save(*args, **kwargs)
+            except IntegrityError as error:
+                self.reference = ""
+                if attempt == REFERENCE_ATTEMPTS or not _is_reference_collision(error):
+                    raise
+
+
+class ContentBatch(ReferencedModel):
     """A named set of proposed changes, prepared together (for example: "LG catalogue update")."""
 
     OPEN, CLOSED = "open", "closed"
@@ -61,10 +103,8 @@ class ContentBatch(models.Model):
     def __str__(self):
         return f"{self.reference} {self.title}".strip()
 
-    def save(self, *args, **kwargs):
-        if not self.reference:
-            self.reference = _reference("CB")
-        super().save(*args, **kwargs)
+    def reference_prefix(self) -> str:
+        return "CB"
 
 
 class ContentChange(models.Model):
@@ -130,7 +170,7 @@ class ContentChange(models.Model):
         return f"{self.resource_id} {self.field}"
 
 
-class TechnicalSource(models.Model):
+class TechnicalSource(ReferencedModel):
     """One piece of evidence for a catalogue claim.
 
     The status is recorded **as asserted** by the person or AI client that recorded it
@@ -195,13 +235,11 @@ class TechnicalSource(models.Model):
     def __str__(self):
         return f"{self.reference} {self.title}"
 
-    def save(self, *args, **kwargs):
-        if not self.reference:
-            self.reference = _reference("SRC")
-        super().save(*args, **kwargs)
+    def reference_prefix(self) -> str:
+        return "SRC"
 
 
-class ContentOperation(models.Model):
+class ContentOperation(ReferencedModel):
     """A prepared publication or restoration, and -- once executed -- its permanent record."""
 
     PUBLISH, RESTORE = "publish", "restore"
@@ -253,10 +291,8 @@ class ContentOperation(models.Model):
     def __str__(self):
         return f"{self.reference} ({self.get_operation_display()}, {self.state})"
 
-    def save(self, *args, **kwargs):
-        if not self.reference:
-            self.reference = _reference("PUB" if self.operation == self.PUBLISH else "RST")
-        super().save(*args, **kwargs)
+    def reference_prefix(self) -> str:
+        return "PUB" if self.operation == self.PUBLISH else "RST"
 
     @property
     def expired(self) -> bool:
